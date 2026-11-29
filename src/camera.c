@@ -494,6 +494,18 @@ static int* camera_terrain_pick_range(unsigned char mode, float gx0, float gy0, 
 	int gx = (int)floorf(gx0);
 	int gy = (int)floorf(gy0);
 	int gz = (int)floorf(gz0);
+	/* The clip above can leave the origin exactly ON a map face: when the ray
+	   starts on the boundary, enter is 0 and the nudge never runs, and when it
+	   enters through a face the slab math can cancel to exactly hi. floorf
+	   then rounds that face to map_size, which the loop rejects as outside the
+	   map and the shot misses every target -- visible but never damageable.
+	   The ray is entering through that face, so start in the cell next to it. */
+	if(gx < 0) gx = 0;
+	if(gx >= map_size_x) gx = map_size_x - 1;
+	if(gy < 0) gy = 0;
+	if(gy >= map_size_y) gy = map_size_y - 1;
+	if(gz < 0) gz = 0;
+	if(gz >= map_size_z) gz = map_size_z - 1;
 	int gx_pre = gx, gy_pre = gy, gz_pre = gz;
 
 	float stepx = (dx > 0.0F) ? 1.0F : (dx < 0.0F ? -1.0F : 0.0F);
