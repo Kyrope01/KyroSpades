@@ -1,5 +1,23 @@
 # GLX review follow-up
 
+## Textured-blocks double fog
+
+`drawScene()` (`src/main.c`) used to enable a second, fixed-function `GL_FOG` (linear, `0..settings.render_distance`) around the chunk pass when `settings.textured_blocks` was on, on top of the spherical fog that `glx_enable_sphericalfog()` had already installed a few lines earlier — the gradient texgen on texture unit 1 (default), or the smooth-fog light. Both fogs applied to the same fragments, so textured terrain was fogged twice and faded in early; untextured terrain was unaffected.
+
+Measured with real GL (Mesa surfaceless, the engine's own gradient texture, planes and matrices), the distance at which terrain fades to a given fog level:
+
+| configuration | 25% fog | 50% fog | 90% fog |
+| --- | --- | --- | --- |
+| untextured (either version) | 32.5 | 64.5 | 115.5 |
+| textured, before the fix | 15.3 | 37.8 | 87.7 |
+| textured, after the fix | 29.0 | 64.5 | 115.5 |
+
+So textured blocks pulled the effective view distance in by roughly a quarter — about 27 blocks at mid range and at the far horizon (`render_distance` is 128). This is the reported "textured blocks reduces how far you can see". The textured branch and its matching `glDisable(GL_FOG)` were removed; both paths now use the single spherical fog. The gradient applies to textured chunks identically (verified: gradient with the atlas bound on unit 0 gives the same linear ramp as `GL_FOG` alone), and the smooth-fog light is global state that already covers both paths.
+
+`tests/textured_blocks_fog_test.py` runs the real `drawScene()` against a fake GL driver and asserts the chunk pass issues the same fog state for textured on/off, in both the default and smooth-fog configurations.
+
+## GLX review follow-up
+
 The external review identified several real issues. The following changes were made:
 
 - Teardown discards queued 2D batches, disables batching and releases/resets its VBO before changing programs. This fixes GLX's own batch resource lifecycle; it does not establish that every other renderer subsystem supports full context recreation.

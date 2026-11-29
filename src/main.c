@@ -435,17 +435,12 @@ void drawScene() {
         fc[3] = fog_color[3];
 #endif
 
-        if(settings.textured_blocks) {
-#if !defined(OPENGL_ES) && !defined(OPENGL_CORE)
-                if(glx_fog) {
-                        glFogi(GL_FOG_MODE, GL_LINEAR);
-                        glFogf(GL_FOG_START, 0.0F);
-                        glFogf(GL_FOG_END, settings.render_distance);
-                        glFogfv(GL_FOG_COLOR, fc);
-                        glEnable(GL_FOG);
-                }
-#endif
-        }
+        /* Both textured and untextured terrain are already fogged by the
+           spherical fog installed in glx_enable_sphericalfog(): the gradient
+           texgen on texture unit 1 (default) or the smooth-fog light. A second
+           fixed-function GL_FOG used to be enabled around the chunk pass for
+           textured blocks only, which fogged that path twice and pulled the
+           visible distance in by roughly a third of the render distance. */
 
         matrix_upload();
         /* Keep the terrain shader bound for the complete chunk pass so its
@@ -454,13 +449,6 @@ void drawScene() {
         chunk_draw_visible();
         if(terrain_lighting_bound)
                 lighting_world_end();
-
-        if(settings.textured_blocks) {
-#if !defined(OPENGL_ES) && !defined(OPENGL_CORE)
-                if(glx_fog)
-                        glDisable(GL_FOG);
-#endif
-        }
 
         water_render();
 
