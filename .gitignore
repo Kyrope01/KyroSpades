@@ -15,3 +15,5 @@ tools/bench/bench
 
 # Local per-skin orientation preferences
 skin-flips.txt
+
+__pycache__/
