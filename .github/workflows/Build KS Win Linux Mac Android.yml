@@ -94,6 +94,16 @@ jobs:
             *) dll_pattern="mingw" ;;
           esac
           ldd client.exe | grep "$dll_pattern" | awk '{print $3}' | xargs -r -I{} cp {} .
+          # Verify the bundle: every runtime DLL the build linked must sit next
+          # to the executable, otherwise the release is missing a dependency.
+          missing=0
+          for name in $(ldd client.exe | grep "$dll_pattern" | awk '{print $1}'); do
+            [ -f "$name" ] || { echo "::error::$name is not bundled"; missing=1; }
+          done
+          if [ "$missing" != "0" ]; then
+            echo "::error::Windows DLL bundle is incomplete."
+            exit 1
+          fi
       - name: Zip release (Windows)
         if: matrix.platform == 'windows'
         shell: msys2 {0}
@@ -119,24 +129,30 @@ jobs:
           cd build/KyroSpades
           mkdir -p lib
           set -e
-          for lib in avcodec avformat avutil swresample swscale; do
-            path=$(ldd client | awk -v l="lib$lib" '$1 ~ l {print $3}')
-            [ -n "$path" ] && cp -n "$path" lib/
-          done
+          # Everything the build links except the baseline system and the host
+          # GL/X11 stack (bundling vendor GL or X11 breaks other machines).
+          # Note: the patterns must stay inline in the function - a '|' inside
+          # a shell variable is literal in a case statement, so a variable
+          # would silently match nothing.
+          is_baseline() {
+            case "$1" in
+              */ld-linux*|*/libc.so.*|*/libm.so.*|*/libpthread.so.*|*/libdl.so.*|*/librt.so.*|*/libstdc++.so.*|*/libgcc_s.so.*|*/libresolv*|*/libnss_*|*/libutil*|*/libz.so.*|*/libexpat*|*/libGL.so.*|*/libGLX.so.*|*/libGLdispatch.so.*|*/libglapi.so.*|*/libEGL.so.*|*/libX11.so.*|*/libxcb*.so.*|*/libXau.so.*|*/libXdmcp.so.*)
+                return 0 ;;
+            esac
+            return 1
+          }
           changed=1
           while [ "$changed" = "1" ]; do
             changed=0
-            for f in lib/*.so*; do
-              [ ! -f "$f" ] && continue
+            for f in client lib/*.so*; do
+              [ -f "$f" ] || continue
               for dep in $(ldd "$f" 2>/dev/null | grep '=> /' | awk '{print $3}'); do
-                case "$dep" in
-                  */ld-linux*|*/libc.so.*|*/libm.so.*|*/libpthread.so.*|*/libdl.so.*|*/librt.so.*|*/libstdc++.so.*|*/libgcc_s.so.*|*/libresolv*|*/libnss_*|*/libutil*|*/libz.so.*|*/libexpat*)
-                    ;;
-                  *)
-                    base=$(basename "$dep")
-                    [ ! -f "lib/$base" ] && { cp -n "$dep" lib/; changed=1; }
-                    ;;
-                esac
+                if ! is_baseline "$dep"; then
+                  base=$(basename "$dep")
+                  if [ ! -f "lib/$base" ]; then
+                    cp -L "$dep" "lib/$base" && echo "bundled $base" && changed=1
+                  fi
+                fi
               done
             done
           done
@@ -144,6 +160,22 @@ jobs:
           for f in lib/*.so*; do
             [ -f "$f" ] && patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true
           done
+          # ldd resolves against this runner's dev packages even when a library
+          # was never copied, so verify the bundle contents directly: any link
+          # the release still expects from the user's machine is a failure.
+          unbundled=0
+          for f in client lib/*.so*; do
+            [ -f "$f" ] || continue
+            for dep in $(ldd "$f" 2>/dev/null | grep '=> /' | awk '{print $3}'); do
+              if ! is_baseline "$dep"; then
+                [ -f "lib/$(basename "$dep")" ] || { echo "::error::$f needs unbundled $dep"; unbundled=1; }
+              fi
+            done
+          done
+          if [ "$unbundled" != "0" ]; then
+            echo "::error::Linux bundle is incomplete; the release would not run on a stock system."
+            exit 1
+          fi
       - name: Zip release (Linux)
         if: matrix.platform == 'linux'
         run: |
@@ -598,7 +630,10 @@ jobs:
 
   release:
     name: Create GitHub Release
+    # Run even when one platform's build fails: a broken macOS/iOS job must not
+    # block the users on the platforms that did build.
     needs: [build, build-android, build-ios]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -609,6 +644,15 @@ jobs:
           pattern: "*-build"
           merge-multiple: true
           path: release-artifacts
+      - name: Check what was built
+        run: |
+          ls -la release-artifacts/
+          count=$(find release-artifacts -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.ipa' \) | wc -l)
+          if [ "$count" -lt 1 ]; then
+            echo "::error::No build artifacts downloaded; refusing to publish an empty release."
+            exit 1
+          fi
+          echo "Publishing $count artifact(s)."
       - name: Get date for release tag
         id: date
         run: echo "date=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
@@ -617,12 +661,12 @@ jobs:
         with:
           tag_name: release
           name: Latest Win Mac Linux, Android & iOS Build
+          # Globs so a platform that failed to build is omitted rather than
+          # failing the whole release by listing a file that does not exist.
           files: |
-            release-artifacts/KyroSpades Windows.zip
-            release-artifacts/KyroSpades Linux.zip
-            release-artifacts/KyroSpades MacOS.zip
-            release-artifacts/KyroSpades Android arm64-v8a.apk
-            release-artifacts/KyroSpades iOS (unsigned).ipa
+            release-artifacts/*.zip
+            release-artifacts/*.apk
+            release-artifacts/*.ipa
           body: |
             Latest version of the game for Windows, Linux, Android, macOS and iOS.
 
