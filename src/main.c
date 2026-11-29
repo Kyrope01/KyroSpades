@@ -1570,10 +1570,17 @@ void display() {
                                         glActiveTexture(GL_TEXTURE0);
                                         glBindTexture(GL_TEXTURE_2D, postproc.texture);
                                         /* Ensure we read from the screen/drawable, not a stale
-                                           read framebuffer (iOS copy mode). */
+                                           read framebuffer (iOS copy mode). GLES2 has a single
+                                           framebuffer binding point and no GL_READ_FRAMEBUFFER,
+                                           so bind the default framebuffer there instead: it
+                                           selects the copy source and keeps the draw target for
+                                           the grading pass below. */
+#ifdef OPENGL_ES
+                                        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)live_screen_fbo);
+#else
                                         glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)live_screen_fbo);
+#endif
                                         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, settings.window_width, settings.window_height);
-                                        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)live_screen_fbo);
                                 }
                                 if(postproc.depth_tex && postproc.fbo) {
                                         glActiveTexture(GL_TEXTURE2);
