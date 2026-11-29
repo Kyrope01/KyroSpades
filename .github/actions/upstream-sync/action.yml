@@ -1,0 +1,37 @@
+name: 'Sync upstream KyroSpades'
+description: >-
+  Merge upstream/main into the checkout before building. A checkout that is
+  the upstream itself is already up to date and skips instantly; a fork gets
+  the latest upstream changes merged with its own work. The merged result is
+  kept: the previous backup/restore dance discarded every upstream change to
+  src/, cmake/, deps/ and .github/, so the step could never do what its name
+  says.
+runs:
+  using: composite
+  steps:
+    - name: Merge upstream/main
+      shell: bash
+      run: |
+        set -euo pipefail
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+
+        if ! git remote | grep -qx upstream; then
+          git remote add upstream https://github.com/Kyrope01/KyroSpades.git
+        fi
+        git fetch upstream
+
+        if [ "$(git rev-parse HEAD)" = "$(git rev-parse upstream/main)" ]; then
+          echo "Already up to date with upstream/main; nothing to merge."
+          exit 0
+        fi
+
+        if git merge-base --is-ancestor upstream/main HEAD; then
+          echo "::notice::Checkout is ahead of upstream/main; building as-is."
+          exit 0
+        fi
+
+        if ! git merge upstream/main --no-edit; then
+          echo "::warning::Upstream merge failed (diverged history / conflicts) — building WITHOUT latest upstream changes."
+          git merge --abort || true
+        fi

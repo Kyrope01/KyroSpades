@@ -28,28 +28,7 @@ jobs:
       - name: Checkout your fork
         uses: actions/checkout@v4
       - name: Sync upstream KyroSpades
-        run: |
-          cp -r src /tmp/ks-backup-src
-          cp -r cmake /tmp/ks-backup-cmake
-          cp -r .github /tmp/ks-backup-github
-          cp -r deps /tmp/ks-backup-deps
-          cp CMakeLists.txt /tmp/ks-backup-cmakelists 2>/dev/null || true
-          cp README.md /tmp/ks-backup-readme 2>/dev/null || true
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/Kyrope01/KyroSpades.git || true
-          git fetch upstream
-          if ! git merge upstream/main --no-edit; then
-            echo "::warning::Upstream merge failed (diverged history / conflicts) — building WITHOUT latest upstream changes."
-            git merge --abort || true
-          fi
-          rm -rf src && mv /tmp/ks-backup-src src
-          rm -rf cmake && mv /tmp/ks-backup-cmake cmake
-          rm -rf .github && mv /tmp/ks-backup-github .github
-          rm -rf deps && mv /tmp/ks-backup-deps deps
-          mv /tmp/ks-backup-cmakelists CMakeLists.txt 2>/dev/null || true
-          mv /tmp/ks-backup-readme README.md 2>/dev/null || true
-        shell: bash
+        uses: ./.github/actions/upstream-sync
       - name: Cache CMake dependencies
         uses: actions/cache@v4
         with:
@@ -414,28 +393,7 @@ jobs:
       - name: Checkout your fork
         uses: actions/checkout@v4
       - name: Sync upstream KyroSpades
-        run: |
-          cp -r src /tmp/ks-backup-src
-          cp -r cmake /tmp/ks-backup-cmake
-          cp -r .github /tmp/ks-backup-github
-          cp -r deps /tmp/ks-backup-deps
-          cp CMakeLists.txt /tmp/ks-backup-cmakelists 2>/dev/null || true
-          cp README.md /tmp/ks-backup-readme 2>/dev/null || true
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/Kyrope01/KyroSpades.git || true
-          git fetch upstream
-          if ! git merge upstream/main --no-edit; then
-            echo "::warning::Upstream merge failed (diverged history / conflicts) — building WITHOUT latest upstream changes."
-            git merge --abort || true
-          fi
-          rm -rf src && mv /tmp/ks-backup-src src
-          rm -rf cmake && mv /tmp/ks-backup-cmake cmake
-          rm -rf .github && mv /tmp/ks-backup-github .github
-          rm -rf deps && mv /tmp/ks-backup-deps deps
-          mv /tmp/ks-backup-cmakelists CMakeLists.txt 2>/dev/null || true
-          mv /tmp/ks-backup-readme README.md 2>/dev/null || true
-        shell: bash
+        uses: ./.github/actions/upstream-sync
       - name: Ensure Android asset script exists
         run: |
           if [[ ! -f package_android_assets.sh ]]; then

@@ -67,4 +67,27 @@ for path in workflows:
         f'{path.name}: Windows DLL bundle has no completeness check'
     assert 'xargs -r' in win, f'{path.name}: Windows bundler does not skip empty input'
 
-print(f'release_workflow_test: {RELEASE_JOBS} workflows pinned')
+# --- upstream sync: one composite action, no backup/restore dance, no sed ----
+action = root / '.github/actions/upstream-sync/action.yml'
+assert action.exists(), 'upstream sync composite action missing'
+act = yaml.safe_load(action.read_text())
+assert act['runs']['using'] == 'composite'
+script = act['runs']['steps'][0]['run']
+assert 'Already up to date' in script, 'action has no up-to-date fast path'
+assert 'git merge upstream/main' in script, 'action does not merge upstream'
+assert 'merge --abort' in script, 'action does not handle conflicts'
+# the merge result must be kept: the old dance backed up src/, merged, then
+# restored the fork's copy, so upstream changes could never reach the build
+assert 'ks-backup' not in script and 'rm -rf src' not in script
+
+for path in workflows:
+    text = path.read_text()
+    assert 'uses: ./.github/actions/upstream-sync' in text, \
+        f'{path.name}: inline sync step instead of the composite action'
+    assert 'ks-backup-src' not in text and 'rm -rf src' not in text, \
+        f'{path.name}: backup/restore dance that discards the merged tree'
+    # the source already carries every include these sed steps injected
+    assert 'sed -i' not in text, \
+        f'{path.name}: CI still patches the source in place with sed'
+
+print(f'release_workflow_test: {RELEASE_JOBS} workflows pinned, sync action pinned')
