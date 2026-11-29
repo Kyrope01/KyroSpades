@@ -526,8 +526,8 @@ static void sound_createEx(enum sound_space option, struct Sound_wav* w, float x
 
         alSourcef(s.openal_handle, AL_PITCH, pitch);
         alSourcef(s.openal_handle, AL_GAIN, gain);
-        alSourcef(s.openal_handle, AL_REFERENCE_DISTANCE, s.local ? 1.0F : 15.0F);
-        alSourcef(s.openal_handle, AL_MAX_DISTANCE, s.local ? 2048.0F : 1e10F);
+        alSourcef(s.openal_handle, AL_REFERENCE_DISTANCE, s.local ? 0.0F : w->min * SOUND_SCALE);
+        alSourcef(s.openal_handle, AL_MAX_DISTANCE, s.local ? 2048.0F : w->max * SOUND_SCALE);
         alSourcef(s.openal_handle, AL_ROLLOFF_FACTOR, s.local ? 0.0F : 1.0F);
         alSource3f(s.openal_handle, AL_POSITION, s.local ? 0.0F : x * SOUND_SCALE, s.local ? 0.0F : y * SOUND_SCALE,
                            s.local ? 0.0F : z * SOUND_SCALE);
@@ -895,7 +895,7 @@ void sound_init() {
                 log_info("HRTF: %s", hrtf ? "on" : "off (stereo panning fallback)");
         }
 
-        alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
+        alDistanceModel(AL_LINEAR_DISTANCE_CLAMPED);
         alDopplerFactor(0.3F); /* subtle; full doppler sounds cartoonish at AoS speeds */
 
         sound_efx_init(device);
