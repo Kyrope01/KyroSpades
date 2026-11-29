@@ -1152,7 +1152,7 @@ void player_render_all() {
 
 					struct Camera_HitType hit;
 					camera_hit(&hit, k, players[k].physics.eye.x, players[k].physics.eye.y + player_height(&players[k]),
-							   players[k].physics.eye.z, o[0], o[1], o[2], 128.0F);
+							   players[k].physics.eye.z, o[0], o[1], o[2], camera_hit_range());
 					tracer_pvelocity(o, &players[k]);
 					tracer_add(players[k].weapon, players[k].physics.eye.x,
 							   players[k].physics.eye.y + player_height(&players[k]), players[k].physics.eye.z, o[0],

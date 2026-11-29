@@ -57,6 +57,13 @@ struct Camera_HitType {
 #define CAMERA_HITTYPE_BLOCK 1
 #define CAMERA_HITTYPE_PLAYER 2
 
+/* Longest ray that can still reach something the engine actually draws.
+   Players and terrain are culled by horizontal distance (render_distance + 2)
+   and the map is map_size_y tall, so a shot at the top of the map from the
+   ground spans the diagonal of that cylinder. A shorter fixed cap misses
+   targets that are clearly visible when shooting at an angle. */
+float camera_hit_range(void);
+
 void camera_hit_fromplayer(struct Camera_HitType* hit, int player_id, float range);
 void camera_hit(struct Camera_HitType* hit, int exclude_player, float x, float y, float z, float ray_x, float ray_y,
 				float ray_z, float range);

@@ -97,7 +97,7 @@ void tracer_add(int type, float x, float y, float z, float dx, float dy, float d
 	};
 
 	float len = len3D(dx, dy, dz);
-	camera_hit(&t.hit, -1, t.x, t.y, t.z, dx / len, dy / len, dz / len, 128.0F);
+	camera_hit(&t.hit, -1, t.x, t.y, t.z, dx / len, dy / len, dz / len, camera_hit_range());
 
 	entitysys_add(&tracers, &t);
 }

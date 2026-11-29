@@ -293,6 +293,11 @@ void cameracontroller_reset_spectator_velocity() {
 	cameracontroller_reset_spectator_velocity_impl();
 }
 
+float camera_hit_range(void) {
+	float rd = settings.render_distance + 2.0F;
+	return sqrtf(rd * rd + (float)map_size_y * (float)map_size_y);
+}
+
 void camera_hit_fromplayer(struct Camera_HitType* hit, int player_id, float range) {
 	if(player_id < 0 || player_id >= PLAYERS_MAX) {
 		memset(hit, 0, sizeof(*hit));
@@ -551,7 +556,7 @@ static int* camera_terrain_pick_range(unsigned char mode, float gx0, float gy0, 
 }
 
 int* camera_terrain_pickEx(unsigned char mode, float x, float y, float z, float ray_x, float ray_y, float ray_z) {
-	return camera_terrain_pick_range(mode, x, y, z, ray_x, ray_y, ray_z, 128.0F);
+	return camera_terrain_pick_range(mode, x, y, z, ray_x, ray_y, ray_z, camera_hit_range());
 }
 
 void camera_local_eye(float* x, float* y, float* z) {

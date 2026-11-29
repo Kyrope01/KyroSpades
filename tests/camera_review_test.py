@@ -50,6 +50,7 @@ int player_intersection_exists(struct player_intersection*i){return i->hit;}
 void camera_overflow_adjust(void);
 int* camera_terrain_pickEx(unsigned char,float,float,float,float,float,float);
 void camera_hit(struct Camera_HitType*,int,float,float,float,float,float,float,float);
+float camera_hit_range(void){return 128.0F;}
 void camera_hit_mask(struct Camera_HitType*,int,float,float,float,float,float,float,float);
 '''
 checks=r'''

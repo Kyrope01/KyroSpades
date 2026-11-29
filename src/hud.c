@@ -3345,7 +3345,7 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
                 }
 
                 struct Camera_HitType hit;
-                camera_hit_fromplayer(&hit, local_player_id, 128.0F);
+                camera_hit_fromplayer(&hit, local_player_id, camera_hit_range());
 
                 if(hit.type == CAMERA_HITTYPE_PLAYER
                    && player_intersection_type >= 0 && player_intersection_type < 4
@@ -4403,7 +4403,7 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                                    made it peek through the colour palette. */
 
                                 struct Camera_HitType hit;
-                                camera_hit_fromplayer(&hit, local_player_id, 128.0F);
+                                camera_hit_fromplayer(&hit, local_player_id, camera_hit_range());
 
                                 switch(hit.type) {
                                         case CAMERA_HITTYPE_BLOCK:

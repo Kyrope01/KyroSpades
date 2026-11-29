@@ -30,6 +30,10 @@ harness = r'''
 #define MAP_N 32
 int map_size_x = MAP_N, map_size_y = MAP_N, map_size_z = MAP_N;
 
+/* camera_terrain_pickEx() now derives its reach from camera_hit_range();
+   this differential test only exercises the traversal, so keep the old cap. */
+float camera_hit_range(void) { return 128.0F; }
+
 /* Deterministic pseudo-random occupancy, ~30% solid. */
 static uint8_t solid[MAP_N][MAP_N][MAP_N];
 static uint32_t rng_state = 12345;

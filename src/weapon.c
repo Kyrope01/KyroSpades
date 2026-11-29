@@ -307,7 +307,7 @@ void weapon_shoot() {
 		struct Camera_HitType hit;
 		camera_hit(&hit, local_player_id, players[local_player_id].physics.eye.x,
 				   players[local_player_id].physics.eye.y + player_height(&players[local_player_id]),
-				   players[local_player_id].physics.eye.z, o[0], o[1], o[2], aimtrainer_active() ? fmaxf(128.0F, settings.render_distance) : 128.0F);
+				   players[local_player_id].physics.eye.z, o[0], o[1], o[2], camera_hit_range());
 
 		if(players[local_player_id].input.buttons.packed != network_buttons_last) {
 			struct PacketWeaponInput in;
