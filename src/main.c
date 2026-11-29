@@ -1355,8 +1355,10 @@ void display() {
                                         if(camera_mode == CAMERAMODE_FPS)
                                                 glDepthRange(0.0F, 0.05F);
                                         matrix_push(matrix_projection);
-                                        /* Zoom the world, not the weapon and hands. A narrow ADS
-                                           frustum can otherwise crop the whole viewmodel. */
+                                        /* Without iron sights the viewmodel keeps its own
+                                           frustum so the scope overlay can own the world view;
+                                           it uses the same zoomed FOV as the world so the hands
+                                           and weapon narrow along with it. */
                                         if(camera_mode == CAMERAMODE_FPS && !settings.iron_sight
                                            && camera_ads_progress > 0.0F) {
                                                 matrix_identity(matrix_projection);

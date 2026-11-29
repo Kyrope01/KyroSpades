@@ -138,9 +138,9 @@ float camera_fov_scaled(float dt) {
 	current_fov_offset += (target_fov_offset - current_fov_offset) * blend;
 
 	float normal_fov = settings.camera_fov + current_fov_offset;
-	viewmodel_fov = normal_fov;
 	/* camera_ads_progress is > 0 while aiming AND while animating back out
 	   after release, so the zoom-out is as smooth as the zoom-in. */
+	float fov = normal_fov;
 	if(render_fpv && local_id >= 0 && local_id < PLAYERS_MAX
 	   && players[local_id].held_item == TOOL_GUN && players[local_id].alive
 	   && camera_ads_progress > 0.0F) {
@@ -157,9 +157,13 @@ float camera_fov_scaled(float dt) {
 
 		/* Same 150 ms smoothstep as the scope PNG (see camera_ads_update), in
 		   both directions.  Progress is 1 when the animation setting is off. */
-		return normal_fov + (target_ads_fov - normal_fov) * camera_ads_progress;
+		fov = normal_fov + (target_ads_fov - normal_fov) * camera_ads_progress;
 	}
-	return normal_fov;
+	/* The viewmodel uses the same zoomed frustum as the world: with iron
+	   sights off, the hands and weapon otherwise stayed at the unzoomed FOV
+	   while the world narrowed, which reads as the arms not aiming at all. */
+	viewmodel_fov = fov;
+	return fov;
 }
 
 void camera_vector_from_angles(float yaw, float pitch, float* x, float* y, float* z) {
