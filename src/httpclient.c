@@ -288,6 +288,20 @@ static char* httpclient_resolve_url(const char* base, const char* location) {
 	const char* path_start = strchr(authority_start, '/');
 	size_t prefix_len = path_start ? (size_t)(path_start - base) : strlen(base);
 
+	/* A protocol relative URL ("//host/path") keeps the scheme but
+	   names another host. */
+	if(location[0] == '/' && location[1] == '/') {
+		/* The scheme of the base including "://", and the rest of
+		   the location without its two leading slashes. */
+		size_t scheme_len = (size_t)(scheme_end - base) + 3;
+		char* out = (char*) malloc(scheme_len + strlen(location) + 1);
+		if(!out)
+			return NULL;
+		memcpy(out, base, scheme_len);
+		strcpy(out + scheme_len, location + 2);
+		return out;
+	}
+
 	if(location[0] == '/') {
 		char* out = (char*) malloc(prefix_len + strlen(location) + 1);
 		if(!out)
@@ -310,13 +324,27 @@ static char* httpclient_resolve_url(const char* base, const char* location) {
 		return out;
 	}
 
+	/* A relative path is put behind the last part of the path of the
+	   base. When the base has no path at all ("https://host"), the
+	   relative path still needs its separator, otherwise it would be
+	   read as part of the host name. */
 	const char* last_slash = strrchr(path_start, '/');
 	size_t keep = last_slash ? (size_t)(last_slash - base) + 1 : prefix_len;
-	char* out = (char*) malloc(keep + strlen(location) + 1);
-	if(!out)
-		return NULL;
-	memcpy(out, base, keep);
-	strcpy(out + keep, location);
+	char* out;
+	if(last_slash) {
+		out = (char*) malloc(keep + strlen(location) + 1);
+		if(!out)
+			return NULL;
+		memcpy(out, base, keep);
+		strcpy(out + keep, location);
+	} else {
+		out = (char*) malloc(prefix_len + 1 + strlen(location) + 1);
+		if(!out)
+			return NULL;
+		memcpy(out, base, prefix_len);
+		out[prefix_len] = '/';
+		strcpy(out + prefix_len + 1, location);
+	}
 	return out;
 }
 
@@ -750,10 +778,17 @@ static int httpclient_sink_write(httpclient_sink* sink, const unsigned char* dat
 			return -1;
 	} else {
 		size_t needed = sink->memory_size + len + 1;
+		if(needed < sink->memory_size) {
+			/* The size wrapped around. */
+			return -1;
+		}
 		if(needed > sink->memory_capacity) {
 			size_t capacity = sink->memory_capacity ? sink->memory_capacity : 4096;
-			while(capacity < needed)
+			while(capacity < needed) {
+				if(capacity > (size_t) -1 / 2)
+					return -1;
 				capacity *= 2;
+			}
 			unsigned char* grown = (unsigned char*) realloc(sink->memory, capacity);
 			if(!grown)
 				return -1;
@@ -768,6 +803,13 @@ static int httpclient_sink_write(httpclient_sink* sink, const unsigned char* dat
 	if(sink->opts && sink->opts->progress)
 		sink->opts->progress(sink->opts->progress_user, sink->total, sink->expected);
 	return 0;
+}
+
+/* Whether the caller wants the transfer to stop. */
+static int httpclient_should_abort(const httpclient_sink* sink) {
+	if(!sink || !sink->opts || !sink->opts->should_abort)
+		return 0;
+	return sink->opts->should_abort(sink->opts->abort_user);
 }
 
 /* ── HTTP plumbing ─────────────────────────────────────────────────────── */
@@ -848,6 +890,13 @@ typedef struct {
 	char content_type[128];
 	long long content_length;
 	int chunked;
+	/* Whether a Content-Length header was seen, and whether it was
+	   malformed. A body whose length is not stated exactly cannot be
+	   read with certainty. */
+	int have_content_length;
+	int bad_content_length;
+	/* Whether a Transfer-Encoding header was seen. */
+	int have_transfer_encoding;
 	char* location;
 } httpclient_headers;
 
@@ -900,8 +949,31 @@ static int httpclient_read_headers(httpclient_conn* conn, httpclient_headers* he
 		if(httpclient_str_ieq(line, "Content-Type")) {
 			snprintf(headers->content_type, sizeof(headers->content_type), "%s", value);
 		} else if(httpclient_str_ieq(line, "Content-Length")) {
-			headers->content_length = atoll(value);
+			/* The length has to be a number and nothing else.
+			   atoll() would accept "5abc" as 5 and quietly cut
+			   the body short, and it would accept "abc" as 0 and
+			   report an empty body as a complete one. */
+			if(headers->have_content_length) {
+				/* Two different lengths: the body cannot be
+				   read with certainty. */
+				headers->bad_content_length = 1;
+			} else {
+				char* end = NULL;
+				errno = 0;
+				long long length = strtoll(value, &end, 10);
+				while(end && (*end == ' ' || *end == '\t'))
+					end++;
+				/* The whole value has to be the number, and nothing
+				   else may follow it. */
+				if(errno != 0 || !end || end == value || *end != 0 || length < 0) {
+					headers->bad_content_length = 1;
+				} else {
+					headers->content_length = length;
+					headers->have_content_length = 1;
+				}
+			}
 		} else if(httpclient_str_ieq(line, "Transfer-Encoding")) {
+			headers->have_transfer_encoding = 1;
 			if(strstr(value, "chunked"))
 				headers->chunked = 1;
 		} else if(httpclient_str_ieq(line, "Location")) {
@@ -912,6 +984,12 @@ static int httpclient_read_headers(httpclient_conn* conn, httpclient_headers* he
 		}
 		free(line);
 		line = NULL;
+	}
+
+	/* A body that is framed twice is framed ambiguously. */
+	if(headers->bad_content_length || (headers->have_content_length && headers->have_transfer_encoding)) {
+		httpclient_set_error(err, err_size, "the server sent an unusable Content-Length");
+		return -1;
 	}
 	return 0;
 }
@@ -939,6 +1017,10 @@ static int httpclient_read_chunked(httpclient_conn* conn, httpclient_sink* sink,
 	size_t line_capacity = 0;
 
 	while(1) {
+		if(httpclient_should_abort(sink)) {
+			httpclient_set_error(err, err_size, "the transfer was cancelled");
+			return -1;
+		}
 		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0)
 			return -1;
 
@@ -1004,6 +1086,10 @@ static int httpclient_read_body(httpclient_conn* conn, httpclient_sink* sink, co
 		}
 		unsigned char buffer[HTTPCLIENT_READ_CHUNK];
 		while(remaining > 0) {
+			if(httpclient_should_abort(sink)) {
+				httpclient_set_error(err, err_size, "the transfer was cancelled");
+				return -1;
+			}
 			size_t want = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
 			if(httpclient_read_exact(conn, buffer, want, err, err_size) != 0)
 				return -1;
@@ -1020,6 +1106,10 @@ static int httpclient_read_body(httpclient_conn* conn, httpclient_sink* sink, co
 	   connection. */
 	unsigned char buffer[HTTPCLIENT_READ_CHUNK];
 	while(1) {
+		if(httpclient_should_abort(sink)) {
+			httpclient_set_error(err, err_size, "the transfer was cancelled");
+			return -1;
+		}
 		int n = httpclient_conn_read(conn, buffer, sizeof(buffer));
 		if(n < 0) {
 			httpclient_set_error(err, err_size, "the connection failed while reading the body");
@@ -1027,6 +1117,10 @@ static int httpclient_read_body(httpclient_conn* conn, httpclient_sink* sink, co
 		}
 		if(n == 0)
 			break;
+		if(sink->total + (size_t) n > HTTPCLIENT_MAX_BODY_SIZE) {
+			httpclient_set_error(err, err_size, "the response is larger than the supported maximum");
+			return -1;
+		}
 		if(httpclient_sink_write(sink, buffer, (size_t) n) != 0) {
 			httpclient_set_error(err, err_size, "could not store the response body");
 			return -1;
@@ -1078,6 +1172,10 @@ static int httpclient_run(const char* url, const httpclient_options* opts, httpc
 		char* request = NULL;
 		int request_length = 0;
 		int use_tls = 0;
+		/* Only a redirect is worth another request. Every other
+		   failure is the end of the transfer: repeating it would
+		   spend the rate limit of the API for nothing. */
+		int followed_redirect = 0;
 		httpclient_socket sock = HTTPCLIENT_INVALID_SOCKET;
 
 		memset(&headers, 0, sizeof(headers));
@@ -1165,6 +1263,7 @@ static int httpclient_run(const char* url, const httpclient_options* opts, httpc
 
 			free(current_url);
 			current_url = next_url;
+			followed_redirect = 1;
 			goto done;
 		}
 
@@ -1195,7 +1294,7 @@ done:
 		httpclient_close_socket(sock);
 		httpclient_net_stop();
 		httpclient_url_free(&parsed);
-		if(result == 0)
+		if(result == 0 || !followed_redirect)
 			break;
 	}
 

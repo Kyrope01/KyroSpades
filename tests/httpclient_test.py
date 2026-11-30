@@ -84,6 +84,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
         elif self.path == '/notfound':
             self._send(404, b'nope')
+        elif self.path == '/servererror':
+            self._send(500, b'nope')
+        elif self.path == '/badlength':
+            # a length that is not a number
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', 'abc')
+            self.end_headers()
+            self.wfile.write(PLAIN)
+        elif self.path == '/partiallength':
+            # a length with trailing rubbish: "5abc" would be read as 5
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', '5abc')
+            self.end_headers()
+            self.wfile.write(PLAIN)
+        elif self.path == '/twolengths':
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(PLAIN)))
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(PLAIN)
+        elif self.path == '/lengthandencoding':
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(PLAIN)))
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            self.wfile.write(b'0\r\n\r\n')
         else:
             self._send(404, b'nope')
 
@@ -114,6 +144,15 @@ static void check_int(const char* name, int got, int want) {
     if(!ok) failures++;
 }
 
+static void check_text(const char* name, const char* got, const char* want) {
+    int ok = got && want && !strcmp(got, want);
+    printf("  %-52s %-8s %s\n", name, ok ? "ok" : "FAIL", ok ? "" : "MISMATCH");
+    if(!ok) {
+        printf("      got '%s', want '%s'\n", got ? got : "(null)", want ? want : "(null)");
+        failures++;
+    }
+}
+
 int main(int argc, char** argv) {
     if(argc > 1 && !strcmp(argv[1], "--rules")) {
         /* The rule about dropping the encryption is checked on its own,
@@ -129,6 +168,28 @@ int main(int argc, char** argv) {
                   httpclient_redirect_is_allowed("http://a.example/x", "http://b.example/y"), 1);
         check_int("http may redirect to https",
                   httpclient_redirect_is_allowed("http://a.example/x", "https://b.example/y"), 1);
+
+        /* A relative target is put behind the path of the base. When the
+           base has no path at all, the target still needs its separator,
+           otherwise it would become part of the host name. */
+        check_text("a relative target keeps its separator",
+                   httpclient_resolve_url("https://a.example", "b.test/x"),
+                   "https://a.example/b.test/x");
+        check_text("a relative target behind a path",
+                   httpclient_resolve_url("https://a.example/dir/file", "other"),
+                   "https://a.example/dir/other");
+        check_text("an absolute path replaces the path",
+                   httpclient_resolve_url("https://a.example/dir/file", "/x"),
+                   "https://a.example/x");
+        check_text("a query only target replaces the query",
+                   httpclient_resolve_url("https://a.example/dir/file?q=1", "?z=2"),
+                   "https://a.example/dir/file?z=2");
+        check_text("a protocol relative target changes the host",
+                   httpclient_resolve_url("https://a.example/dir/file", "//b.test/x"),
+                   "https://b.test/x");
+        check_text("an absolute target is kept",
+                   httpclient_resolve_url("https://a.example/dir/file", "http://b.test/x"),
+                   "http://b.test/x");
         return failures ? 1 : 0;
     }
 
@@ -240,6 +301,40 @@ report('  it does not hang', True)
 code, out = get('/notfound')
 report('an error status is an error', code != 0, out)
 report('  it says which status', '404' in out, out)
+
+# ── a failing request is not repeated ─────────────────────────────────────
+# The GitHub API allows 60 requests per hour and address. A request that
+# fails must not be sent again and again, or one broken check would use
+# up the limit of everybody behind the same address.
+print('httpclient: a failing request is not repeated')
+
+
+def count_requests(path):
+    requests_seen.clear()
+    code, out = get(path)
+    return len(requests_seen), code, out
+
+
+seen, code, out = count_requests('/notfound')
+report('a missing page is asked for once', seen == 1, f'{seen} requests: {out}')
+seen, code, out = count_requests('/servererror')
+report('a failing page is asked for once', seen == 1, f'{seen} requests: {out}')
+seen, code, out = count_requests('/loop')
+report('a redirect loop is bounded', 1 <= seen <= 7, f'{seen} requests: {out}')
+
+# ── a length that cannot be trusted ───────────────────────────────────────
+# A body whose length is not stated exactly cannot be read with certainty.
+# Reading it anyway would give a truncated file that looks complete.
+print('httpclient: a length that cannot be trusted is refused')
+
+code, out = get('/badlength')
+report('a length that is not a number is refused', code != 0, out)
+code, out = get('/partiallength')
+report('a length with rubbish in it is refused', code != 0, out)
+code, out = get('/twolengths')
+report('two lengths are refused', code != 0, out)
+code, out = get('/lengthandencoding')
+report('a length and a transfer encoding are refused', code != 0, out)
 
 # ── a download to a file ──────────────────────────────────────────────────
 destination = work / 'downloaded.bin'

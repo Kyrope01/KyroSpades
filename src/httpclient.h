@@ -49,6 +49,11 @@ typedef struct httpclient_options {
 	   expected body size when the server announced one, otherwise 0. */
 	void (*progress)(void* user, size_t transferred, size_t total);
 	void* progress_user;
+	/* Asked before every piece of the body is stored. When it returns a
+	   non-zero value the transfer is stopped and the call fails. This is
+	   how a download that is no longer wanted can be ended. */
+	int (*should_abort)(void* user);
+	void* abort_user;
 	/* Compute the SHA-256 of the body while it is received. */
 	int want_sha256;
 } httpclient_options;
@@ -63,8 +68,10 @@ typedef struct httpclient_response {
 	size_t body_size;
 	/* Lowercase hex digest, empty unless want_sha256 was set. */
 	char sha256[65];
-	/* The URL the body was finally read from, after any redirects. */
-	char final_url[1024];
+	/* The URL the body was finally read from, after any redirects. The
+	   redirect target of a GitHub asset carries a signed query string
+	   that is nearly a kilobyte long, so this is roomy. */
+	char final_url[2048];
 } httpclient_response;
 
 void httpclient_response_init(httpclient_response* res);
