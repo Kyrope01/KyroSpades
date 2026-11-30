@@ -60,6 +60,8 @@ extern float tactical_sprint_amount;
 #include "camera.h"
 #include "cameracontroller.h"
 #include "ping.h"
+#include "updater.h"
+#include "window.h"
 #include "chunk.h"
 #include "utils.h"
 #include "weapon.h"
@@ -5436,6 +5438,42 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
                 if(mu_button(ctx, "New updates"))
                         show_update_popup = 1;
                 mu_text_color_default(ctx);
+        }
+
+        /* The in-game updater offers the new release on the home screen
+           only, and only when the background check actually found one.
+           The sidebar is shared by every menu, so the button has to be
+           tied to the home screen itself. */
+        if(hud_active == &hud_serverlist) {
+                updater_status update_status;
+                updater_get_status(&update_status);
+
+                if(update_status.has_update) {
+                        mu_text_color(ctx, 120, 230, 120);
+                        if(mu_button(ctx, "update")) {
+                                if(updater_can_install())
+                                        updater_request_update();
+                                else
+                                        window_open_url(updater_release_page_url());
+                        }
+                        mu_text_color_default(ctx);
+
+                        /* While the update runs, the button says what it
+                           is doing instead of pretending to be idle. */
+                        if(update_status.state == UPDATER_DOWNLOADING || update_status.state == UPDATER_INSTALLING) {
+                                char progress[64];
+                                if(update_status.total > 0)
+                                        snprintf(progress, sizeof(progress), "%d%%", (int) (update_status.progress * 100.0));
+                                else
+                                        snprintf(progress, sizeof(progress), "...");
+                                mu_text(ctx, progress);
+                        }
+                } else if(update_status.state == UPDATER_FAILED) {
+                        mu_text_color(ctx, 255, 60, 60);
+                        if(mu_button(ctx, "update failed"))
+                                updater_request_check();
+                        mu_text_color_default(ctx);
+                }
         }
 
         mu_text_color(ctx, 255, 60, 60);

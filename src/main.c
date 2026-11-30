@@ -60,6 +60,7 @@
 #include "daytime_weather.h"
 #include "log.h"
 #include "ping.h"
+#include "updater.h"
 #include "matrix.h"
 #include "glx.h"
 #include "lighting.h"
@@ -1871,6 +1872,7 @@ void init() {
         tracer_init();
         rpc_init();
         hud_init();
+        updater_init();
         chunk_init();
         grenade_init();
         bloodmarks_init();
@@ -2219,6 +2221,7 @@ void deinit() {
         rpc_deinit();
         ping_deinit(); /* Join before freeing HUD state used by ping callbacks. */
         chathistory_reset(); /* Join the log reader before closing its state. */
+        updater_deinit(); /* Join the update worker before the HUD it reads is freed. */
         postproc_release_all();
         /* Workers must stop before map/GL storage is released; keep the GL
            context alive through all texture, display-list and shader cleanup. */
@@ -2624,6 +2627,7 @@ int main(int argc, char** argv) {
         int perf_preset_bs = 0;
         int batch2d_requested = 0;
         int prof_requested = 0;
+        int started_by_updater = 0;
         char prof_csv[400] = {0};
 
         for(int i = 1; i < argc; i++) {
@@ -2635,6 +2639,8 @@ int main(int argc, char** argv) {
                         log_info("       client --prof-log[=file.csv] [also write per-frame samples to CSV]");
                         log_info("       client --perf-2d-batch     [batch solid 2D quads into shared draws]");
                         exit(0);
+                } else if(!strcmp(argv[i], "--updated")) {
+                        started_by_updater = 1;
                 } else if(!strcmp(argv[i], "--perf-2d-batch")) {
                         batch2d_requested = 1;
                 } else if(!strcmp(argv[i], "--prof")) {
@@ -2658,6 +2664,12 @@ int main(int argc, char** argv) {
         }
 
         config_reload();
+
+        /* The updater starts the new client with --updated. The published
+           release can look newer than the commit it was built from, so the
+           fresh client waits before it checks again. */
+        if(started_by_updater)
+                updater_delay_check_after_update();
 
         if(perf_preset_bs)
                 main_apply_perf_preset_bs();
