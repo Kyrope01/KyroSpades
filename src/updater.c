@@ -36,11 +36,14 @@
 
 #ifdef _WIN32
 	#include <windows.h>
+	#include <process.h>
 #else
 	#include <dirent.h>
+	#include <fcntl.h>
 	#include <limits.h>
 	#include <sys/stat.h>
 	#include <sys/types.h>
+	#include <sys/wait.h>
 	#include <unistd.h>
 #endif
 
@@ -67,7 +70,7 @@
 /* How far the first check is spread out. Every client that starts at the
    same moment must not ask the GitHub API at the same moment: the limit
    is 60 unauthenticated requests per hour and address. */
-#define UPDATER_FIRST_CHECK_SPREAD_SECONDS (3 * 60)
+#define UPDATER_FIRST_CHECK_SPREAD_SECONDS 60
 
 /* The staging area lives next to the other writable game directories. */
 #define UPDATER_STAGING_DIR "cache/update"
@@ -455,8 +458,13 @@ static void updater_run_check(void) {
 
 	if(updater_fetch_release(&release, err, sizeof(err)) != 0) {
 		log_info("updater: the release check failed: %s", err);
-		/* A failed check must not offer an update. */
-		updater_set_state(updater_release_known ? UPDATER_AVAILABLE : UPDATER_IDLE, err);
+		/* A failed check must not offer an update that was never
+		   seen -- but a release that was found earlier is still
+		   there, so it stays available. */
+		pthread_mutex_lock(&updater_lock);
+		int known = updater_release_known;
+		pthread_mutex_unlock(&updater_lock);
+		updater_set_state(known ? UPDATER_AVAILABLE : UPDATER_IDLE, err);
 		return;
 	}
 
@@ -632,6 +640,11 @@ static int updater_copy_tree(const char* source, const char* destination) {
 			MoveFileExA(to, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 			if(updater_copy_file(from, to) != 0)
 				result = -1;
+			else
+				/* The old file is not needed any more. A file the
+				   running client still has open cannot be deleted,
+				   and it is replaced by the next update. */
+				DeleteFileA(backup);
 		}
 	} while(FindNextFileA(handle, &data));
 	FindClose(handle);
@@ -697,6 +710,24 @@ static int updater_executable_path(char* out, size_t out_size) {
 	out[length] = 0;
 	return 0;
 #endif
+}
+
+/* Turns a path that may be relative into an absolute one. */
+static int updater_absolute_path(const char* path, char* out, size_t out_size) {
+	if(!path || !out || out_size == 0)
+		return -1;
+	if(path[0] == '/') {
+		snprintf(out, out_size, "%s", path);
+		return 0;
+	}
+
+	char working_directory[1024];
+	if(!getcwd(working_directory, sizeof(working_directory)))
+		return -1;
+	int length = snprintf(out, out_size, "%s/%s", working_directory, path);
+	if(length < 0 || (size_t) length >= out_size)
+		return -1;
+	return 0;
 }
 
 /* The directory that holds the running client. */
@@ -892,7 +923,11 @@ static int updater_macos_bundle(char* out, size_t out_size) {
 
 /* A bundle that is in use cannot be replaced while the game runs: writing
    over the code invalidates the signature macOS checks. The replacement is
-   therefore done by a helper that waits for the game to exit. */
+   therefore done by a helper that waits for the game to exit.
+
+   The helper is started without a shell command line: the paths are
+   handed to it as separate arguments, so a path that contains a quote or
+   a dollar sign cannot break the command. */
 static int updater_install_macos(const char* staged, char* err, size_t err_size) {
 	char bundle[1024];
 	if(updater_macos_bundle(bundle, sizeof(bundle)) != 0) {
@@ -900,15 +935,59 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 		return -1;
 	}
 
-	/* The helper gets the paths as arguments, so nothing has to be
-	   quoted into a shell command. */
-	char helper[2048];
-	snprintf(helper, sizeof(helper),
-		"/bin/sh -c 'sleep 3; rm -rf \"$1.new\"; if /usr/bin/ditto \"$2\" \"$1.new\"; then rm -rf \"$1.old\"; mv \"$1\" \"$1.old\"; mv \"$1.new\" \"$1\"; /usr/bin/codesign --force --deep --sign - --timestamp=none \"$1\"; fi; /usr/bin/open \"$1\"' _ \"%s\" \"%s\" >/dev/null 2>&1 &",
-		bundle, staged);
+	/* The helper waits for this process to go away, copies the new
+	   bundle next to the old one, swaps them, signs the new bundle and
+	   starts it. $1 is the bundle, $2 is the staged copy. */
+	static const char* script =
+		"sleep 5\n"
+		"rm -rf \"$1.new\"\n"
+		"if /usr/bin/ditto \"$2\" \"$1.new\"; then\n"
+		"  rm -rf \"$1.old\"\n"
+		"  mv \"$1\" \"$1.old\"\n"
+		"  mv \"$1.new\" \"$1\"\n"
+		"  /usr/bin/codesign --force --deep --sign - --timestamp=none \"$1\"\n"
+		"fi\n"
+		"/usr/bin/open \"$1\"\n";
 
-	int result = system(helper);
-	(void) result;
+	/* The helper has to survive this process, so it gets its own
+	   session and its output is thrown away. */
+	pid_t pid = fork();
+	if(pid < 0) {
+		snprintf(err, err_size, "could not start the update helper");
+		return -1;
+	}
+	if(pid == 0) {
+		setsid();
+
+		int null_fd = open("/dev/null", O_RDWR);
+		if(null_fd >= 0) {
+			dup2(null_fd, STDIN_FILENO);
+			dup2(null_fd, STDOUT_FILENO);
+			dup2(null_fd, STDERR_FILENO);
+			if(null_fd > STDERR_FILENO)
+				close(null_fd);
+		}
+
+		char* argv[7];
+		argv[0] = (char*) "/bin/sh";
+		argv[1] = (char*) "-c";
+		argv[2] = (char*) script;
+		argv[3] = (char*) "kyrospades-updater";
+		argv[4] = bundle;
+
+		/* The staged copy is relative to the working directory, and
+		   the helper inherits it, but an absolute path is safer. */
+		char staged_absolute[1024];
+		if(updater_absolute_path(staged, staged_absolute, sizeof(staged_absolute)) == 0)
+			argv[5] = staged_absolute;
+		else
+			argv[5] = (char*) staged;
+		argv[6] = NULL;
+
+		execv("/bin/sh", argv);
+		_exit(127);
+	}
+
 	return 0;
 }
 #endif
@@ -1077,9 +1156,13 @@ static void* updater_worker(void* argument) {
 		/* The GitHub API allows 60 unauthenticated requests per hour
 		   and address, so every client that starts at the same moment
 		   must not ask at the same moment. The first check is spread
-		   out over a few minutes. */
-		unsigned int spread = (unsigned int) (time(NULL) ^ (unsigned int) (uintptr_t) &updater_thread);
-		spread %= UPDATER_FIRST_CHECK_SPREAD_SECONDS;
+		   out over the first minute. */
+#ifdef _WIN32
+		unsigned int seed = (unsigned int) _getpid();
+#else
+		unsigned int seed = (unsigned int) getpid();
+#endif
+		unsigned int spread = ((unsigned int) time(NULL) ^ seed ^ (unsigned int) (uintptr_t) &updater_thread) % UPDATER_FIRST_CHECK_SPREAD_SECONDS;
 		next_check = time(NULL) + (time_t) spread;
 	}
 

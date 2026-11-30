@@ -49,7 +49,7 @@ The API allows **60 unauthenticated requests per hour and address**. The
 client therefore
 
 - checks at most every 15 minutes,
-- spreads the first check over the first three minutes after the start, so
+- spreads the first check over the first minute after the start, so
   that all the clients that start at the same moment do not ask at the same
   moment,
 - remembers the commit of the release, so that the usual check costs a
