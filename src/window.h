@@ -182,9 +182,10 @@ void window_open_url(const char* url);
 void window_share_file(const char* path);
 
 /* Hands a downloaded APK to the Android system installer. The path is
-   relative to the app's external files directory. Does nothing on the
-   other platforms. */
-void window_install_apk(const char* path);
+   relative to the app's external files directory. Returns 0 when the
+   file is not there or the request could not be made, and does nothing
+   on the other platforms. */
+int window_install_apk(const char* path);
 void window_mousemode(int mode);
 void window_mouseloc(double* x, double* y);
 void window_setmouseloc(double x, double y);

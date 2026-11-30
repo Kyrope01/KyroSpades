@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.View;
+import android.widget.Toast;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
@@ -93,14 +94,18 @@ public class KyroSpadesActivity extends SDLActivity {
             public void run() {
                 try {
                     File file = new File(activity.getExternalFilesDir(null), path);
-                    if (!file.exists())
+                    if (!file.exists()) {
+                        toast(activity, "The downloaded update is missing.");
+                        openReleasePage(activity);
                         return;
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                             && !activity.getPackageManager().canRequestPackageInstalls()) {
                         Intent settings = new Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + activity.getPackageName()));
                         activity.startActivity(settings);
+                        toast(activity, "Allow KyroSpades to install apps, then tap update again.");
                         return;
                     }
                     Uri uri = FileProvider.getUriForFile(
@@ -110,8 +115,37 @@ public class KyroSpadesActivity extends SDLActivity {
                     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     activity.startActivity(intent);
                 } catch (Exception e) {
-                    /* No installer, or the provider is misconfigured — the
-                       native side falls back to the release page. */
+                    /* No installer, or the provider is misconfigured. The
+                       release page is the way out. */
+                    toast(activity, "The system installer could not be opened.");
+                    openReleasePage(activity);
+                }
+            }
+        });
+    }
+
+    /* Shows a short message to the user. */
+    private static void toast(final SDLActivity activity, final String text) {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    /* Opens the page of the published release, so that the user can get
+       the new build there when the app cannot install it by itself. */
+    private static void openReleasePage(final SDLActivity activity) {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent page = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/Kyrope01/KyroSpades/releases/tag/release"));
+                    activity.startActivity(page);
+                } catch (Exception ignored) {
+                    /* No browser either. */
                 }
             }
         });

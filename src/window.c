@@ -884,29 +884,46 @@ void window_share_file(const char* path) {
 #endif
 }
 
-void window_install_apk(const char* path) {
+int window_install_apk(const char* path) {
 #ifdef __ANDROID__
 	/* Hands the downloaded APK to the system installer. The Java side
 	   resolves the path against the app's external files directory and
 	   passes it on as a FileProvider content URI, which is the only way
-	   the installer accepts an app since Android 7. */
+	   the installer accepts an app since Android 7.
+
+	   Returns 0 when the file is not there or the request could not be
+	   made, so that the updater does not claim that the update was
+	   handed over when it was not. */
+	if(!path || !*path)
+		return 0;
+
+	struct stat info;
+	if(stat(path, &info) != 0 || !S_ISREG(info.st_mode))
+		return 0;
+
 	JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
 	jobject activity = (jobject)SDL_AndroidGetActivity();
 	if(!env || !activity)
-		return;
+		return 0;
 	jclass cls = (*env)->GetObjectClass(env, activity);
 	jmethodID mid = (*env)->GetStaticMethodID(env, cls, "installApk", "(Ljava/lang/String;)V");
+	int handed_over = 0;
 	if(mid) {
 		jstring jpath = (*env)->NewStringUTF(env, path);
 		(*env)->CallStaticVoidMethod(env, cls, mid, jpath);
 		(*env)->DeleteLocalRef(env, jpath);
+		handed_over = 1;
 	}
-	if((*env)->ExceptionCheck(env))
+	if((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionClear(env);
+		handed_over = 0;
+	}
 	(*env)->DeleteLocalRef(env, cls);
 	(*env)->DeleteLocalRef(env, activity);
+	return handed_over;
 #else
 	(void)path;
+	return 0;
 #endif
 }
 
