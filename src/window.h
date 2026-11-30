@@ -180,6 +180,11 @@ int window_shift_down(void);
 void window_cursor_hand(int on);
 void window_open_url(const char* url);
 void window_share_file(const char* path);
+
+/* Hands a downloaded APK to the Android system installer. The path is
+   relative to the app's external files directory. Does nothing on the
+   other platforms. */
+void window_install_apk(const char* path);
 void window_mousemode(int mode);
 void window_mouseloc(double* x, double* y);
 void window_setmouseloc(double x, double y);

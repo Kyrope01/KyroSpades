@@ -884,6 +884,32 @@ void window_share_file(const char* path) {
 #endif
 }
 
+void window_install_apk(const char* path) {
+#ifdef __ANDROID__
+	/* Hands the downloaded APK to the system installer. The Java side
+	   resolves the path against the app's external files directory and
+	   passes it on as a FileProvider content URI, which is the only way
+	   the installer accepts an app since Android 7. */
+	JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+	jobject activity = (jobject)SDL_AndroidGetActivity();
+	if(!env || !activity)
+		return;
+	jclass cls = (*env)->GetObjectClass(env, activity);
+	jmethodID mid = (*env)->GetStaticMethodID(env, cls, "installApk", "(Ljava/lang/String;)V");
+	if(mid) {
+		jstring jpath = (*env)->NewStringUTF(env, path);
+		(*env)->CallStaticVoidMethod(env, cls, mid, jpath);
+		(*env)->DeleteLocalRef(env, jpath);
+	}
+	if((*env)->ExceptionCheck(env))
+		(*env)->ExceptionClear(env);
+	(*env)->DeleteLocalRef(env, cls);
+	(*env)->DeleteLocalRef(env, activity);
+#else
+	(void)path;
+#endif
+}
+
 void window_apply() {
 	if(!window_pending_apply) return;
 	window_pending_apply = 0;

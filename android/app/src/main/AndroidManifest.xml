@@ -4,6 +4,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- The in-game updater hands the downloaded APK to the system installer,
+         which needs this permission. It is a restricted permission, so it
+         must not be used in a Play build: Google Play only allows it for
+         apps whose core purpose is sending and receiving app packages. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- This is a game; declare the GLES 2.0 requirement so launchers/stores
          treat it correctly. -->
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
