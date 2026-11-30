@@ -326,6 +326,27 @@ set(CMAKE_PREFIX_PATH  ${CMAKE_PREFIX_PATH} ${KyroSpades_SOURCE_DIR}/deps)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${KyroSpades_SOURCE_DIR}/cmake/Modules)
 set(OpenGL_GL_PREFERENCE LEGACY)
 
+# ── mbedTLS (vendored) ───────────────────────────────────────────────────
+# The auto-updater talks to api.github.com, which is HTTPS-only, and the
+# project has no system TLS dependency that would also build for Android and
+# iOS. mbedTLS is vendored under deps/ so every target gets the same TLS
+# stack from the same source.
+#
+# The options have to be set before add_subdirectory() because mbedTLS
+# declares them with option(), which would otherwise take its own defaults.
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+# -Ofast plus -Werror on third-party code is a recipe for a broken build on a
+# compiler we do not control; warnings must not fail the game build.
+set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+# The auto-generated sources ship pre-built in the release tarball, so the
+# perl/python code generators (and their data files) are not needed.
+set(GEN_FILES OFF CACHE BOOL "" FORCE)
+set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
+set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/deps/mbedtls ${CMAKE_CURRENT_BINARY_DIR}/mbedtls EXCLUDE_FROM_ALL)
+target_link_libraries(${KS_TARGET} MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto)
+
 if(ENABLE_GLFW)
         find_package(glfw3 REQUIRED)
         target_link_libraries(${KS_TARGET} glfw3::glfw3)
