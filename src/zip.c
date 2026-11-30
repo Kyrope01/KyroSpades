@@ -65,6 +65,20 @@ static unsigned int zip_read_u32(const unsigned char* p) {
 }
 
 /* Creates every directory along `path`, including the last one. */
+/* Whether the character separates the parts of a path. A backslash only
+   does so on Windows; everywhere else it is an ordinary character in a
+   file name, so "a\..\b" is one file name there and not a walk out of
+   the directory. */
+static int zip_is_separator(char c) {
+	if(c == '/')
+		return 1;
+#ifdef _WIN32
+	if(c == '\\')
+		return 1;
+#endif
+	return 0;
+}
+
 static int zip_make_directories(const char* path) {
 	char buffer[1024];
 	size_t length = strlen(path);
@@ -73,7 +87,7 @@ static int zip_make_directories(const char* path) {
 	memcpy(buffer, path, length + 1);
 
 	for(size_t i = 1; i < length; i++) {
-		if(buffer[i] != '/' && buffer[i] != '\\')
+		if(!zip_is_separator(buffer[i]))
 			continue;
 		char saved = buffer[i];
 		buffer[i] = 0;
@@ -105,7 +119,7 @@ static int zip_path_has_parent_component(const char* path) {
 	size_t start = 0;
 	while(start <= length) {
 		size_t end = start;
-		while(end < length && path[end] != '/' && path[end] != '\\')
+		while(end < length && !zip_is_separator(path[end]))
 			end++;
 		if(end - start == 2 && path[start] == '.' && path[start + 1] == '.')
 			return 1;
@@ -115,7 +129,6 @@ static int zip_path_has_parent_component(const char* path) {
 	}
 	return 0;
 }
-
 /* Rejects paths that would escape the destination directory. */
 static int zip_path_is_safe(const char* name) {
 	if(!name || !*name)
@@ -124,9 +137,14 @@ static int zip_path_is_safe(const char* name) {
 		return 0;
 	if(zip_path_has_parent_component(name))
 		return 0;
-	/* A drive letter would also escape. */
+#ifdef _WIN32
+	/* On Windows a drive letter would also escape, and a backslash is a
+	   separator. On the other systems both are ordinary characters in a
+	   file name, and refusing them would reject archives that are
+	   perfectly safe. */
 	if(strlen(name) > 1 && name[1] == ':')
 		return 0;
+#endif
 	return 1;
 }
 
@@ -143,8 +161,10 @@ static int zip_link_target_is_safe(const char* target) {
 		return 0;
 	if(target[0] == '/' || target[0] == '\\')
 		return 0;
+#ifdef _WIN32
 	if(strlen(target) > 1 && target[1] == ':')
 		return 0;
+#endif
 	if(zip_path_has_parent_component(target))
 		return 0;
 	return 1;
@@ -227,10 +247,20 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 
 	long end_offset = -1;
 	for(long i = search_length - 22; i >= 0; i--) {
-		if(zip_read_u32(tail + i) == ZIP_SIGNATURE_END_OF_CENTRAL_DIRECTORY) {
-			end_offset = i;
-			break;
-		}
+		if(zip_read_u32(tail + i) != ZIP_SIGNATURE_END_OF_CENTRAL_DIRECTORY)
+			continue;
+
+		/* The record is followed by the comment of the archive, and
+		   that comment reaches to the end of the file. A signature
+		   that lies somewhere else -- inside the comment, for
+		   example -- would name a record whose length does not add
+		   up, so it is not the record of this archive. */
+		unsigned int comment_length = zip_read_u16(tail + i + 20);
+		if(i + 22 + (long) comment_length != search_length)
+			continue;
+
+		end_offset = i;
+		break;
 	}
 	if(end_offset < 0) {
 		free(tail);
@@ -252,6 +282,13 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 	if(directory_size > ZIP_MAX_ENTRY_SIZE) {
 		fclose(file);
 		zip_set_error(err, err_size, "the archive directory is too large");
+		return -1;
+	}
+	if(entry_count == 0xFFFF) {
+		/* The real number of entries is in the ZIP64 record, which
+		   is not read. Guessing would install an incomplete build. */
+		fclose(file);
+		zip_set_error(err, err_size, "'%s' uses ZIP64, which is not supported", zip_path);
 		return -1;
 	}
 
@@ -282,8 +319,11 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 
 	while(handled < entry_count && position + 46 <= directory_size) {
 		const unsigned char* header = directory + position;
-		if(zip_read_u32(header) != ZIP_SIGNATURE_CENTRAL_DIRECTORY)
+		if(zip_read_u32(header) != ZIP_SIGNATURE_CENTRAL_DIRECTORY) {
+			zip_set_error(err, err_size, "'%s' has a damaged archive directory", zip_path);
+			result = -1;
 			break;
+		}
 
 		unsigned int made_by = zip_read_u16(header + 4);
 		unsigned int method = zip_read_u16(header + 10);
@@ -295,8 +335,11 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 		unsigned int external_attributes = zip_read_u32(header + 38);
 		unsigned int local_offset = zip_read_u32(header + 42);
 
-		if(position + 46 + name_length > directory_size)
+		if(position + 46 + name_length > directory_size) {
+			zip_set_error(err, err_size, "'%s' has a damaged archive directory", zip_path);
+			result = -1;
 			break;
+		}
 
 		char name[512];
 		if(name_length >= sizeof(name)) {
@@ -362,7 +405,15 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 		unsigned char* plain = NULL;
 
 		if(method == ZIP_METHOD_STORED) {
-			compressed_size = uncompressed_size;
+			/* A stored entry is not compressed, so the two sizes
+			   have to be the same. When they are not, the
+			   directory lies about the entry, and the file that
+			   comes out would not be the file that went in. */
+			if(compressed_size != uncompressed_size) {
+				zip_set_error(err, err_size, "the archive entry '%s' has a wrong size", name);
+				result = -1;
+				break;
+			}
 		} else if(method != ZIP_METHOD_DEFLATE) {
 			zip_set_error(err, err_size, "the archive entry '%s' uses an unsupported compression method", name);
 			result = -1;
@@ -422,8 +473,16 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 #ifndef _WIN32
 		if(is_symlink) {
 			/* A symlink entry stores its target as the file content. */
+			if(uncompressed_size >= 512) {
+				/* A target that does not fit cannot be checked
+				   properly, so it is refused rather than cut. */
+				free(plain);
+				zip_set_error(err, err_size, "the archive entry '%s' has an unusable link target", name);
+				result = -1;
+				break;
+			}
 			char target[512];
-			size_t target_length = plain && uncompressed_size < sizeof(target) ? uncompressed_size : sizeof(target) - 1;
+			size_t target_length = plain ? uncompressed_size : 0;
 			if(target_length > 0)
 				memcpy(target, plain, target_length);
 			target[target_length] = 0;
@@ -469,6 +528,20 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 
 	if(result == 0 && handled == 0) {
 		zip_set_error(err, err_size, "'%s' contains no usable entries", zip_path);
+		return -1;
+	}
+	if(result == 0 && handled != entry_count) {
+		/* The directory says there are more entries than there are.
+		   Installing a part of the build would give a game without
+		   some of its files and no hint that anything is missing. */
+		zip_set_error(err, err_size, "'%s' has a damaged archive directory (%u of %u entries)", zip_path, handled, entry_count);
+		return -1;
+	}
+	if(result == 0 && position != directory_size) {
+		/* The directory holds more entries than the record says. The
+		   extra ones are not part of the archive, and the record is
+		   what says how the archive was made. */
+		zip_set_error(err, err_size, "'%s' has a damaged archive directory (%u entries were expected)", zip_path, entry_count);
 		return -1;
 	}
 	return result;

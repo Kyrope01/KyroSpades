@@ -188,6 +188,64 @@ dest = work / 'missing_out'
 code, out = extract(missing, dest)
 report('a missing archive is refused', code != 0, out)
 
+# ── a directory that does not add up ──────────────────────────────────────
+# The number of entries is written at the end of the archive. When it does
+# not match what the directory holds, the archive is damaged, and putting
+# half of a build in place would give a game without some of its files and
+# no hint that anything is missing.
+print('zip: a damaged archive directory is refused')
+
+
+def patch_end_record(path, offset, value):
+    """Changes a number in the end of central directory record."""
+    data = bytearray(path.read_bytes())
+    size = len(data)
+    # the record sits at the end, minus the comment
+    data[size - 22 + offset:size - 22 + offset + 2] = value.to_bytes(2, 'little')
+    path.write_bytes(bytes(data))
+
+
+archive = work / 'count.zip'
+with zipfile.ZipFile(archive, 'w') as z:
+    z.writestr(zipfile.ZipInfo('a.txt'), 'a\n', zipfile.ZIP_STORED)
+    z.writestr(zipfile.ZipInfo('b.txt'), 'b\n', zipfile.ZIP_STORED)
+    z.writestr(zipfile.ZipInfo('c.txt'), 'c\n', zipfile.ZIP_STORED)
+
+# the record says there is only one entry
+patch_end_record(archive, 10, 1)
+dest = work / 'count_out'
+code, out = extract(archive, dest)
+report('too few entries are refused', code != 0, out)
+report('  it says why', 'damaged' in out, out)
+
+archive = work / 'count2.zip'
+with zipfile.ZipFile(archive, 'w') as z:
+    z.writestr(zipfile.ZipInfo('a.txt'), 'a\n', zipfile.ZIP_STORED)
+    z.writestr(zipfile.ZipInfo('b.txt'), 'b\n', zipfile.ZIP_STORED)
+patch_end_record(archive, 10, 99)
+dest = work / 'count2_out'
+code, out = extract(archive, dest)
+report('too many entries are refused', code != 0, out)
+
+# ── a signature in the comment of the archive ─────────────────────────────
+# The comment of an archive may hold any bytes, including the signature of
+# the end of central directory record. The record that is really the end
+# of the archive has to be found anyway.
+print('zip: the end of the archive is found in spite of the comment')
+
+archive = work / 'comment.zip'
+fake = b'PK\x05\x06' + b'\x00' * 18 + b'\x00\x00'
+with zipfile.ZipFile(archive, 'w') as z:
+    z.writestr(zipfile.ZipInfo('a.txt'), 'a\n', zipfile.ZIP_STORED)
+    z.writestr(zipfile.ZipInfo('b.txt'), 'b\n', zipfile.ZIP_STORED)
+    z.comment = fake + b'the rest of the comment'
+
+dest = work / 'comment_out'
+code, out = extract(archive, dest)
+report('an archive with a signature in its comment unpacks', code == 0, out)
+report('  the files are there', (dest / 'a.txt').is_file() and (dest / 'b.txt').is_file(),
+       str(sorted(p.name for p in dest.iterdir())) if dest.exists() else 'no destination')
+
 shutil.rmtree(work, ignore_errors=True)
 
 if failures:
