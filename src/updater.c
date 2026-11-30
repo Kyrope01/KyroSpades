@@ -285,6 +285,56 @@ static void updater_format_timestamp(long time_value, char* out, size_t out_size
 		snprintf(out, out_size, "1970-01-01T00:00:00Z");
 }
 
+/* Finds when a commit was made.
+
+   The time the workflow run finished is not the time the build was made:
+   the run uploads the assets at the end, long after the code was
+   written. The date of the commit itself is what the running client
+   knows as well -- KYROSPADES_COMMIT_TIME comes from "git show
+   --format=%ct" -- so the two can be compared exactly. */
+static int updater_fetch_commit_time(const char* commit, long* out_time) {
+	char err[256] = {0};
+	char url[512];
+	if(!commit || !*commit)
+		return -1;
+	snprintf(url, sizeof(url), "%s/commits/%s", UPDATER_API_BASE, commit);
+
+	httpclient_options opts;
+	httpclient_options_init(&opts);
+	char user_agent[128];
+	updater_user_agent(user_agent, sizeof(user_agent));
+	opts.user_agent = user_agent;
+
+	httpclient_response response;
+	if(httpclient_get(url, &opts, &response, err, sizeof(err)) != 0) {
+		log_info("updater: could not read the commit: %s", err);
+		return -1;
+	}
+
+	JSON_Value* root = json_parse_string((const char*) response.body);
+	httpclient_response_free(&response);
+	if(!root) {
+		log_info("updater: the commit could not be parsed");
+		return -1;
+	}
+
+	long time_value = 0;
+	JSON_Object* root_object = json_value_get_object(root);
+	JSON_Object* commit_object = json_object_get_object(root_object, "commit");
+	JSON_Object* committer = json_object_get_object(commit_object, "committer");
+	const char* date = json_object_get_string(committer, "date");
+	if(date)
+		time_value = updater_parse_timestamp(date);
+
+	json_value_free(root);
+
+	if(time_value <= 0)
+		return -1;
+	if(out_time)
+		*out_time = time_value;
+	return 0;
+}
+
 /* Finds the commit the published release was built from.
 
    The release uses a rolling tag, so the tag says nothing about the build.
@@ -409,8 +459,15 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	}
 
 	snprintf(out_commit, out_size, "%s", best_commit);
-	if(out_build_time)
-		*out_build_time = best_time;
+	if(out_build_time) {
+		/* The build was made when the commit was made, not when the
+		   run finished and the assets were uploaded. */
+		long commit_time = 0;
+		if(updater_fetch_commit_time(best_commit, &commit_time) == 0)
+			*out_build_time = commit_time;
+		else
+			*out_build_time = best_time;
+	}
 	return 0;
 }
 

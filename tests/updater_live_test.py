@@ -60,6 +60,7 @@ parts = [
     extract('const char* updater_platform_key'),
     extract('static void updater_user_agent'),
     extract('static void updater_format_timestamp'),
+    extract('static int updater_fetch_commit_time'),
     extract('static int updater_fetch_remote_commit'),
     extract('static int updater_fetch_release'),
 ]
@@ -150,6 +151,20 @@ int main(void) {
         return 1;
     }
 
+    /* The build time is the time of the commit, not the time the run
+       finished: the running client knows its own commit time, and the
+       two have to be comparable. */
+    long commit_time = 0;
+    if(updater_fetch_commit_time(commit, &commit_time) != 0) {
+        printf("FAIL the date of the commit could not be read\n");
+        return 1;
+    }
+    printf("commit time  %ld\n", commit_time);
+    if(commit_time != build_time) {
+        printf("FAIL the build time is not the time of the commit\n");
+        return 1;
+    }
+
     /* The important one: a client that IS the published build must not be
        offered an update. */
     updater_local_build local;
@@ -175,6 +190,18 @@ int main(void) {
 
     if(!updater_release_is_newer(&local, &remote)) {
         printf("FAIL an older client is not offered the update\n");
+        return 1;
+    }
+
+    /* A client without any commit information is compared by time. The
+       published build is not older than such a client, so it must not be
+       offered to it either. */
+    memset(&local, 0, sizeof(local));
+    snprintf(local.commit, sizeof(local.commit), "?");
+    local.build_time = commit_time + 60;
+
+    if(updater_release_is_newer(&local, &remote)) {
+        printf("FAIL a client without commit information is offered the build it is\n");
         return 1;
     }
 
