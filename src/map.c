@@ -375,6 +375,15 @@ static bool map_update_physics_sub(struct map_collapsing* collapsing, int x, int
 
         minheap_destroy(&openlist);
 
+        /* The flood fill is done. Release the read lock BEFORE the pivot pass:
+           falling_blocks_pivot() calls map_set(), which needs the write lock.
+           A thread cannot upgrade its own read lock to a write lock, so doing
+           this while still holding it deadlocks the collapse worker; the main
+           thread then blocks forever on its next map_set() and the game
+           freezes. Mesh generation only reads the local closedlist, so it is
+           outside the lock too. */
+        map_read_unlock();
+
         float pivot[3] = {0, 0, 0};
         ht_iterate(&closedlist, pivot, falling_blocks_pivot);
 
@@ -393,7 +402,6 @@ static bool map_update_physics_sub(struct map_collapsing* collapsing, int x, int
         tesselator_create(&collapsing->mesh_geometry, VERTEX_FLOAT, 0, 0);
         ht_iterate(&collapsing->voxels, (void*[]) {collapsing, &collapsing->mesh_geometry}, falling_blocks_meshing);
 
-        map_read_unlock();
         return result;
 }
 
