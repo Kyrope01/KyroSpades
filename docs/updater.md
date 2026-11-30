@@ -29,11 +29,13 @@ about which build was published.
 The updater finds the build in two steps:
 
 1. The release API publishes the release and its assets, each with an
-   `updated_at` timestamp. The newest of those is when the release was built.
+   `updated_at` timestamp. The newest of those is when the release was
+   built.
 2. The workflow runs are listed, and the successful run that finished closest
    to that time is the build the release was made from. Its `head_sha` is the
-   commit that was compiled, and its finishing time is when the build was
-   made.
+   commit that was compiled, and the date of that commit is when the build
+   was made -- not the moment the run finished, which is much later because
+   the assets are uploaded at the end.
 
 The running client knows its own commit (`KYROSPADES_COMMIT_SHA`, filled in
 by CMake from `git rev-parse HEAD`) and when that commit was made
@@ -49,17 +51,25 @@ The API allows **60 unauthenticated requests per hour and address**. The
 client therefore
 
 - checks at most every 15 minutes,
-- spreads the first check over the first minute after the start, so
+- spreads the first check over the first three minutes after the start, so
   that all the clients that start at the same moment do not ask at the same
-  moment,
+  moment. The spread is also the phase of the checks that follow, so the
+  clients behind one address stay apart,
 - remembers the commit of the release, so that the usual check costs a
-  single request. The workflow runs are only listed again when the release
-  itself changed, which means a new release was published,
+  single request. The workflow runs and the date of the commit are only
+  looked up again when the release itself changed, which means a new
+  release was published,
 - asks the workflow runs only for the time window around the release, so
   that the run of an old release is still found when many runs happened
   since,
 - never repeats a request that failed. A request that is sent again and
   again would use up the limit of everybody behind the same address.
+
+One check costs one request; the first one costs three, because the
+identity of the published build has to be found first. Clients behind one
+address share the limit of that address, so a busy network can run out of
+it. When that happens the check fails, and the game simply does not offer
+an update until the next check succeeds.
 
 A check that fails never offers an update. A lookup of the commit that
 failed is tried again with the next check, so that a hiccup of the network

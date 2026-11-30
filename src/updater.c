@@ -69,8 +69,11 @@
 
 /* How far the first check is spread out. Every client that starts at the
    same moment must not ask the GitHub API at the same moment: the limit
-   is 60 unauthenticated requests per hour and address. */
-#define UPDATER_FIRST_CHECK_SPREAD_SECONDS 60
+   is 60 unauthenticated requests per hour and address, and the clients
+   behind one address share it. The spread is also the phase of the
+   checks that follow, so it keeps the requests of the clients apart for
+   as long as the game runs. */
+#define UPDATER_FIRST_CHECK_SPREAD_SECONDS (3 * 60)
 
 /* The staging area lives next to the other writable game directories. */
 #define UPDATER_STAGING_DIR "cache/update"
@@ -1394,7 +1397,7 @@ static void* updater_worker(void* argument) {
 		/* The GitHub API allows 60 unauthenticated requests per hour
 		   and address, so every client that starts at the same moment
 		   must not ask at the same moment. The first check is spread
-		   out over the first minute. */
+		   out over a few minutes. */
 #ifdef _WIN32
 		unsigned int seed = (unsigned int) _getpid();
 #else
