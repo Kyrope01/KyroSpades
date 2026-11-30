@@ -53,10 +53,17 @@ client therefore
   that all the clients that start at the same moment do not ask at the same
   moment,
 - remembers the commit of the release, so that the usual check costs a
-  single request. The workflow runs are only listed again when the asset
-  checksum changes, which means a new release was published.
+  single request. The workflow runs are only listed again when the release
+  itself changed, which means a new release was published,
+- asks the workflow runs only for the time window around the release, so
+  that the run of an old release is still found when many runs happened
+  since,
+- never repeats a request that failed. A request that is sent again and
+  again would use up the limit of everybody behind the same address.
 
-A check that fails never offers an update.
+A check that fails never offers an update. A lookup of the commit that
+failed is tried again with the next check, so that a hiccup of the network
+does not leave the client without the identity of the published build.
 
 ## Installing
 
@@ -69,7 +76,19 @@ A check that fails never offers an update.
 | iOS | An app cannot install another app, and the published build is unsigned. The button opens the release page instead. |
 
 The new client is started with `--updated`, which postpones the next check by
-ten minutes so that the release it just installed is not offered again.
+ten minutes so that the release it just installed is not offered again. The
+release that was installed is also remembered by its checksum, so it is never
+offered a second time.
+
+The worker never ends the game by itself. It asks the main loop to close, so
+that the game is taken apart on the thread that is drawing it, and not on the
+worker. When the game is closed while a download is running, the download is
+stopped instead of holding the exit up until the archive is through.
+
+The archive is checked before it is unpacked: the number of entries in the
+archive directory has to match what the archive says, and the download has to
+match the checksum the release API publishes. A build that is only partly
+there is refused rather than installed.
 
 ## Android needs a stable signing key
 
@@ -87,13 +106,16 @@ update only works on Android once the release keystore secrets are set**:
 The app also needs the `REQUEST_INSTALL_PACKAGES` permission, which is
 already in the manifest. The user has to allow "install unknown apps" for
 KyroSpades once; when the permission is missing, the updater opens the
-settings page for it.
+settings page for it and says so.
 
 ## Tests
 
 | Test | What it covers |
 |---|---|
-| `tests/updater_test.py` | The timestamp parser, the asset matcher and the "is it newer" decision. |
-| `tests/zip_test.py` | Unpacking, and the refusal to write outside the destination directory. |
+| `tests/updater_test.py` | The timestamp parser, the asset matcher, the "is it newer" decision and the memory of the published commit. |
+| `tests/zip_test.py` | Unpacking, the refusal to write outside the destination directory, and the refusal of a damaged archive. |
+| `tests/httpclient_test.py` | The framing of a response (length and chunked), redirects, and that a failed request is not repeated. Needs no network. |
+| `tests/updater_install_test.py` | The real install: the running client is replaced and the new one is started with `--updated`. |
+| `tests/updater_exit_test.py` | The worker asks the game to close instead of closing it. |
 | `tests/updater_sidebar_test.py` | The button only appears on the home screen, and only when there is an update. |
 | `tests/updater_live_test.py` | The real API: the release, its checksum, the workflow run, and that the published build is recognised as up to date. Skips when the API rate limit is used up. |
