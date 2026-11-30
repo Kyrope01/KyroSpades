@@ -79,7 +79,7 @@ typedef struct {
 	size_t downloaded;
 	size_t total;
 	/* The identity of the published release, for display. */
-	char release[64];
+	char release[128];
 	/* The last status message or error. */
 	char message[256];
 } updater_status;
@@ -100,6 +100,17 @@ void updater_request_update(void);
    the updater, so that it does not immediately offer the update it just
    installed. */
 void updater_delay_check_after_update(void);
+
+/* Asks the game to close.
+
+   The worker must never end the game by itself: exit() runs the cleanup
+   handlers on the thread that called it, and the worker is not the thread
+   that draws the picture. So the worker only asks, and the main loop
+   closes the game the normal way. */
+void updater_request_exit(void);
+
+/* Whether the updater asked the game to close. */
+int updater_exit_requested(void);
 
 /* Copies the current state into `status`. */
 void updater_get_status(updater_status* status);

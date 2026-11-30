@@ -2771,6 +2771,13 @@ int main(int argc, char** argv) {
 
         int first_frame = 1;
         while(!window_closed()) {
+                /* The updater asks the game to close when the update was
+                   applied. The worker cannot close the game itself:
+                   exit() would run the cleanup handlers on the worker
+                   thread while this thread is still drawing the picture. */
+                if(updater_exit_requested())
+                        break;
+
                 /* Frame cap first, then input: the pacing wait now happens
                    before the newest events are read instead of after them, so
                    this frame uses the input the player just produced. The very
@@ -2793,7 +2800,7 @@ int main(int argc, char** argv) {
                 window_poll();
                 hud_process_aimtrainer_request();
                 aimtrainer_update_clock();
-                if(window_closed())
+                if(window_closed() || updater_exit_requested())
                         break;
 
                 /* Process incoming network events as early as possible so

@@ -92,12 +92,17 @@ static int updater_thread_running = 1;
 static int updater_check_requested = 0;
 static int updater_update_requested = 0;
 static int updater_delay_first_check = 0;
+/* Set when the update was applied and the game has to close. */
+static int updater_exit_wanted = 0;
 
 static pthread_mutex_t updater_lock = PTHREAD_MUTEX_INITIALIZER;
 static updater_status updater_current;
 
 static struct updater_release updater_release_info;
 static int updater_release_known = 0;
+/* The digest of the release that was installed, so that it is never
+   offered again. */
+static char updater_installed_digest[80] = {0};
 
 static void updater_set_state(updater_state state, const char* message) {
 	pthread_mutex_lock(&updater_lock);
@@ -261,14 +266,33 @@ static void updater_user_agent(char* out, size_t out_size) {
 	snprintf(out, out_size, "KyroSpades/%s", GIT_COMMIT_HASH);
 }
 
+/* Writes a unix time as the timestamp GitHub uses ("2026-11-29T06:14:21Z"). */
+static void updater_format_timestamp(long time_value, char* out, size_t out_size) {
+	time_t value = (time_t) time_value;
+	struct tm parts;
+#ifdef _WIN32
+	if(gmtime_s(&parts, &value) != 0) {
+		snprintf(out, out_size, "1970-01-01T00:00:00Z");
+		return;
+	}
+#else
+	if(!gmtime_r(&value, &parts)) {
+		snprintf(out, out_size, "1970-01-01T00:00:00Z");
+		return;
+	}
+#endif
+	if(!strftime(out, out_size, "%Y-%m-%dT%H:%M:%SZ", &parts))
+		snprintf(out, out_size, "1970-01-01T00:00:00Z");
+}
+
 /* Finds the commit the published release was built from.
 
    The release uses a rolling tag, so the tag says nothing about the build.
    The workflow run that produced the release does: its head commit is the
    commit that was compiled. The run is found by looking for the successful
-   push run whose finishing time is closest to the moment the release was
+   run whose finishing time is closest to the moment the release was
    published.
-   
+
    The finishing time of that run is also when the published build was
    made, which is what the comparison against the running build uses. */
 static int updater_fetch_remote_commit(long release_time, char* out_commit, size_t out_size, long* out_build_time) {
@@ -278,8 +302,23 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	   (workflow_dispatch), but a push trigger would work just as well.
 	   A run that concluded successfully is a run that published the
 	   release, so the one closest to the release time is the build the
-	   release was made from. */
-	snprintf(url, sizeof(url), "%s/actions/runs?status=success&branch=main&per_page=20", UPDATER_API_BASE);
+	   release was made from.
+
+	   Only the runs around the moment the release was published are
+	   asked for. That keeps the list short and keeps the run of an old
+	   release findable when many runs happened since. */
+	if(release_time > 0) {
+		char from[32];
+		char to[32];
+		/* A run starts before it publishes the release, and it may
+		   take a while, so the window is wide on that side. */
+		updater_format_timestamp(release_time - 6 * 60 * 60, from, sizeof(from));
+		updater_format_timestamp(release_time + 2 * 60 * 60, to, sizeof(to));
+		snprintf(url, sizeof(url), "%s/actions/runs?status=success&branch=main&per_page=20&created=%s..%s",
+			UPDATER_API_BASE, from, to);
+	} else {
+		snprintf(url, sizeof(url), "%s/actions/runs?status=success&branch=main&per_page=20", UPDATER_API_BASE);
+	}
 
 	httpclient_options opts;
 	httpclient_options_init(&opts);
@@ -308,6 +347,13 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	long best_difference = -1;
 	long best_time = 0;
 
+	/* The release is published by one workflow, but other workflows build
+	   as well. The run of the release workflow is preferred; when it is not
+	   among the runs, any run is better than no commit at all. */
+	char fallback_commit[64] = {0};
+	long fallback_difference = -1;
+	long fallback_time = 0;
+
 	for(int i = 0; i < count; i++) {
 		JSON_Object* run = json_array_get_object(runs, i);
 		if(!run)
@@ -324,6 +370,19 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 		long difference = run_time - release_time;
 		if(difference < 0)
 			difference = -difference;
+
+		if(fallback_difference < 0 || difference < fallback_difference) {
+			fallback_difference = difference;
+			fallback_time = run_time;
+			snprintf(fallback_commit, sizeof(fallback_commit), "%s", head_sha);
+		}
+
+		const char* path = json_object_get_string(run, "path");
+		if(!path)
+			path = json_object_get_string(run, "name");
+		if(!path || !strstr(path, "Build KS Win Linux Mac Android"))
+			continue;
+
 		if(best_difference < 0 || difference < best_difference) {
 			best_difference = difference;
 			best_time = run_time;
@@ -332,6 +391,15 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	}
 
 	json_value_free(root);
+
+	if(!best_commit[0]) {
+		/* The workflow that publishes the release was not among the
+		   runs. Any run close to the release time is still a better
+		   answer than none. */
+		snprintf(best_commit, sizeof(best_commit), "%s", fallback_commit);
+		best_difference = fallback_difference;
+		best_time = fallback_time;
+	}
 
 	/* A run that finished hours away from the release was not the one
 	   that produced it. */
@@ -450,6 +518,48 @@ static int updater_fetch_release(struct updater_release* release, char* err, siz
 
 /* ── The background check ──────────────────────────────────────────────── */
 
+/* The commit of the published build, and the key it belongs to. The
+   commit only changes when a new release is published, so it is
+   remembered together with a key that describes the release. That keeps
+   the background check down to a single API request. */
+static char updater_cached_key[192] = {0};
+static char updater_cached_commit[64] = {0};
+static long updater_cached_build_time = 0;
+static int updater_cached_commit_valid = 0;
+
+/* Finds the commit the published build was made from, and remembers it.
+
+   The key is only remembered when the lookup worked. A lookup that failed
+   (a hiccup of the network, the rate limit of the API) has to be tried
+   again: without the commit the client cannot tell that it is the
+   published build, and it would be offered the release it just installed,
+   again and again. */
+static int updater_lookup_remote_commit(long release_time, const char* asset_name, const char* digest, char* out_commit, size_t out_size, long* out_build_time) {
+	char key[192];
+	snprintf(key, sizeof(key), "%s|%s|%ld", asset_name, digest, release_time);
+
+	if(!updater_cached_commit_valid || strcmp(updater_cached_key, key) != 0) {
+		char commit[64] = {0};
+		long build_time = 0;
+		if(updater_fetch_remote_commit(release_time, commit, sizeof(commit), &build_time) != 0) {
+			/* The lookup failed, so the key is not remembered and
+			   the next check tries again. */
+			updater_cached_commit_valid = 0;
+			updater_cached_build_time = 0;
+			return -1;
+		}
+		snprintf(updater_cached_key, sizeof(updater_cached_key), "%s", key);
+		snprintf(updater_cached_commit, sizeof(updater_cached_commit), "%s", commit);
+		updater_cached_build_time = build_time;
+		updater_cached_commit_valid = 1;
+	}
+
+	snprintf(out_commit, out_size, "%s", updater_cached_commit);
+	if(out_build_time)
+		*out_build_time = updater_cached_build_time;
+	return 0;
+}
+
 static void updater_run_check(void) {
 	char err[512] = {0};
 	struct updater_release release;
@@ -468,33 +578,33 @@ static void updater_run_check(void) {
 		return;
 	}
 
-	/* The commit the release was built from only changes when a new
-	   release is published, so it is remembered together with the digest
-	   of the asset it belongs to. That keeps the background check down to
-	   a single API request. */
-	static char cached_digest[80] = {0};
-	static char cached_commit[64] = {0};
-	static long cached_build_time = 0;
-	static int cached_commit_valid = 0;
-
-	if(strcmp(cached_digest, release.sha256) != 0) {
-		cached_commit_valid = 0;
-		cached_build_time = 0;
-		snprintf(cached_digest, sizeof(cached_digest), "%s", release.sha256);
-		if(updater_fetch_remote_commit(release.release_time, cached_commit, sizeof(cached_commit), &cached_build_time) == 0)
-			cached_commit_valid = 1;
+	char commit[64] = {0};
+	long build_time = 0;
+	if(updater_lookup_remote_commit(release.release_time, release.asset_name, release.sha256, commit, sizeof(commit), &build_time) != 0) {
+		/* The commit stays unknown, so the comparison falls back to
+		   the time of the release. */
+		commit[0] = 0;
+		build_time = 0;
 	}
 
 	updater_remote_build remote;
 	memset(&remote, 0, sizeof(remote));
 	remote.release_time = release.release_time;
-	remote.build_time = cached_build_time;
-	if(cached_commit_valid) {
-		snprintf(remote.commit, sizeof(remote.commit), "%s", cached_commit);
+	remote.build_time = build_time;
+	if(commit[0]) {
+		snprintf(remote.commit, sizeof(remote.commit), "%s", commit);
 		remote.have_commit = 1;
 	}
 
 	int newer = updater_release_is_newer(&updater_local, &remote);
+
+	/* The release that was just installed is never offered again, even
+	   when the commit of the published build could not be found. */
+	pthread_mutex_lock(&updater_lock);
+	int already_installed = updater_installed_digest[0] && updater_equals_ci(updater_installed_digest, release.sha256);
+	pthread_mutex_unlock(&updater_lock);
+	if(already_installed)
+		newer = 0;
 
 	pthread_mutex_lock(&updater_lock);
 	updater_release_info = release;
@@ -515,6 +625,24 @@ static void updater_run_check(void) {
 }
 
 /* ── Installing ────────────────────────────────────────────────────────── */
+
+/* Builds a path out of a directory and a name. Fails when the result does
+   not fit: a path that was cut short would point somewhere else, and the
+   update would put the wrong file in the wrong place. */
+static int updater_join_path(char* out, size_t out_size, const char* directory, const char* name) {
+	int length = snprintf(out, out_size, "%s/%s", directory, name);
+	if(length < 0 || (size_t) length >= out_size)
+		return -1;
+	return 0;
+}
+
+/* Builds a path by adding a suffix to a whole path. */
+static int updater_path_with_suffix(char* out, size_t out_size, const char* path, const char* suffix) {
+	int length = snprintf(out, out_size, "%s%s", path, suffix);
+	if(length < 0 || (size_t) length >= out_size)
+		return -1;
+	return 0;
+}
 
 static int updater_copy_file(const char* source, const char* destination) {
 	FILE* input = fopen(source, "rb");
@@ -553,7 +681,8 @@ static int updater_copy_file(const char* source, const char* destination) {
    executed, which is what makes replacing the running client possible. */
 static int updater_replace_file(const char* source, const char* destination) {
 	char temporary[1024];
-	snprintf(temporary, sizeof(temporary), "%s.new", destination);
+	if(updater_path_with_suffix(temporary, sizeof(temporary), destination, ".new") != 0)
+		return -1;
 	if(updater_copy_file(source, temporary) != 0) {
 		remove(temporary);
 		return -1;
@@ -626,8 +755,10 @@ static int updater_copy_tree(const char* source, const char* destination) {
 			continue;
 		char from[1024];
 		char to[1024];
-		snprintf(from, sizeof(from), "%s/%s", source, data.cFileName);
-		snprintf(to, sizeof(to), "%s/%s", destination, data.cFileName);
+		if(updater_join_path(from, sizeof(from), source, data.cFileName) != 0 || updater_join_path(to, sizeof(to), destination, data.cFileName) != 0) {
+			result = -1;
+			continue;
+		}
 		if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
 			updater_make_directory(to);
 			if(updater_copy_tree(from, to) != 0)
@@ -636,7 +767,10 @@ static int updater_copy_tree(const char* source, const char* destination) {
 			/* A file that is in use cannot be overwritten, but it can
 			   be renamed out of the way. */
 			char backup[1024];
-			snprintf(backup, sizeof(backup), "%s.old", to);
+			if(updater_path_with_suffix(backup, sizeof(backup), to, ".old") != 0) {
+				result = -1;
+				continue;
+			}
 			MoveFileExA(to, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 			if(updater_copy_file(from, to) != 0)
 				result = -1;
@@ -661,8 +795,10 @@ static int updater_copy_tree(const char* source, const char* destination) {
 			continue;
 		char from[1024];
 		char to[1024];
-		snprintf(from, sizeof(from), "%s/%s", source, entry->d_name);
-		snprintf(to, sizeof(to), "%s/%s", destination, entry->d_name);
+		if(updater_join_path(from, sizeof(from), source, entry->d_name) != 0 || updater_join_path(to, sizeof(to), destination, entry->d_name) != 0) {
+			result = -1;
+			continue;
+		}
 
 		struct stat info;
 		if(lstat(from, &info) != 0)
@@ -708,6 +844,17 @@ static int updater_executable_path(char* out, size_t out_size) {
 	if(length < 0)
 		return -1;
 	out[length] = 0;
+
+	/* Once the running program has been replaced, the system reports
+	   its path as "<path> (deleted)". The name with that suffix does
+	   not exist any more and cannot be started. */
+	const char deleted[] = " (deleted)";
+	size_t path_length = strlen(out);
+	size_t deleted_length = sizeof(deleted) - 1;
+	if(path_length > deleted_length && !strcmp(out + path_length - deleted_length, deleted)) {
+		out[path_length - deleted_length] = 0;
+		return 0;
+	}
 	return 0;
 #endif
 }
@@ -791,7 +938,8 @@ static void updater_remove_tree(const char* path) {
 			if(!strcmp(data.cFileName, ".") || !strcmp(data.cFileName, ".."))
 				continue;
 			char child[1024];
-			snprintf(child, sizeof(child), "%s/%s", path, data.cFileName);
+			if(updater_join_path(child, sizeof(child), path, data.cFileName) != 0)
+				continue;
 			if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
 				updater_remove_tree(child);
 				RemoveDirectoryA(child);
@@ -811,7 +959,8 @@ static void updater_remove_tree(const char* path) {
 			if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
 				continue;
 			char child[1024];
-			snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+			if(updater_join_path(child, sizeof(child), path, entry->d_name) != 0)
+				continue;
 			struct stat info;
 			if(lstat(child, &info) != 0)
 				continue;
@@ -839,9 +988,15 @@ static int updater_install_windows(const char* staged, char* err, size_t err_siz
 	/* The running executable cannot be overwritten, but it can be
 	   renamed, which frees the name for the new one. */
 	char running[1024];
-	snprintf(running, sizeof(running), "%s/client.exe", install_dir);
+	if(updater_join_path(running, sizeof(running), install_dir, "client.exe") != 0) {
+		snprintf(err, err_size, "the installation path is too long");
+		return -1;
+	}
 	char backup[1024];
-	snprintf(backup, sizeof(backup), "%s/client.exe.old", install_dir);
+	if(updater_path_with_suffix(backup, sizeof(backup), running, ".old") != 0) {
+		snprintf(err, err_size, "the installation path is too long");
+		return -1;
+	}
 	MoveFileExA(running, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 
 	if(updater_copy_tree(staged, install_dir) != 0) {
@@ -872,6 +1027,17 @@ static int updater_install_windows(const char* staged, char* err, size_t err_siz
 
 #if !defined(_WIN32) && !defined(OS_APPLE)
 static int updater_install_linux(const char* staged, char* err, size_t err_size) {
+	/* The path of the running client is read before the new files are
+	   put in place. Once the running program has been replaced, the
+	   system reports its path as "<path> (deleted)", and that name
+	   cannot be started any more -- so the name has to be taken while
+	   it still exists. */
+	char executable[1024];
+	if(updater_executable_path(executable, sizeof(executable)) != 0) {
+		snprintf(err, err_size, "could not find the running client");
+		return -1;
+	}
+
 	char install_dir[1024];
 	if(updater_install_directory(install_dir, sizeof(install_dir)) != 0) {
 		snprintf(err, err_size, "could not find the installation directory");
@@ -886,11 +1052,6 @@ static int updater_install_linux(const char* staged, char* err, size_t err_size)
 	/* Replace this process with the new client. The running image stays
 	   valid until the last reference to it is gone, so renaming over it
 	   works. */
-	char executable[1024];
-	if(updater_executable_path(executable, sizeof(executable)) != 0) {
-		snprintf(err, err_size, "could not find the running client");
-		return -1;
-	}
 	char* argv[3];
 	argv[0] = executable;
 	argv[1] = (char*) "--updated";
@@ -998,10 +1159,15 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 static int updater_install_android(const char* archive_path, char* err, size_t err_size) {
 	/* The system installer needs the file in a place the FileProvider
 	   can hand out, which is the app's external files directory. The
-	   client runs with that directory as its working directory. */
-	window_install_apk(archive_path);
-	(void) err;
-	(void) err_size;
+	   client runs with that directory as its working directory.
+
+	   The hand-off can fail -- the file may be gone, or the system may
+	   have no installer for it -- so it is checked, otherwise the game
+	   would say that the update was installed when nothing happened. */
+	if(window_install_apk(archive_path) == 0) {
+		snprintf(err, err_size, "the system installer could not be opened");
+		return -1;
+	}
 	return 0;
 }
 #endif
@@ -1015,6 +1181,15 @@ static void updater_download_progress(void* user, size_t transferred, size_t tot
 	updater_current.total = total;
 	updater_current.progress = total > 0 ? (double) transferred / (double) total : 0.0;
 	pthread_mutex_unlock(&updater_lock);
+}
+
+/* Whether the game is closing and the download is not wanted any more. */
+static int updater_download_should_abort(void* user) {
+	(void) user;
+	pthread_mutex_lock(&updater_lock);
+	int running = updater_thread_running;
+	pthread_mutex_unlock(&updater_lock);
+	return !running;
 }
 
 static void updater_run_update(void) {
@@ -1056,6 +1231,7 @@ static void updater_run_update(void) {
 	opts.user_agent = user_agent;
 	opts.want_sha256 = 1;
 	opts.progress = updater_download_progress;
+	opts.should_abort = updater_download_should_abort;
 
 	httpclient_response response;
 	if(httpclient_download(release.download_url, archive_path, &opts, &response, err, sizeof(err)) != 0) {
@@ -1081,6 +1257,11 @@ static void updater_run_update(void) {
 
 	log_info("updater: the download is verified, installing it");
 	updater_set_state(UPDATER_INSTALLING, "installing the update");
+
+	/* The release that is being installed is never offered again. */
+	pthread_mutex_lock(&updater_lock);
+	snprintf(updater_installed_digest, sizeof(updater_installed_digest), "%s", release.sha256);
+	pthread_mutex_unlock(&updater_lock);
 
 #ifdef __ANDROID__
 	/* The APK is handed to the system installer, which asks the user
@@ -1125,10 +1306,10 @@ static void updater_run_update(void) {
 #ifdef _WIN32
 	/* The new client is already running; this one has nothing left to
 	   do. */
-	exit(0);
+	updater_request_exit();
 #elif defined(OS_APPLE)
 	/* The helper replaces the bundle once this process is gone. */
-	exit(0);
+	updater_request_exit();
 #endif
 #endif
 }
@@ -1171,11 +1352,17 @@ static void* updater_worker(void* argument) {
 		int running = updater_thread_running;
 		int check = updater_check_requested;
 		int update = updater_update_requested;
+		int exit_wanted = updater_exit_wanted;
 		updater_check_requested = 0;
 		updater_update_requested = 0;
 		pthread_mutex_unlock(&updater_lock);
 
 		if(!running)
+			break;
+
+		/* The game is closing: nothing more is to be checked or
+		   downloaded. */
+		if(exit_wanted)
 			break;
 
 		if(update) {
@@ -1262,4 +1449,17 @@ void updater_delay_check_after_update(void) {
 	pthread_mutex_lock(&updater_lock);
 	updater_delay_first_check = 1;
 	pthread_mutex_unlock(&updater_lock);
+}
+
+void updater_request_exit(void) {
+	pthread_mutex_lock(&updater_lock);
+	updater_exit_wanted = 1;
+	pthread_mutex_unlock(&updater_lock);
+}
+
+int updater_exit_requested(void) {
+	pthread_mutex_lock(&updater_lock);
+	int wanted = updater_exit_wanted;
+	pthread_mutex_unlock(&updater_lock);
+	return wanted;
 }
