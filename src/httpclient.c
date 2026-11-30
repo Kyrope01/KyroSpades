@@ -253,6 +253,21 @@ static int httpclient_parse_url(const char* url, httpclient_url* out, char* err,
 	return 0;
 }
 
+/* Whether a URL is encrypted. */
+static int httpclient_url_is_secure(const char* url) {
+	return url && strncmp(url, "https://", 8) == 0;
+}
+
+/* Whether a redirect may be followed. An encrypted answer must not be
+   answered in plaintext: the release JSON decides which archive is
+   downloaded and which checksum it has to match, so it has to stay
+   encrypted from the first request to the last. */
+static int httpclient_redirect_is_allowed(const char* current_url, const char* next_url) {
+	if(httpclient_url_is_secure(current_url) && !httpclient_url_is_secure(next_url))
+		return 0;
+	return 1;
+}
+
 /* Turns a Location header into an absolute URL. Handles absolute URLs,
    protocol relative URLs ("//host/path"), absolute paths ("/path"), query
    only references ("?x=1") and relative paths ("other/file"). */
@@ -1139,6 +1154,15 @@ static int httpclient_run(const char* url, const httpclient_options* opts, httpc
 				httpclient_set_error(err, err_size, "could not resolve the redirect target");
 				goto done;
 			}
+
+			/* A redirect that drops the encryption would let anyone
+			   on the way change the answer. */
+			if(!httpclient_redirect_is_allowed(current_url, next_url)) {
+				free(next_url);
+				httpclient_set_error(err, err_size, "refused a redirect from https to http");
+				goto done;
+			}
+
 			free(current_url);
 			current_url = next_url;
 			goto done;

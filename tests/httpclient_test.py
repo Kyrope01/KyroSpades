@@ -1,0 +1,264 @@
+"""The HTTP client has to speak HTTP correctly, not just HTTPS to GitHub.
+
+The updater reads the release as JSON and streams the archive to a file, so
+the client has to get three things right:
+
+  * a body that is framed with Content-Length is read completely,
+  * a body that is framed with chunked encoding is decoded, including the
+    chunk sizes that carry an extension ("1a;name=value"),
+  * a redirect is followed, and a redirect that drops the encryption is
+    refused.
+
+The checks run against a local server, so they need no network and cost no
+GitHub API requests.
+
+Run: python3 tests/httpclient_test.py
+"""
+import hashlib
+import http.server
+import os
+import socketserver
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+work = Path(tempfile.mkdtemp(prefix='kyro_http_test_'))
+
+PLAIN = b'{"tag_name": "release", "assets": []}\n'
+CHUNKED_BODY = b'chunked body, split over several chunks\n'
+
+requests_seen = []
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, body=b'', headers=None, chunked=False):
+        self.send_response(code)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        if chunked:
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            # three chunks, the first two with an extension
+            pieces = [CHUNKED_BODY[:10], CHUNKED_BODY[10:25], CHUNKED_BODY[25:]]
+            for index, piece in enumerate(pieces):
+                size = f'{len(piece):x}'
+                if index < 2:
+                    size += ';name=value'
+                self.wfile.write(f'{size}\r\n'.encode())
+                self.wfile.write(piece)
+                self.wfile.write(b'\r\n')
+            self.wfile.write(b'0\r\n\r\n')
+        else:
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+    def do_GET(self):
+        requests_seen.append(self.path)
+        if self.path == '/plain':
+            self._send(200, PLAIN, {'Content-Type': 'application/json'})
+        elif self.path == '/chunked':
+            self._send(200, chunked=True)
+        elif self.path == '/redirect':
+            self.send_response(302)
+            self.send_header('Location', '/plain')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        elif self.path == '/downgrade':
+            self.send_response(302)
+            self.send_header('Location', f'http://127.0.0.1:{port}/plain')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        elif self.path == '/loop':
+            self.send_response(302)
+            self.send_header('Location', '/loop')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        elif self.path == '/notfound':
+            self._send(404, b'nope')
+        else:
+            self._send(404, b'nope')
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+server = Server(('127.0.0.1', 0), Handler)
+port = server.server_address[1]
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+
+harness = r'''
+#include <stdio.h>
+#include <string.h>
+
+/* The client is included as it is, so the internal rules can be checked
+   as well as the behaviour. */
+#include "httpclient.c"
+
+static int failures;
+
+static void check_int(const char* name, int got, int want) {
+    int ok = got == want;
+    printf("  %-52s %-8s %s\n", name, ok ? "ok" : "FAIL", ok ? "" : "MISMATCH");
+    if(!ok) failures++;
+}
+
+int main(int argc, char** argv) {
+    if(argc > 1 && !strcmp(argv[1], "--rules")) {
+        /* The rule about dropping the encryption is checked on its own,
+           because a local test server cannot speak https with a
+           certificate the client trusts. */
+        check_int("https may redirect to https",
+                  httpclient_redirect_is_allowed("https://a.example/x", "https://b.example/y"), 1);
+        check_int("https may not redirect to http",
+                  httpclient_redirect_is_allowed("https://a.example/x", "http://b.example/y"), 0);
+        check_int("https may not redirect to a bare host",
+                  httpclient_redirect_is_allowed("https://a.example/x", "b.example/y"), 0);
+        check_int("http may redirect to http",
+                  httpclient_redirect_is_allowed("http://a.example/x", "http://b.example/y"), 1);
+        check_int("http may redirect to https",
+                  httpclient_redirect_is_allowed("http://a.example/x", "https://b.example/y"), 1);
+        return failures ? 1 : 0;
+    }
+
+    if(argc < 2) {
+        fprintf(stderr, "usage: harness <url> [download-path]\n");
+        return 2;
+    }
+
+    httpclient_options opts;
+    httpclient_options_init(&opts);
+    opts.user_agent = "KyroSpades/test";
+    opts.want_sha256 = 1;
+
+    char err[512] = {0};
+
+    if(argc > 2) {
+        httpclient_response res;
+        int ret = httpclient_download(argv[1], argv[2], &opts, &res, err, sizeof(err));
+        printf("download=%d status=%d length=%lld sha256=%s error=%s\n",
+               ret, res.status_code, res.content_length, res.sha256, ret ? err : "");
+        httpclient_response_free(&res);
+        return ret == 0 ? 0 : 1;
+    }
+
+    httpclient_response res;
+    int ret = httpclient_get(argv[1], &opts, &res, err, sizeof(err));
+    printf("get=%d status=%d length=%lld sha256=%s body=%s error=%s\n",
+           ret, res.status_code, res.content_length, res.sha256,
+           res.body ? (const char*) res.body : "(null)", ret ? err : "");
+    httpclient_response_free(&res);
+    return ret == 0 ? 0 : 1;
+}
+
+/* The rule about dropping the encryption is checked on its own, because a
+   local test server cannot speak https with a certificate the client
+   trusts. The main() runs it with the "--rules" argument. */
+'''
+
+harness_path = work / 'harness.c'
+harness_path.write_text(harness)
+exe = work / 'harness.bin'
+subprocess.run(
+    ['gcc', '-std=gnu99', '-O1', '-Wall', '-o', str(exe),
+     str(harness_path),
+     '-I' + str(root / 'src'),
+     '-I' + str(root / 'deps' / 'mbedtls' / 'include'),
+     '-L' + str(root / 'build' / 'src' / 'mbedtls' / 'library'),
+     '-lmbedtls', '-lmbedx509', '-lmbedcrypto'],
+    check=True,
+)
+
+failures = []
+
+
+def report(name, ok, detail=''):
+    print(f'  {name:<58} {"ok" if ok else "FAIL"}')
+    if not ok:
+        if detail:
+            print(f'      {detail}')
+        failures.append(name)
+
+
+def get(path):
+    r = subprocess.run([str(exe), f'http://127.0.0.1:{port}{path}'],
+                       text=True, capture_output=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+print('httpclient: the client reads what a server sends')
+
+# ── a body with Content-Length ───────────────────────────────────────────
+code, out = get('/plain')
+report('a body with Content-Length is read', code == 0, out)
+report('  the body is complete', PLAIN.decode() in out, out)
+report('  the checksum matches', hashlib.sha256(PLAIN).hexdigest() in out, out)
+report('  the length is reported', 'length=38' in out, out)
+
+# ── a chunked body ───────────────────────────────────────────────────────
+code, out = get('/chunked')
+report('a chunked body is decoded', code == 0, out)
+report('  the body is complete', CHUNKED_BODY.decode() in out, out)
+report('  the checksum matches', hashlib.sha256(CHUNKED_BODY).hexdigest() in out, out)
+
+# ── a redirect ───────────────────────────────────────────────────────────
+code, out = get('/redirect')
+report('a redirect is followed', code == 0, out)
+report('  the target was read', PLAIN.decode() in out, out)
+report('  the checksum is of the target', hashlib.sha256(PLAIN).hexdigest() in out, out)
+
+# ── a redirect to another address ────────────────────────────────────────
+code, out = get('/downgrade')
+report('a redirect to another address is followed', code == 0, out)
+report('  the target was read', PLAIN.decode() in out, out)
+rules = subprocess.run([str(exe), '--rules'], text=True, capture_output=True)
+print(rules.stdout, end='')
+for line in rules.stdout.splitlines():
+    if 'FAIL' in line:
+        failures.append(line.strip())
+if rules.returncode != 0 and not any('FAIL' in l for l in rules.stdout.splitlines()):
+    failures.append('the redirect rule checks did not run')
+    print('  the redirect rule checks did not run')
+
+# ── a redirect loop ──────────────────────────────────────────────────────
+code, out = get('/loop')
+report('a redirect loop ends', code != 0, out)
+report('  it does not hang', True)
+
+# ── an error status ──────────────────────────────────────────────────────
+code, out = get('/notfound')
+report('an error status is an error', code != 0, out)
+report('  it says which status', '404' in out, out)
+
+# ── a download to a file ──────────────────────────────────────────────────
+destination = work / 'downloaded.bin'
+r = subprocess.run([str(exe), f'http://127.0.0.1:{port}/plain', str(destination)],
+                   text=True, capture_output=True)
+out = r.stdout + r.stderr
+report('a download writes the file', r.returncode == 0, out)
+if destination.exists():
+    written = destination.read_bytes()
+    report('  the file has the right contents', written == PLAIN, repr(written[:80]))
+    report('  the checksum is of the file', hashlib.sha256(PLAIN).hexdigest() in out, out)
+    # the temporary file must not be left behind
+    leftovers = [p.name for p in work.iterdir() if p.name.endswith('.part')]
+    report('  no partial file is left behind', not leftovers, str(leftovers))
+else:
+    report('  the file has the right contents', False, 'no file')
+
+server.shutdown()
+
+if failures:
+    raise SystemExit(f'httpclient test failed: {len(failures)} check(s)')
+print('httpclient: every check passed')
