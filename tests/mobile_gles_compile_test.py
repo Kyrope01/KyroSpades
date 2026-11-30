@@ -31,8 +31,13 @@ flags = ['-DDR_WAV_IMPLEMENTATION', '-DNO_FFMPEG', '-DOPENGL_ES', '-DUSE_SDL',
          '-DNDEBUG', '-DLOG_USE_COLOR', '-DKYROSPADES_MAJOR=0',
          '-DKYROSPADES_MINOR=1', '-DKYROSPADES_PATCH=5',
          '-DKYROSPADES_VERSION="v0.1.5"', '-DGIT_COMMIT_HASH="test"',
+         # the build identity the updater compares the release against
+         '-DKYROSPADES_COMMIT_SHA="test"', '-DKYROSPADES_COMMIT_TIME=0',
+         '-DKYROSPADES_BUILD_TIME=0',
          '-I' + str(root / 'build/_deps/cglm-src/include'),
          '-I' + str(root / 'deps/libvxl'),
+         # the TLS library the HTTP client and the updater use
+         '-I' + str(root / 'deps/mbedtls/include'),
          '-std=gnu99', '-fsyntax-only']
 if sdl:
     flags += sdl.split()
