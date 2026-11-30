@@ -195,6 +195,7 @@ list(APPEND CLIENT_SOURCES grenade.c)
 list(APPEND CLIENT_SOURCES http.c)
 list(APPEND CLIENT_SOURCES httpclient.c)
 list(APPEND CLIENT_SOURCES zip.c)
+list(APPEND CLIENT_SOURCES updater.c)
 list(APPEND CLIENT_SOURCES hud.c)
 list(APPEND CLIENT_SOURCES chatlog.c chathistory.c)
 list(APPEND CLIENT_SOURCES ini.c)
@@ -280,6 +281,42 @@ if(GIT_COMMIT_HASH_RESULT OR NOT GIT_COMMIT_HASH)
         set(GIT_COMMIT_HASH "?")
 endif()
 
+# The updater compares the running build against the published release.
+# The release uses a rolling tag, so the tag says nothing about which
+# build was published; the commit the client was built from does. The full
+# hash is needed for that comparison, and the time the commit was made
+# tells the updater whether a build is older or newer than the release.
+set(GIT_COMMIT_SHA "?")
+set(GIT_COMMIT_TIME 0)
+
+execute_process(
+  COMMAND git rev-parse HEAD
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  OUTPUT_VARIABLE GIT_COMMIT_SHA
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
+  RESULT_VARIABLE GIT_COMMIT_SHA_RESULT
+)
+if(GIT_COMMIT_SHA_RESULT OR NOT GIT_COMMIT_SHA)
+        set(GIT_COMMIT_SHA "?")
+endif()
+
+execute_process(
+  COMMAND git show -s --format=%ct HEAD
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  OUTPUT_VARIABLE GIT_COMMIT_TIME
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
+  RESULT_VARIABLE GIT_COMMIT_TIME_RESULT
+)
+if(GIT_COMMIT_TIME_RESULT OR NOT GIT_COMMIT_TIME)
+        set(GIT_COMMIT_TIME 0)
+endif()
+
+# The time the build was configured. It is only a fallback for the commit
+# time, which is unknown outside a git checkout.
+string(TIMESTAMP KYROSPADES_BUILD_TIME "%s" UTC)
+
 include(CheckIPOSupported)
 check_ipo_supported(RESULT lto_supported OUTPUT error)
 
@@ -295,6 +332,9 @@ else()
 endif()
 
 target_compile_definitions(${KS_TARGET} PRIVATE GIT_COMMIT_HASH="${GIT_COMMIT_HASH}")
+target_compile_definitions(${KS_TARGET} PRIVATE KYROSPADES_COMMIT_SHA="${GIT_COMMIT_SHA}")
+target_compile_definitions(${KS_TARGET} PRIVATE KYROSPADES_COMMIT_TIME=${GIT_COMMIT_TIME})
+target_compile_definitions(${KS_TARGET} PRIVATE KYROSPADES_BUILD_TIME=${KYROSPADES_BUILD_TIME})
 target_compile_definitions(${KS_TARGET} PRIVATE DR_WAV_IMPLEMENTATION)
 target_compile_definitions(${KS_TARGET} PRIVATE LOG_USE_COLOR)
 

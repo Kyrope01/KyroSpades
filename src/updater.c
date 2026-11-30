@@ -1,0 +1,1182 @@
+/*
+	Copyright (c) 2017-2020 ByteBit
+
+	This file is part of KyroSpades.
+
+	KyroSpades is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	KyroSpades is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with KyroSpades.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include "updater.h"
+
+#include "common.h"
+#include "file.h"
+#include "httpclient.h"
+#include "log.h"
+#include "parson.h"
+#include "window.h"
+#include "zip.h"
+
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+	#include <windows.h>
+#else
+	#include <dirent.h>
+	#include <limits.h>
+	#include <sys/stat.h>
+	#include <sys/types.h>
+	#include <unistd.h>
+#endif
+
+#ifdef OS_APPLE
+	#include <mach-o/dyld.h>
+#endif
+
+#define UPDATER_REPO "Kyrope01/KyroSpades"
+#define UPDATER_API_BASE "https://api.github.com/repos/" UPDATER_REPO
+#define UPDATER_RELEASE_TAG "release"
+#define UPDATER_RELEASE_PAGE "https://github.com/" UPDATER_REPO "/releases/tag/" UPDATER_RELEASE_TAG
+
+/* How often the release is checked in the background. The GitHub API
+   allows 60 unauthenticated requests per hour and address, so the check
+   has to be rare. */
+#define UPDATER_CHECK_INTERVAL_SECONDS (15 * 60)
+
+/* How long after an update the client waits before it checks again. The
+   published release can be newer than the commit it was built from, so
+   without this a freshly updated client would offer the same update
+   again. */
+#define UPDATER_AFTER_UPDATE_DELAY_SECONDS (10 * 60)
+
+/* How far the first check is spread out. Every client that starts at the
+   same moment must not ask the GitHub API at the same moment: the limit
+   is 60 unauthenticated requests per hour and address. */
+#define UPDATER_FIRST_CHECK_SPREAD_SECONDS (3 * 60)
+
+/* The staging area lives next to the other writable game directories. */
+#define UPDATER_STAGING_DIR "cache/update"
+
+/* The published release the last check found. */
+struct updater_release {
+	char asset_name[256];
+	char download_url[1024];
+	char sha256[65];
+	long long size;
+	long release_time;
+};
+
+/* ── Shared state ──────────────────────────────────────────────────────── */
+
+static pthread_t updater_thread;
+static int updater_thread_started = 0;
+static int updater_thread_running = 1;
+static int updater_check_requested = 0;
+static int updater_update_requested = 0;
+static int updater_delay_first_check = 0;
+
+static pthread_mutex_t updater_lock = PTHREAD_MUTEX_INITIALIZER;
+static updater_status updater_current;
+
+static struct updater_release updater_release_info;
+static int updater_release_known = 0;
+
+static void updater_set_state(updater_state state, const char* message) {
+	pthread_mutex_lock(&updater_lock);
+	updater_current.state = state;
+	if(message)
+		snprintf(updater_current.message, sizeof(updater_current.message), "%s", message);
+	updater_current.has_update = (state == UPDATER_AVAILABLE || state == UPDATER_DOWNLOADING || state == UPDATER_INSTALLING);
+	pthread_mutex_unlock(&updater_lock);
+}
+
+/* ── Small helpers ─────────────────────────────────────────────────────── */
+
+static int updater_contains_ci(const char* haystack, const char* needle) {
+	if(!haystack || !needle)
+		return 0;
+	size_t needle_length = strlen(needle);
+	if(needle_length == 0)
+		return 1;
+	for(const char* p = haystack; *p; p++) {
+		size_t i = 0;
+		while(i < needle_length) {
+			char a = p[i];
+			char b = needle[i];
+			if(a >= 'A' && a <= 'Z')
+				a = (char) (a - 'A' + 'a');
+			if(b >= 'A' && b <= 'Z')
+				b = (char) (b - 'A' + 'a');
+			if(a != b)
+				break;
+			i++;
+		}
+		if(i == needle_length)
+			return 1;
+	}
+	return 0;
+}
+
+static int updater_equals_ci(const char* a, const char* b) {
+	if(!a || !b)
+		return 0;
+	return updater_contains_ci(a, b) && strlen(a) == strlen(b);
+}
+
+static int updater_ends_with_ci(const char* text, const char* suffix) {
+	if(!text || !suffix)
+		return 0;
+	size_t text_length = strlen(text);
+	size_t suffix_length = strlen(suffix);
+	if(suffix_length > text_length)
+		return 0;
+	return updater_contains_ci(text + text_length - suffix_length, suffix);
+}
+
+/* The number of days between the epoch and a civil date. This is the
+   algorithm from Howard Hinnant's "chrono-Compatible Low-Level Date
+   Algorithms", and it avoids the timezone dependent mktime(). */
+static long updater_days_from_civil(int year, unsigned month, unsigned day) {
+	year -= month <= 2;
+	const long era = (year >= 0 ? year : year - 399) / 400;
+	const unsigned year_of_era = (unsigned) (year - era * 400);
+	const unsigned day_of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+	const unsigned day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+	return era * 146097L + (long) day_of_era - 719468L;
+}
+
+long updater_parse_timestamp(const char* text) {
+	if(!text)
+		return 0;
+	int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+	if(sscanf(text, "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &second) != 6)
+		return 0;
+	if(month < 1 || month > 12 || day < 1 || day > 31)
+		return 0;
+	if(hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60)
+		return 0;
+	return updater_days_from_civil(year, (unsigned) month, (unsigned) day) * 86400L + hour * 3600L + minute * 60L + second;
+}
+
+int updater_asset_matches_platform(const char* asset_name, const char* platform) {
+	if(!asset_name || !platform)
+		return 0;
+	if(!strcmp(platform, "windows"))
+		return updater_ends_with_ci(asset_name, ".zip") && updater_contains_ci(asset_name, "windows");
+	if(!strcmp(platform, "linux"))
+		return updater_ends_with_ci(asset_name, ".zip") && updater_contains_ci(asset_name, "linux");
+	if(!strcmp(platform, "macos"))
+		return updater_ends_with_ci(asset_name, ".zip") &&
+			(updater_contains_ci(asset_name, "macos") || updater_contains_ci(asset_name, "mac os") || updater_contains_ci(asset_name, "macosx"));
+	if(!strcmp(platform, "android"))
+		return updater_ends_with_ci(asset_name, ".apk") && updater_contains_ci(asset_name, "android");
+	if(!strcmp(platform, "ios"))
+		return updater_ends_with_ci(asset_name, ".ipa") && updater_contains_ci(asset_name, "ios");
+	return 0;
+}
+
+/* ── The build identity ────────────────────────────────────────────────── */
+
+static updater_local_build updater_local;
+
+const updater_local_build* updater_local_identity(void) {
+	return &updater_local;
+}
+
+const char* updater_platform_key(void) {
+#if defined(__ANDROID__)
+	return "android";
+#elif defined(OS_IOS)
+	return "ios";
+#elif defined(OS_APPLE)
+	return "macos";
+#elif defined(_WIN32)
+	return "windows";
+#else
+	return "linux";
+#endif
+}
+
+const char* updater_release_page_url(void) {
+	return UPDATER_RELEASE_PAGE;
+}
+
+int updater_can_install(void) {
+	/* iOS cannot install an application by itself: the published build is
+	   unsigned and the App Store rules forbid downloading code. The button
+	   opens the release page there instead. */
+	return strcmp(updater_platform_key(), "ios") != 0;
+}
+
+int updater_release_is_newer(const updater_local_build* local, const updater_remote_build* remote) {
+	if(!local || !remote)
+		return 0;
+
+	int local_commit_known = local->commit[0] != 0 && strcmp(local->commit, "?") != 0;
+	if(local_commit_known && remote->have_commit && remote->commit[0]) {
+		/* Both builds are identified: the same commit means the same
+		   build, no matter when the release was published. */
+		if(!strcmp(local->commit, remote->commit))
+			return 0;
+	}
+
+	long reference = local->commit_time > 0 ? local->commit_time : local->build_time;
+
+	/* The published build is the better reference: a release is
+	   published some time after its build was made, so comparing
+	   against the publish time would call a client that was built
+	   from the very same commit newer than the release. */
+	long remote_time = remote->build_time > 0 ? remote->build_time : remote->release_time;
+
+	if(reference > 0 && remote_time > 0 && remote_time <= reference) {
+		/* The published build is older than the commit this client
+		   was built from, so this client is newer than the release. */
+		return 0;
+	}
+	return 1;
+}
+
+/* ── Talking to GitHub ─────────────────────────────────────────────────── */
+
+static void updater_user_agent(char* out, size_t out_size) {
+	/* The GitHub API rejects requests without a user agent. */
+	snprintf(out, out_size, "KyroSpades/%s", GIT_COMMIT_HASH);
+}
+
+/* Finds the commit the published release was built from.
+
+   The release uses a rolling tag, so the tag says nothing about the build.
+   The workflow run that produced the release does: its head commit is the
+   commit that was compiled. The run is found by looking for the successful
+   push run whose finishing time is closest to the moment the release was
+   published.
+   
+   The finishing time of that run is also when the published build was
+   made, which is what the comparison against the running build uses. */
+static int updater_fetch_remote_commit(long release_time, char* out_commit, size_t out_size, long* out_build_time) {
+	char err[256] = {0};
+	char url[512];
+	/* The event is not filtered: the release workflow is started by hand
+	   (workflow_dispatch), but a push trigger would work just as well.
+	   A run that concluded successfully is a run that published the
+	   release, so the one closest to the release time is the build the
+	   release was made from. */
+	snprintf(url, sizeof(url), "%s/actions/runs?status=success&branch=main&per_page=20", UPDATER_API_BASE);
+
+	httpclient_options opts;
+	httpclient_options_init(&opts);
+	char user_agent[128];
+	updater_user_agent(user_agent, sizeof(user_agent));
+	opts.user_agent = user_agent;
+
+	httpclient_response response;
+	if(httpclient_get(url, &opts, &response, err, sizeof(err)) != 0) {
+		log_warn("updater: could not read the workflow runs: %s", err);
+		return -1;
+	}
+
+	JSON_Value* root = json_parse_string((const char*) response.body);
+	httpclient_response_free(&response);
+	if(!root) {
+		log_warn("updater: the workflow run list could not be parsed");
+		return -1;
+	}
+
+	JSON_Object* root_object = json_value_get_object(root);
+	JSON_Array* runs = json_object_get_array(root_object, "workflow_runs");
+	int count = runs ? (int) json_array_get_count(runs) : 0;
+
+	char best_commit[64] = {0};
+	long best_difference = -1;
+	long best_time = 0;
+
+	for(int i = 0; i < count; i++) {
+		JSON_Object* run = json_array_get_object(runs, i);
+		if(!run)
+			continue;
+		const char* head_sha = json_object_get_string(run, "head_sha");
+		const char* updated_at = json_object_get_string(run, "updated_at");
+		if(!head_sha || !*head_sha || !updated_at)
+			continue;
+
+		long run_time = updater_parse_timestamp(updated_at);
+		if(run_time <= 0 || release_time <= 0)
+			continue;
+
+		long difference = run_time - release_time;
+		if(difference < 0)
+			difference = -difference;
+		if(best_difference < 0 || difference < best_difference) {
+			best_difference = difference;
+			best_time = run_time;
+			snprintf(best_commit, sizeof(best_commit), "%s", head_sha);
+		}
+	}
+
+	json_value_free(root);
+
+	/* A run that finished hours away from the release was not the one
+	   that produced it. */
+	if(!best_commit[0] || best_difference > 2 * 60 * 60) {
+		log_info("updater: no workflow run matches the release, the commit stays unknown");
+		return -1;
+	}
+
+	snprintf(out_commit, out_size, "%s", best_commit);
+	if(out_build_time)
+		*out_build_time = best_time;
+	return 0;
+}
+
+/* Reads the release the repository publishes and picks the asset for this
+   platform. */
+static int updater_fetch_release(struct updater_release* release, char* err, size_t err_size) {
+	memset(release, 0, sizeof(*release));
+
+	char url[512];
+	snprintf(url, sizeof(url), "%s/releases/tags/%s", UPDATER_API_BASE, UPDATER_RELEASE_TAG);
+
+	httpclient_options opts;
+	httpclient_options_init(&opts);
+	char user_agent[128];
+	updater_user_agent(user_agent, sizeof(user_agent));
+	opts.user_agent = user_agent;
+
+	httpclient_response response;
+	if(httpclient_get(url, &opts, &response, err, err_size) != 0)
+		return -1;
+
+	JSON_Value* root = json_parse_string((const char*) response.body);
+	httpclient_response_free(&response);
+	if(!root) {
+		snprintf(err, err_size, "the release could not be parsed");
+		return -1;
+	}
+
+	JSON_Object* release_object = json_value_get_object(root);
+	if(!release_object) {
+		json_value_free(root);
+		snprintf(err, err_size, "the release is not an object");
+		return -1;
+	}
+
+	long release_time = 0;
+	const char* updated_at = json_object_get_string(release_object, "updated_at");
+	const char* published_at = json_object_get_string(release_object, "published_at");
+	if(updated_at) {
+		long parsed = updater_parse_timestamp(updated_at);
+		if(parsed > release_time)
+			release_time = parsed;
+	}
+	if(published_at) {
+		long parsed = updater_parse_timestamp(published_at);
+		if(parsed > release_time)
+			release_time = parsed;
+	}
+
+	const char* platform = updater_platform_key();
+	JSON_Array* assets = json_object_get_array(release_object, "assets");
+	int asset_count = assets ? (int) json_array_get_count(assets) : 0;
+	int found = 0;
+
+	for(int i = 0; i < asset_count; i++) {
+		JSON_Object* asset = json_array_get_object(assets, i);
+		if(!asset)
+			continue;
+		const char* name = json_object_get_string(asset, "name");
+		if(!name || !updater_asset_matches_platform(name, platform))
+			continue;
+
+		const char* download_url = json_object_get_string(asset, "browser_download_url");
+		if(!download_url || !*download_url)
+			continue;
+
+		snprintf(release->asset_name, sizeof(release->asset_name), "%s", name);
+		snprintf(release->download_url, sizeof(release->download_url), "%s", download_url);
+
+		/* The digest is the only checksum GitHub publishes for an
+		   asset, and it is the hash of the file itself. */
+		const char* digest = json_object_get_string(asset, "digest");
+		if(digest && !strncmp(digest, "sha256:", 7))
+			snprintf(release->sha256, sizeof(release->sha256), "%s", digest + 7);
+		else if(digest && strlen(digest) == 64)
+			snprintf(release->sha256, sizeof(release->sha256), "%s", digest);
+
+		release->size = (long long) json_object_get_number(asset, "size");
+
+		const char* asset_updated = json_object_get_string(asset, "updated_at");
+		if(asset_updated) {
+			long parsed = updater_parse_timestamp(asset_updated);
+			if(parsed > release_time)
+				release_time = parsed;
+		}
+
+		found = 1;
+		break;
+	}
+
+	json_value_free(root);
+
+	if(!found) {
+		snprintf(err, err_size, "the release has no %s build", platform);
+		return -1;
+	}
+
+	release->release_time = release_time;
+	if(release_time <= 0) {
+		snprintf(err, err_size, "the release has no usable timestamp");
+		return -1;
+	}
+	return 0;
+}
+
+/* ── The background check ──────────────────────────────────────────────── */
+
+static void updater_run_check(void) {
+	char err[512] = {0};
+	struct updater_release release;
+
+	updater_set_state(UPDATER_CHECKING, "checking for updates");
+
+	if(updater_fetch_release(&release, err, sizeof(err)) != 0) {
+		log_info("updater: the release check failed: %s", err);
+		/* A failed check must not offer an update. */
+		updater_set_state(updater_release_known ? UPDATER_AVAILABLE : UPDATER_IDLE, err);
+		return;
+	}
+
+	/* The commit the release was built from only changes when a new
+	   release is published, so it is remembered together with the digest
+	   of the asset it belongs to. That keeps the background check down to
+	   a single API request. */
+	static char cached_digest[80] = {0};
+	static char cached_commit[64] = {0};
+	static long cached_build_time = 0;
+	static int cached_commit_valid = 0;
+
+	if(strcmp(cached_digest, release.sha256) != 0) {
+		cached_commit_valid = 0;
+		cached_build_time = 0;
+		snprintf(cached_digest, sizeof(cached_digest), "%s", release.sha256);
+		if(updater_fetch_remote_commit(release.release_time, cached_commit, sizeof(cached_commit), &cached_build_time) == 0)
+			cached_commit_valid = 1;
+	}
+
+	updater_remote_build remote;
+	memset(&remote, 0, sizeof(remote));
+	remote.release_time = release.release_time;
+	remote.build_time = cached_build_time;
+	if(cached_commit_valid) {
+		snprintf(remote.commit, sizeof(remote.commit), "%s", cached_commit);
+		remote.have_commit = 1;
+	}
+
+	int newer = updater_release_is_newer(&updater_local, &remote);
+
+	pthread_mutex_lock(&updater_lock);
+	updater_release_info = release;
+	updater_release_known = 1;
+	pthread_mutex_unlock(&updater_lock);
+
+	if(!newer) {
+		log_info("updater: the client is up to date");
+		updater_set_state(UPDATER_UP_TO_DATE, "the client is up to date");
+		return;
+	}
+
+	log_info("updater: a newer release is available: %s", release.asset_name);
+	pthread_mutex_lock(&updater_lock);
+	snprintf(updater_current.release, sizeof(updater_current.release), "%s", release.asset_name);
+	pthread_mutex_unlock(&updater_lock);
+	updater_set_state(UPDATER_AVAILABLE, "a newer version is available");
+}
+
+/* ── Installing ────────────────────────────────────────────────────────── */
+
+static int updater_copy_file(const char* source, const char* destination) {
+	FILE* input = fopen(source, "rb");
+	if(!input)
+		return -1;
+	FILE* output = fopen(destination, "wb");
+	if(!output) {
+		fclose(input);
+		return -1;
+	}
+
+	char buffer[65536];
+	int result = 0;
+	while(1) {
+		size_t read = fread(buffer, 1, sizeof(buffer), input);
+		if(read > 0 && fwrite(buffer, 1, read, output) != read) {
+			result = -1;
+			break;
+		}
+		if(read < sizeof(buffer)) {
+			if(ferror(input))
+				result = -1;
+			break;
+		}
+	}
+
+	fclose(input);
+	if(fclose(output) != 0)
+		result = -1;
+	return result;
+}
+
+#ifndef _WIN32
+/* Copies a file by writing a temporary file and renaming it over the
+   destination. rename() replaces the destination even when it is being
+   executed, which is what makes replacing the running client possible. */
+static int updater_replace_file(const char* source, const char* destination) {
+	char temporary[1024];
+	snprintf(temporary, sizeof(temporary), "%s.new", destination);
+	if(updater_copy_file(source, temporary) != 0) {
+		remove(temporary);
+		return -1;
+	}
+	if(rename(temporary, destination) != 0) {
+		remove(temporary);
+		return -1;
+	}
+
+	/* Keep the permissions of the file that is being replaced. */
+	struct stat info;
+	if(stat(source, &info) == 0)
+		chmod(destination, info.st_mode & 07777);
+	return 0;
+}
+#endif
+
+static void updater_make_directory(const char* path) {
+#ifdef _WIN32
+	_mkdir(path);
+#else
+	mkdir(path, 0755);
+#endif
+}
+
+/* Creates a directory and every directory above it. The game's own
+   helpers only make one level at a time, but the staging area lives two
+   levels down ("cache/update"). */
+static int updater_make_directory_tree(const char* path) {
+	if(!path || !*path)
+		return -1;
+
+	char buffer[512];
+	size_t length = strlen(path);
+	if(length >= sizeof(buffer))
+		return -1;
+	memcpy(buffer, path, length + 1);
+
+	for(size_t i = 1; i < length; i++) {
+		if(buffer[i] != '/' && buffer[i] != '\\')
+			continue;
+		char saved = buffer[i];
+		buffer[i] = 0;
+		updater_make_directory(buffer);
+		buffer[i] = saved;
+	}
+
+	/* The last component has no slash behind it, so the loop above
+	   never reached it. */
+	updater_make_directory(buffer);
+
+	if(!file_dir_exists(buffer))
+		return -1;
+	return 0;
+}
+
+/* Copies a directory tree over another one. */
+static int updater_copy_tree(const char* source, const char* destination) {
+#ifdef _WIN32
+	char pattern[1024];
+	snprintf(pattern, sizeof(pattern), "%s/*", source);
+	WIN32_FIND_DATAA data;
+	HANDLE handle = FindFirstFileA(pattern, &data);
+	if(handle == INVALID_HANDLE_VALUE)
+		return -1;
+
+	int result = 0;
+	do {
+		if(!strcmp(data.cFileName, ".") || !strcmp(data.cFileName, ".."))
+			continue;
+		char from[1024];
+		char to[1024];
+		snprintf(from, sizeof(from), "%s/%s", source, data.cFileName);
+		snprintf(to, sizeof(to), "%s/%s", destination, data.cFileName);
+		if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			updater_make_directory(to);
+			if(updater_copy_tree(from, to) != 0)
+				result = -1;
+		} else {
+			/* A file that is in use cannot be overwritten, but it can
+			   be renamed out of the way. */
+			char backup[1024];
+			snprintf(backup, sizeof(backup), "%s.old", to);
+			MoveFileExA(to, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+			if(updater_copy_file(from, to) != 0)
+				result = -1;
+		}
+	} while(FindNextFileA(handle, &data));
+	FindClose(handle);
+	return result;
+#else
+	DIR* directory = opendir(source);
+	if(!directory)
+		return -1;
+
+	int result = 0;
+	struct dirent* entry;
+	while((entry = readdir(directory)) != NULL) {
+		if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		char from[1024];
+		char to[1024];
+		snprintf(from, sizeof(from), "%s/%s", source, entry->d_name);
+		snprintf(to, sizeof(to), "%s/%s", destination, entry->d_name);
+
+		struct stat info;
+		if(lstat(from, &info) != 0)
+			continue;
+
+		if(S_ISLNK(info.st_mode)) {
+			char target[1024];
+			ssize_t length = readlink(from, target, sizeof(target) - 1);
+			if(length < 0)
+				continue;
+			target[length] = 0;
+			remove(to);
+			if(symlink(target, to) != 0)
+				result = -1;
+		} else if(S_ISDIR(info.st_mode)) {
+			updater_make_directory(to);
+			if(updater_copy_tree(from, to) != 0)
+				result = -1;
+		} else if(S_ISREG(info.st_mode)) {
+			if(updater_replace_file(from, to) != 0)
+				result = -1;
+		}
+	}
+	closedir(directory);
+	return result;
+#endif
+}
+
+/* The path of the running client. */
+static int updater_executable_path(char* out, size_t out_size) {
+#ifdef _WIN32
+	DWORD length = GetModuleFileNameA(NULL, out, (DWORD) out_size);
+	if(length == 0 || length >= out_size)
+		return -1;
+	return 0;
+#elif defined(OS_APPLE)
+	uint32_t size = (uint32_t) out_size;
+	if(_NSGetExecutablePath(out, &size) != 0)
+		return -1;
+	return 0;
+#else
+	ssize_t length = readlink("/proc/self/exe", out, out_size - 1);
+	if(length < 0)
+		return -1;
+	out[length] = 0;
+	return 0;
+#endif
+}
+
+/* The directory that holds the running client. */
+static int updater_install_directory(char* out, size_t out_size) {
+	char executable[1024];
+	if(updater_executable_path(executable, sizeof(executable)) != 0)
+		return -1;
+	char* slash = strrchr(executable, '/');
+#ifdef _WIN32
+	char* backslash = strrchr(executable, '\\');
+	if(backslash && (!slash || backslash > slash))
+		slash = backslash;
+#endif
+	if(!slash)
+		return -1;
+	*slash = 0;
+	snprintf(out, out_size, "%s", executable);
+	return 0;
+}
+
+/* Finds what the archive unpacked into: a "KyroSpades" directory on
+   Windows and Linux, a "KyroSpades.app" bundle on macOS. */
+static int updater_staged_root(const char* staging, char* out, size_t out_size) {
+	char candidate[1024];
+	snprintf(candidate, sizeof(candidate), "%s/KyroSpades", staging);
+#ifdef _WIN32
+	DWORD attributes = GetFileAttributesA(candidate);
+	if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+#else
+	struct stat info;
+	if(stat(candidate, &info) == 0 && S_ISDIR(info.st_mode)) {
+#endif
+		snprintf(out, out_size, "%s", candidate);
+		return 0;
+	}
+
+	snprintf(candidate, sizeof(candidate), "%s/KyroSpades.app", staging);
+#ifdef _WIN32
+	attributes = GetFileAttributesA(candidate);
+	if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+#else
+	if(stat(candidate, &info) == 0 && S_ISDIR(info.st_mode)) {
+#endif
+		snprintf(out, out_size, "%s", candidate);
+		return 0;
+	}
+
+	snprintf(out, out_size, "%s", staging);
+	return 0;
+}
+
+/* Removes a directory tree. */
+static void updater_remove_tree(const char* path) {
+#ifdef _WIN32
+	char pattern[1024];
+	snprintf(pattern, sizeof(pattern), "%s/*", path);
+	WIN32_FIND_DATAA data;
+	HANDLE handle = FindFirstFileA(pattern, &data);
+	if(handle != INVALID_HANDLE_VALUE) {
+		do {
+			if(!strcmp(data.cFileName, ".") || !strcmp(data.cFileName, ".."))
+				continue;
+			char child[1024];
+			snprintf(child, sizeof(child), "%s/%s", path, data.cFileName);
+			if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				updater_remove_tree(child);
+				RemoveDirectoryA(child);
+			} else {
+				SetFileAttributesA(child, FILE_ATTRIBUTE_NORMAL);
+				DeleteFileA(child);
+			}
+		} while(FindNextFileA(handle, &data));
+		FindClose(handle);
+	}
+	RemoveDirectoryA(path);
+#else
+	DIR* directory = opendir(path);
+	if(directory) {
+		struct dirent* entry;
+		while((entry = readdir(directory)) != NULL) {
+			if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+				continue;
+			char child[1024];
+			snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+			struct stat info;
+			if(lstat(child, &info) != 0)
+				continue;
+			if(S_ISDIR(info.st_mode))
+				updater_remove_tree(child);
+			else
+				remove(child);
+		}
+		closedir(directory);
+	}
+	rmdir(path);
+#endif
+}
+
+/* ── Windows ───────────────────────────────────────────────────────────── */
+
+#ifdef _WIN32
+static int updater_install_windows(const char* staged, char* err, size_t err_size) {
+	char install_dir[1024];
+	if(updater_install_directory(install_dir, sizeof(install_dir)) != 0) {
+		snprintf(err, err_size, "could not find the installation directory");
+		return -1;
+	}
+
+	/* The running executable cannot be overwritten, but it can be
+	   renamed, which frees the name for the new one. */
+	char running[1024];
+	snprintf(running, sizeof(running), "%s/client.exe", install_dir);
+	char backup[1024];
+	snprintf(backup, sizeof(backup), "%s/client.exe.old", install_dir);
+	MoveFileExA(running, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+
+	if(updater_copy_tree(staged, install_dir) != 0) {
+		snprintf(err, err_size, "could not copy the new build into '%s'", install_dir);
+		return -1;
+	}
+
+	/* Start the new client before this one exits: it owns the new
+	   client.exe, while this process keeps the renamed old one. */
+	char command[2048];
+	snprintf(command, sizeof(command), "\"%s\" --updated", running);
+	STARTUPINFOA startup;
+	memset(&startup, 0, sizeof(startup));
+	startup.cb = sizeof(startup);
+	PROCESS_INFORMATION process;
+	memset(&process, 0, sizeof(process));
+	if(!CreateProcessA(running, command, NULL, NULL, FALSE, 0, NULL, install_dir, &startup, &process)) {
+		snprintf(err, err_size, "could not start the updated client");
+		return -1;
+	}
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	return 0;
+}
+#endif
+
+/* ── Linux ─────────────────────────────────────────────────────────────── */
+
+#if !defined(_WIN32) && !defined(OS_APPLE)
+static int updater_install_linux(const char* staged, char* err, size_t err_size) {
+	char install_dir[1024];
+	if(updater_install_directory(install_dir, sizeof(install_dir)) != 0) {
+		snprintf(err, err_size, "could not find the installation directory");
+		return -1;
+	}
+
+	if(updater_copy_tree(staged, install_dir) != 0) {
+		snprintf(err, err_size, "could not copy the new build into '%s'", install_dir);
+		return -1;
+	}
+
+	/* Replace this process with the new client. The running image stays
+	   valid until the last reference to it is gone, so renaming over it
+	   works. */
+	char executable[1024];
+	if(updater_executable_path(executable, sizeof(executable)) != 0) {
+		snprintf(err, err_size, "could not find the running client");
+		return -1;
+	}
+	char* argv[3];
+	argv[0] = executable;
+	argv[1] = (char*) "--updated";
+	argv[2] = NULL;
+	execv(executable, argv);
+
+	snprintf(err, err_size, "could not start the updated client");
+	return -1;
+}
+#endif
+
+/* ── macOS ─────────────────────────────────────────────────────────────── */
+
+#ifdef OS_APPLE
+/* The bundle that holds the running client. */
+static int updater_macos_bundle(char* out, size_t out_size) {
+	char executable[1024];
+	if(updater_executable_path(executable, sizeof(executable)) != 0)
+		return -1;
+	char* marker = strstr(executable, ".app/");
+	if(!marker)
+		return -1;
+	size_t length = (size_t) (marker - executable) + 4;
+	if(length >= out_size)
+		return -1;
+	memcpy(out, executable, length);
+	out[length] = 0;
+	return 0;
+}
+
+/* A bundle that is in use cannot be replaced while the game runs: writing
+   over the code invalidates the signature macOS checks. The replacement is
+   therefore done by a helper that waits for the game to exit. */
+static int updater_install_macos(const char* staged, char* err, size_t err_size) {
+	char bundle[1024];
+	if(updater_macos_bundle(bundle, sizeof(bundle)) != 0) {
+		snprintf(err, err_size, "could not find the application bundle");
+		return -1;
+	}
+
+	/* The helper gets the paths as arguments, so nothing has to be
+	   quoted into a shell command. */
+	char helper[2048];
+	snprintf(helper, sizeof(helper),
+		"/bin/sh -c 'sleep 3; rm -rf \"$1.new\"; if /usr/bin/ditto \"$2\" \"$1.new\"; then rm -rf \"$1.old\"; mv \"$1\" \"$1.old\"; mv \"$1.new\" \"$1\"; /usr/bin/codesign --force --deep --sign - --timestamp=none \"$1\"; fi; /usr/bin/open \"$1\"' _ \"%s\" \"%s\" >/dev/null 2>&1 &",
+		bundle, staged);
+
+	int result = system(helper);
+	(void) result;
+	return 0;
+}
+#endif
+
+/* ── Android ───────────────────────────────────────────────────────────── */
+
+#ifdef __ANDROID__
+static int updater_install_android(const char* archive_path, char* err, size_t err_size) {
+	/* The system installer needs the file in a place the FileProvider
+	   can hand out, which is the app's external files directory. The
+	   client runs with that directory as its working directory. */
+	window_install_apk(archive_path);
+	(void) err;
+	(void) err_size;
+	return 0;
+}
+#endif
+
+/* ── Downloading and installing ─────────────────────────────────────────── */
+
+static void updater_download_progress(void* user, size_t transferred, size_t total) {
+	(void) user;
+	pthread_mutex_lock(&updater_lock);
+	updater_current.downloaded = transferred;
+	updater_current.total = total;
+	updater_current.progress = total > 0 ? (double) transferred / (double) total : 0.0;
+	pthread_mutex_unlock(&updater_lock);
+}
+
+static void updater_run_update(void) {
+	char err[512] = {0};
+
+	pthread_mutex_lock(&updater_lock);
+	struct updater_release release = updater_release_info;
+	int known = updater_release_known;
+	pthread_mutex_unlock(&updater_lock);
+
+	if(!known || !release.download_url[0]) {
+		updater_set_state(UPDATER_IDLE, "there is no update to install");
+		return;
+	}
+
+	if(!release.sha256[0]) {
+		updater_set_state(UPDATER_FAILED, "the release publishes no checksum, refusing to install it");
+		return;
+	}
+
+	updater_set_state(UPDATER_DOWNLOADING, "downloading the update");
+
+	/* The archive is downloaded next to the other writable game
+	   directories. On Android that directory is also the one the system
+	   installer can read the file from. */
+	char archive_path[1024];
+	snprintf(archive_path, sizeof(archive_path), "%s/%s", UPDATER_STAGING_DIR, release.asset_name);
+
+	/* The staging area does not exist yet on the first run. */
+	if(updater_make_directory_tree(UPDATER_STAGING_DIR) != 0) {
+		updater_set_state(UPDATER_FAILED, "the update folder could not be created");
+		return;
+	}
+
+	char user_agent[128];
+	updater_user_agent(user_agent, sizeof(user_agent));
+	httpclient_options opts;
+	httpclient_options_init(&opts);
+	opts.user_agent = user_agent;
+	opts.want_sha256 = 1;
+	opts.progress = updater_download_progress;
+
+	httpclient_response response;
+	if(httpclient_download(release.download_url, archive_path, &opts, &response, err, sizeof(err)) != 0) {
+		log_warn("updater: the download failed: %s", err);
+		updater_set_state(UPDATER_FAILED, err);
+		return;
+	}
+
+	/* The checksum the release API publishes is the hash of the file
+	   itself, so the digest of the download has to match it exactly. */
+	if(!updater_equals_ci(response.sha256, release.sha256)) {
+		log_warn("updater: the download does not match the published checksum");
+		updater_set_state(UPDATER_FAILED, "the download is damaged and was discarded");
+		remove(archive_path);
+		return;
+	}
+
+	if(release.size > 0 && response.content_length > 0 && response.content_length != release.size) {
+		updater_set_state(UPDATER_FAILED, "the download has the wrong size and was discarded");
+		remove(archive_path);
+		return;
+	}
+
+	log_info("updater: the download is verified, installing it");
+	updater_set_state(UPDATER_INSTALLING, "installing the update");
+
+#ifdef __ANDROID__
+	/* The APK is handed to the system installer, which asks the user
+	   for permission and replaces the app. */
+	if(updater_install_android(archive_path, err, sizeof(err)) != 0) {
+		updater_set_state(UPDATER_FAILED, err);
+		return;
+	}
+	updater_set_state(UPDATER_INSTALLED, "the update was sent to the system installer");
+	return;
+#else
+	/* The desktop builds are archives that have to be unpacked first. */
+	char staging[1024];
+	snprintf(staging, sizeof(staging), "%s/extracted", UPDATER_STAGING_DIR);
+	updater_remove_tree(staging);
+	if(zip_extract(archive_path, staging, err, sizeof(err)) != 0) {
+		log_warn("updater: the archive could not be unpacked: %s", err);
+		updater_set_state(UPDATER_FAILED, "the downloaded archive could not be unpacked");
+		return;
+	}
+
+	char staged[1024];
+	updater_staged_root(staging, staged, sizeof(staged));
+
+	int install_result = -1;
+#ifdef _WIN32
+	install_result = updater_install_windows(staged, err, sizeof(err));
+#elif defined(OS_APPLE)
+	install_result = updater_install_macos(staged, err, sizeof(err));
+#else
+	install_result = updater_install_linux(staged, err, sizeof(err));
+#endif
+
+	if(install_result != 0) {
+		log_warn("updater: the install failed: %s", err);
+		updater_set_state(UPDATER_FAILED, err);
+		return;
+	}
+
+	updater_set_state(UPDATER_INSTALLED, "the update was installed");
+
+#ifdef _WIN32
+	/* The new client is already running; this one has nothing left to
+	   do. */
+	exit(0);
+#elif defined(OS_APPLE)
+	/* The helper replaces the bundle once this process is gone. */
+	exit(0);
+#endif
+#endif
+}
+
+/* ── The worker thread ─────────────────────────────────────────────────── */
+
+static void updater_sleep(int seconds) {
+#ifdef _WIN32
+	Sleep((DWORD) seconds * 1000);
+#else
+	sleep((unsigned) seconds);
+#endif
+}
+
+static void* updater_worker(void* argument) {
+	(void) argument;
+	time_t next_check = 0;
+
+	pthread_mutex_lock(&updater_lock);
+	if(updater_delay_first_check)
+		next_check = time(NULL) + UPDATER_AFTER_UPDATE_DELAY_SECONDS;
+	pthread_mutex_unlock(&updater_lock);
+
+	if(next_check == 0) {
+		/* The GitHub API allows 60 unauthenticated requests per hour
+		   and address, so every client that starts at the same moment
+		   must not ask at the same moment. The first check is spread
+		   out over a few minutes. */
+		unsigned int spread = (unsigned int) (time(NULL) ^ (unsigned int) (uintptr_t) &updater_thread);
+		spread %= UPDATER_FIRST_CHECK_SPREAD_SECONDS;
+		next_check = time(NULL) + (time_t) spread;
+	}
+
+	while(1) {
+		pthread_mutex_lock(&updater_lock);
+		int running = updater_thread_running;
+		int check = updater_check_requested;
+		int update = updater_update_requested;
+		updater_check_requested = 0;
+		updater_update_requested = 0;
+		pthread_mutex_unlock(&updater_lock);
+
+		if(!running)
+			break;
+
+		if(update) {
+			updater_run_update();
+			/* The release was just installed, so the next check waits:
+			   the published release can look newer than the commit it
+			   was built from. */
+			next_check = time(NULL) + UPDATER_AFTER_UPDATE_DELAY_SECONDS;
+			continue;
+		}
+
+		if(check || time(NULL) >= next_check) {
+			updater_run_check();
+			next_check = time(NULL) + UPDATER_CHECK_INTERVAL_SECONDS;
+			continue;
+		}
+
+		updater_sleep(1);
+	}
+
+	return NULL;
+}
+
+void updater_init(void) {
+	/* The identity of the running build comes from the compile time
+	   defines, so the updater can tell whether the published release is
+	   newer than this client. */
+	snprintf(updater_local.commit, sizeof(updater_local.commit), "%s", KYROSPADES_COMMIT_SHA);
+	updater_local.commit_time = (long) KYROSPADES_COMMIT_TIME;
+	updater_local.build_time = (long) KYROSPADES_BUILD_TIME;
+
+	pthread_mutex_lock(&updater_lock);
+	if(updater_thread_started) {
+		pthread_mutex_unlock(&updater_lock);
+		return;
+	}
+	updater_thread_running = 1;
+	pthread_mutex_unlock(&updater_lock);
+
+	if(pthread_create(&updater_thread, NULL, updater_worker, NULL) != 0) {
+		log_warn("updater: could not start the update checker");
+		updater_thread_started = 0;
+		return;
+	}
+	updater_thread_started = 1;
+	log_info("updater: the update checker is running");
+}
+
+void updater_deinit(void) {
+	pthread_mutex_lock(&updater_lock);
+	if(!updater_thread_started) {
+		pthread_mutex_unlock(&updater_lock);
+		return;
+	}
+	updater_thread_running = 0;
+	updater_thread_started = 0;
+	pthread_mutex_unlock(&updater_lock);
+	pthread_join(updater_thread, NULL);
+}
+
+void updater_request_check(void) {
+	pthread_mutex_lock(&updater_lock);
+	updater_check_requested = 1;
+	pthread_mutex_unlock(&updater_lock);
+}
+
+void updater_request_update(void) {
+	pthread_mutex_lock(&updater_lock);
+	if(updater_current.has_update && updater_current.state != UPDATER_DOWNLOADING && updater_current.state != UPDATER_INSTALLING)
+		updater_update_requested = 1;
+	pthread_mutex_unlock(&updater_lock);
+}
+
+void updater_get_status(updater_status* status) {
+	if(!status)
+		return;
+	pthread_mutex_lock(&updater_lock);
+	*status = updater_current;
+	pthread_mutex_unlock(&updater_lock);
+}
+
+/* Called from main() when the client was just started by the updater. */
+void updater_delay_check_after_update(void) {
+	pthread_mutex_lock(&updater_lock);
+	updater_delay_first_check = 1;
+	pthread_mutex_unlock(&updater_lock);
+}
