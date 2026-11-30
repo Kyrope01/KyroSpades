@@ -59,6 +59,7 @@ parts = [
     extract('int updater_release_is_newer'),
     extract('const char* updater_platform_key'),
     extract('static void updater_user_agent'),
+    extract('static void updater_format_timestamp'),
     extract('static int updater_fetch_remote_commit'),
     extract('static int updater_fetch_release'),
 ]
@@ -66,6 +67,7 @@ parts = [
 harness = r'''
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "httpclient.h"
 #include "parson.h"

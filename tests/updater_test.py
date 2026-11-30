@@ -29,7 +29,7 @@ source = (root / 'src' / 'updater.c').read_text()
 header = (root / 'src' / 'updater.h').read_text()
 
 
-def extract(name):
+def extract(text, name):
     """Pulls a function out of the C source, braces included."""
     start = source.index(name + '(')
     # walk back to the start of the line the declaration is on
@@ -48,6 +48,14 @@ def extract(name):
     return source[line_start:i + 1]
 
 
+def extract_line(prefix):
+    """Takes a declaration out of the C source."""
+    for line in source.split('\n'):
+        if line.startswith(prefix):
+            return line
+    raise ValueError(f'could not find a line starting with {prefix!r}')
+
+
 # The public surface the test uses has to exist in the header.
 for declaration in (
     'long updater_parse_timestamp(const char* text);',
@@ -57,13 +65,37 @@ for declaration in (
     assert declaration in header, f'updater.h is missing: {declaration}'
 
 parts = [
-    extract('static long updater_days_from_civil'),
-    extract('long updater_parse_timestamp'),
-    extract('static int updater_contains_ci'),
-    extract('static int updater_equals_ci'),
-    extract('static int updater_ends_with_ci'),
-    extract('int updater_asset_matches_platform'),
-    extract('int updater_release_is_newer'),
+    extract(source, 'static long updater_days_from_civil'),
+    extract(source, 'long updater_parse_timestamp'),
+    extract(source, 'static int updater_contains_ci'),
+    extract(source, 'static int updater_equals_ci'),
+    extract(source, 'static int updater_ends_with_ci'),
+    extract(source, 'int updater_asset_matches_platform'),
+    extract(source, 'int updater_release_is_newer'),
+]
+
+# The commit of the published build is looked up through the API and
+# remembered, so that the usual check costs a single request. The lookup
+# itself is replaced by a stub that counts how often it was asked.
+cache_parts = [
+    '''static int updater_fetch_remote_commit(long release_time, char* out_commit, size_t out_size, long* out_build_time) {
+    (void) release_time;
+    updater_lookup_calls++;
+    if(updater_lookup_fails) {
+        if(out_build_time)
+            *out_build_time = 0;
+        return -1;
+    }
+    snprintf(out_commit, out_size, "%s", "3a3f8d9e6ebf19e285f533b70b9f7bb3c9e61fe0");
+    if(out_build_time)
+        *out_build_time = 1795932868L;
+    return 0;
+}''',
+    extract_line('static char updater_cached_key[192]'),
+    extract_line('static char updater_cached_commit[64]'),
+    extract_line('static long updater_cached_build_time'),
+    extract_line('static int updater_cached_commit_valid'),
+    extract(source, 'static int updater_lookup_remote_commit'),
 ]
 
 harness = r'''
@@ -83,6 +115,9 @@ typedef struct {
     long build_time;
 } updater_remote_build;
 
+static int updater_lookup_calls = 0;
+static int updater_lookup_fails = 0;
+
 FUNCTIONS_HERE
 
 static int failures;
@@ -101,6 +136,15 @@ static void check_long(const char* name, long got, long want) {
     printf("  %-52s %-14s %s\n", name, ok ? "ok" : "FAIL", ok ? "" : "MISMATCH");
     if(!ok) {
         printf("      got %ld, want %ld\n", got, want);
+        failures++;
+    }
+}
+
+static void check_text(const char* name, const char* got, const char* want) {
+    int ok = got && want && !strcmp(got, want);
+    printf("  %-52s %-14s %s\n", name, ok ? "ok" : "FAIL", ok ? "" : "MISMATCH");
+    if(!ok) {
+        printf("      got '%s', want '%s'\n", got ? got : "(null)", want ? want : "(null)");
         failures++;
     }
 }
@@ -236,11 +280,55 @@ int main(void) {
     check_int("NULL local build", updater_release_is_newer(NULL, &remote), 0);
     check_int("NULL remote build", updater_release_is_newer(&local, NULL), 0);
 
+    /* ── the memory of the published commit ─────────────────────────────── */
+    /* The commit is remembered, so the usual check costs a single request.
+       But a lookup that failed has to be tried again: without the commit
+       the client cannot tell that it is the published build, and it would
+       be offered the release it just installed, again and again. */
+    char commit[64] = {0};
+    long build_time = 0;
+
+    updater_lookup_fails = 1;
+    updater_lookup_calls = 0;
+    check_int("a failed lookup is reported",
+              updater_lookup_remote_commit(1795932865L, "KyroSpades.Linux.zip", "abc123", commit, sizeof(commit), &build_time), -1);
+    check_int("  the lookup was asked", updater_lookup_calls, 1);
+
+    check_int("a failed lookup is tried again",
+              updater_lookup_remote_commit(1795932865L, "KyroSpades.Linux.zip", "abc123", commit, sizeof(commit), &build_time), -1);
+    check_int("  the lookup was asked again", updater_lookup_calls, 2);
+
+    updater_lookup_fails = 0;
+    updater_lookup_calls = 0;
+    check_int("the lookup works now",
+              updater_lookup_remote_commit(1795932865L, "KyroSpades.Linux.zip", "abc123", commit, sizeof(commit), &build_time), 0);
+    check_int("  the commit was found", updater_lookup_calls, 1);
+    check_text("  the commit is the one of the run", commit, "3a3f8d9e6ebf19e285f533b70b9f7bb3c9e61fe0");
+    check_long("  the build time is the one of the run", build_time, 1795932868L);
+
+    updater_lookup_calls = 0;
+    check_int("the same release is not looked up again",
+              updater_lookup_remote_commit(1795932865L, "KyroSpades.Linux.zip", "abc123", commit, sizeof(commit), &build_time), 0);
+    check_int("  the lookup was not asked", updater_lookup_calls, 0);
+
+    /* A release without a digest still has to be looked up: the digest is
+       not the only thing that tells a release apart. */
+    updater_lookup_calls = 0;
+    check_int("a release without a digest is looked up",
+              updater_lookup_remote_commit(1795932865L, "KyroSpades.Linux.zip", "", commit, sizeof(commit), &build_time), 0);
+    check_int("  the lookup was asked", updater_lookup_calls, 1);
+
+    /* A new release is looked up again. */
+    updater_lookup_calls = 0;
+    check_int("a new release is looked up",
+              updater_lookup_remote_commit(1795942865L, "KyroSpades.Linux.zip", "def456", commit, sizeof(commit), &build_time), 0);
+    check_int("  the lookup was asked", updater_lookup_calls, 1);
+
     return failures ? 1 : 0;
 }
 '''
 
-harness = harness.replace('FUNCTIONS_HERE', '\n\n'.join(parts))
+harness = harness.replace('FUNCTIONS_HERE', '\n\n'.join(parts + cache_parts))
 path = root / 'tests' / '.updater_harness.c'
 path.write_text(harness)
 try:
