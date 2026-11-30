@@ -59,6 +59,8 @@ parts = [
     extract('int updater_release_is_newer'),
     extract('const char* updater_platform_key'),
     extract('static void updater_user_agent'),
+    extract('static int updater_should_abort'),
+    extract('static void updater_http_options'),
     extract('static void updater_format_timestamp'),
     extract('static int updater_fetch_commit_time'),
     extract('static int updater_fetch_remote_commit'),
@@ -69,6 +71,7 @@ harness = r'''
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 
 #include "httpclient.h"
 #include "parson.h"
@@ -85,6 +88,10 @@ harness = r'''
 
 static void log_warn(const char* fmt, ...) { }
 static void log_info(const char* fmt, ...) { }
+
+/* The state of the worker, which the abort callback reads. */
+static pthread_mutex_t updater_lock = PTHREAD_MUTEX_INITIALIZER;
+static int updater_thread_running = 1;
 
 /* The struct the release fetch fills in. */
 struct updater_release {
@@ -220,7 +227,7 @@ mbedtls_build = root / 'build' / 'src' / 'mbedtls' / 'library'
 exe = work / 'updater_live_harness.bin'
 
 cmd = [
-    'gcc', '-std=gnu99', '-O1', '-Wall', '-o', str(exe),
+    'gcc', '-std=gnu99', '-O1', '-Wall', '-pthread', '-o', str(exe),
     str(path),
     str(root / 'src' / 'httpclient.c'),
     str(root / 'src' / 'parson.c'),

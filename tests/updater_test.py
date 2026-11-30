@@ -98,9 +98,23 @@ cache_parts = [
     extract(source, 'static int updater_lookup_remote_commit'),
 ]
 
+# Every request to GitHub has to be able to give up: the worker is joined
+# when the game closes, so a request that keeps waiting for the server
+# would hold the game up until the server times out.
+abort_parts = [
+    extract(source, 'static void updater_user_agent'),
+    extract(source, 'static int updater_should_abort'),
+    extract(source, 'static void updater_http_options'),
+]
+
 harness = r'''
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+
+#include "httpclient.h"
+
+#define GIT_COMMIT_HASH "unknown"
 
 typedef struct {
     char commit[64];
@@ -117,6 +131,10 @@ typedef struct {
 
 static int updater_lookup_calls = 0;
 static int updater_lookup_fails = 0;
+
+/* The state of the worker, which the abort callback reads. */
+static pthread_mutex_t updater_lock = PTHREAD_MUTEX_INITIALIZER;
+static int updater_thread_running = 1;
 
 FUNCTIONS_HERE
 
@@ -324,16 +342,37 @@ int main(void) {
               updater_lookup_remote_commit(1795942865L, "KyroSpades.Linux.zip", "def456", commit, sizeof(commit), &build_time), 0);
     check_int("  the lookup was asked", updater_lookup_calls, 1);
 
+    /* ── a request that can be given up ─────────────────────────────────── */
+    /* The worker is joined when the game closes. A request that keeps
+       waiting for the server would hold the game up until the server
+       times out, so every request has to be able to give up. */
+    httpclient_options options;
+    char user_agent[128] = {0};
+    updater_http_options(&options, user_agent, sizeof(user_agent));
+    check_int("a request can be given up", options.should_abort != NULL, 1);
+    check_text("  it says who it is", user_agent, "KyroSpades/unknown");
+
+    updater_thread_running = 1;
+    check_int("  the request goes on while the game runs", options.should_abort(NULL), 0);
+    updater_thread_running = 0;
+    check_int("  the request gives up when the game closes", options.should_abort(NULL), 1);
+    updater_thread_running = 1;
+
     return failures ? 1 : 0;
 }
 '''
 
-harness = harness.replace('FUNCTIONS_HERE', '\n\n'.join(parts + cache_parts))
+harness = harness.replace('FUNCTIONS_HERE', '\n\n'.join(parts + cache_parts + abort_parts))
 path = root / 'tests' / '.updater_harness.c'
 path.write_text(harness)
 try:
     exe = path.with_suffix('.bin')
-    subprocess.run(['gcc', '-std=gnu99', '-O1', '-Wall', '-o', str(exe), str(path)], check=True)
+    subprocess.run(['gcc', '-std=gnu99', '-O1', '-Wall', '-pthread', '-o', str(exe), str(path),
+                    str(root / 'src' / 'httpclient.c'),
+                    '-I' + str(root / 'src'),
+                    '-I' + str(root / 'deps' / 'mbedtls' / 'include'),
+                    '-L' + str(root / 'build' / 'src' / 'mbedtls' / 'library'),
+                    '-lmbedtls', '-lmbedx509', '-lmbedcrypto'], check=True)
     print('updater: the update check only fires for a genuinely newer release')
     r = subprocess.run([str(exe)], text=True, capture_output=True)
     print(r.stdout, end='')

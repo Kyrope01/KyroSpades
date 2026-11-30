@@ -269,6 +269,30 @@ static void updater_user_agent(char* out, size_t out_size) {
 	snprintf(out, out_size, "KyroSpades/%s", GIT_COMMIT_HASH);
 }
 
+/* Whether the game is closing and the transfer is not wanted any more.
+
+   The worker is joined when the game closes, so a request that is still
+   running would hold the game up until it times out. The callback is
+   asked while the body is read, so a request that is in flight gives up
+   as soon as the game says goodbye. */
+static int updater_should_abort(void* user) {
+	(void) user;
+	pthread_mutex_lock(&updater_lock);
+	int running = updater_thread_running;
+	pthread_mutex_unlock(&updater_lock);
+	return !running;
+}
+
+/* Fills the options of a request to GitHub: the API refuses requests
+   without a user agent, and the transfer has to be able to give up when
+   the game is closing. */
+static void updater_http_options(httpclient_options* opts, char* user_agent, size_t user_agent_size) {
+	httpclient_options_init(opts);
+	updater_user_agent(user_agent, user_agent_size);
+	opts->user_agent = user_agent;
+	opts->should_abort = updater_should_abort;
+}
+
 /* Writes a unix time as the timestamp GitHub uses ("2026-11-29T06:14:21Z"). */
 static void updater_format_timestamp(long time_value, char* out, size_t out_size) {
 	time_t value = (time_t) time_value;
@@ -303,10 +327,8 @@ static int updater_fetch_commit_time(const char* commit, long* out_time) {
 	snprintf(url, sizeof(url), "%s/commits/%s", UPDATER_API_BASE, commit);
 
 	httpclient_options opts;
-	httpclient_options_init(&opts);
 	char user_agent[128];
-	updater_user_agent(user_agent, sizeof(user_agent));
-	opts.user_agent = user_agent;
+	updater_http_options(&opts, user_agent, sizeof(user_agent));
 
 	httpclient_response response;
 	if(httpclient_get(url, &opts, &response, err, sizeof(err)) != 0) {
@@ -374,10 +396,8 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	}
 
 	httpclient_options opts;
-	httpclient_options_init(&opts);
 	char user_agent[128];
-	updater_user_agent(user_agent, sizeof(user_agent));
-	opts.user_agent = user_agent;
+	updater_http_options(&opts, user_agent, sizeof(user_agent));
 
 	httpclient_response response;
 	if(httpclient_get(url, &opts, &response, err, sizeof(err)) != 0) {
@@ -483,10 +503,8 @@ static int updater_fetch_release(struct updater_release* release, char* err, siz
 	snprintf(url, sizeof(url), "%s/releases/tags/%s", UPDATER_API_BASE, UPDATER_RELEASE_TAG);
 
 	httpclient_options opts;
-	httpclient_options_init(&opts);
 	char user_agent[128];
-	updater_user_agent(user_agent, sizeof(user_agent));
-	opts.user_agent = user_agent;
+	updater_http_options(&opts, user_agent, sizeof(user_agent));
 
 	httpclient_response response;
 	if(httpclient_get(url, &opts, &response, err, err_size) != 0)
@@ -1243,15 +1261,6 @@ static void updater_download_progress(void* user, size_t transferred, size_t tot
 	pthread_mutex_unlock(&updater_lock);
 }
 
-/* Whether the game is closing and the download is not wanted any more. */
-static int updater_download_should_abort(void* user) {
-	(void) user;
-	pthread_mutex_lock(&updater_lock);
-	int running = updater_thread_running;
-	pthread_mutex_unlock(&updater_lock);
-	return !running;
-}
-
 static void updater_run_update(void) {
 	char err[512] = {0};
 
@@ -1285,13 +1294,10 @@ static void updater_run_update(void) {
 	}
 
 	char user_agent[128];
-	updater_user_agent(user_agent, sizeof(user_agent));
 	httpclient_options opts;
-	httpclient_options_init(&opts);
-	opts.user_agent = user_agent;
+	updater_http_options(&opts, user_agent, sizeof(user_agent));
 	opts.want_sha256 = 1;
 	opts.progress = updater_download_progress;
-	opts.should_abort = updater_download_should_abort;
 
 	httpclient_response response;
 	if(httpclient_download(release.download_url, archive_path, &opts, &response, err, sizeof(err)) != 0) {

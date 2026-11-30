@@ -21,6 +21,7 @@ import socketserver
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -114,6 +115,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Transfer-Encoding', 'chunked')
             self.end_headers()
             self.wfile.write(b'0\r\n\r\n')
+        elif self.path == '/slow':
+            # the headers arrive, the body never does
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', '1000000')
+            self.end_headers()
+            self.wfile.flush()
+            time.sleep(20)
         else:
             self._send(404, b'nope')
 
@@ -131,12 +140,19 @@ thread.start()
 harness = r'''
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 /* The client is included as it is, so the internal rules can be checked
    as well as the behaviour. */
 #include "httpclient.c"
 
 static int failures;
+
+/* The caller does not want the transfer any more. */
+static int httpclient_always_abort(void* user) {
+    (void) user;
+    return 1;
+}
 
 static void check_int(const char* name, int got, int want) {
     int ok = got == want;
@@ -204,6 +220,24 @@ int main(int argc, char** argv) {
     opts.want_sha256 = 1;
 
     char err[512] = {0};
+
+    /* The mode that checks that a transfer can be given up: the caller
+       says the transfer is not wanted any more, and the client has to
+       stop instead of waiting for the server. */
+    if(argc > 1 && !strcmp(argv[1], "--abort")) {
+        if(argc < 3) {
+            fprintf(stderr, "usage: harness --abort <url>\n");
+            return 2;
+        }
+        opts.should_abort = httpclient_always_abort;
+        httpclient_response aborted;
+        clock_t started = clock();
+        int ret = httpclient_get(argv[2], &opts, &aborted, err, sizeof(err));
+        double seconds = (double) (clock() - started) / CLOCKS_PER_SEC;
+        printf("abort=%d error=%s seconds=%.2f\n", ret, ret ? err : "", seconds);
+        httpclient_response_free(&aborted);
+        return ret == 0 ? 1 : 0;
+    }
 
     if(argc > 2) {
         httpclient_response res;
@@ -351,6 +385,21 @@ if destination.exists():
     report('  no partial file is left behind', not leftovers, str(leftovers))
 else:
     report('  the file has the right contents', False, 'no file')
+
+# ── a transfer that is given up ───────────────────────────────────────────
+# The game closes while the updater is talking to the API. The worker is
+# joined when the game closes, so a request that keeps waiting for the
+# server would hold the game up until the server times out.
+print('httpclient: a transfer that is not wanted any more is given up')
+
+started = time.time()
+r = subprocess.run([str(exe), '--abort', f'http://127.0.0.1:{port}/slow'],
+                   text=True, capture_output=True, timeout=60)
+out = r.stdout + r.stderr
+elapsed = time.time() - started
+report('the transfer is given up', r.returncode == 0, out)
+report('  it says why', 'cancel' in out, out)
+report('  it does not wait for the server', elapsed < 10, f'{elapsed:.1f} s')
 
 server.shutdown()
 
