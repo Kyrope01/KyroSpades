@@ -92,8 +92,8 @@ offered a second time.
 
 The worker never ends the game by itself. It asks the main loop to close, so
 that the game is taken apart on the thread that is drawing it, and not on the
-worker. When the game is closed while a download is running, the download is
-stopped instead of holding the exit up until the archive is through.
+worker. When the game is closed while the updater is busy, the request is
+given up instead of holding the exit up until the server times out.
 
 The archive is checked before it is unpacked: the number of entries in the
 archive directory has to match what the archive says, and the download has to
@@ -122,9 +122,9 @@ settings page for it and says so.
 
 | Test | What it covers |
 |---|---|
-| `tests/updater_test.py` | The timestamp parser, the asset matcher, the "is it newer" decision and the memory of the published commit. |
+| `tests/updater_test.py` | The timestamp parser, the asset matcher, the "is it newer" decision, the memory of the published commit and the request that can be given up. |
 | `tests/zip_test.py` | Unpacking, the refusal to write outside the destination directory, and the refusal of a damaged archive. |
-| `tests/httpclient_test.py` | The framing of a response (length and chunked), redirects, and that a failed request is not repeated. Needs no network. |
+| `tests/httpclient_test.py` | The framing of a response (length and chunked), redirects, that a failed request is not repeated, and that a transfer can be given up. Needs no network. |
 | `tests/updater_install_test.py` | The real install: the running client is replaced and the new one is started with `--updated`. |
 | `tests/updater_exit_test.py` | The worker asks the game to close instead of closing it. |
 | `tests/updater_sidebar_test.py` | The button only appears on the home screen, and only when there is an update. |
