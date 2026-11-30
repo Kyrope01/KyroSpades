@@ -800,7 +800,12 @@ int map_cube_line(int x1, int y1, int z1, int x2, int y2, int z2, struct Point* 
 
                 if(dz <= dx && dz <= dy) {
                         c.z += izi;
-                        if(c.z < 0 || c.z >= map_size_z)
+                        /* Callers pass protocol coordinates: the second axis is
+                           the horizontal y (0..map_size_z) and the third is the
+                           height (0..map_size_y). Checking them the other way
+                           round truncated every north/south or diagonal line
+                           after its first block. */
+                        if(c.z < 0 || c.z >= map_size_y)
                                 return count;
                         dz += dzi;
                 } else {
@@ -811,7 +816,7 @@ int map_cube_line(int x1, int y1, int z1, int x2, int y2, int z2, struct Point* 
                                 dx += dxi;
                         } else {
                                 c.y += iyi;
-                                if((unsigned long)c.y >= (unsigned long)map_size_y)
+                                if((unsigned long)c.y >= (unsigned long)map_size_z)
                                         return count;
                                 dy += dyi;
                         }
