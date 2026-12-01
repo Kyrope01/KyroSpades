@@ -689,8 +689,10 @@ typedef struct {
 	int (*should_abort)(void* user);
 	void* abort_user;
 	/* When the transfer gives up because nothing has come in for the
-	   whole read timeout. It is the deadline of the connection, and it
-	   is refreshed for every request. */
+	   whole read timeout. It is an idle deadline: it is pushed forward
+	   every time a piece of the answer arrives, so a transfer that
+	   keeps making its slow way is not cut off, while one that has
+	   nothing more to say ends. */
 	int timeout_ms;
 	time_t deadline;
 } httpclient_conn;
@@ -785,6 +787,7 @@ static int httpclient_conn_read(httpclient_conn* conn, unsigned char* buf, size_
 			}
 			if(ret < 0)
 				return -1;
+			conn->deadline = time(NULL) + conn->timeout_ms / 1000;
 			return ret;
 		}
 	}
@@ -812,6 +815,7 @@ static int httpclient_conn_read(httpclient_conn* conn, unsigned char* buf, size_
 		if(n == 0)
 			break;
 		received += n;
+		conn->deadline = time(NULL) + conn->timeout_ms / 1000;
 	}
 	return received;
 }

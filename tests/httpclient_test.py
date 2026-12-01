@@ -17,6 +17,7 @@ Run: python3 tests/httpclient_test.py
 import hashlib
 import http.server
 import os
+import socket
 import socketserver
 import subprocess
 import tempfile
@@ -228,6 +229,25 @@ int main(int argc, char** argv) {
     /* The mode that checks that a transfer can be given up: the caller
        says the transfer is not wanted any more, and the client has to
        stop instead of waiting for the server. */
+    /* The mode that checks that a slow transfer is not cut off by the
+       read timeout: the timeout is shortened, so a transfer that is
+       slower than it has to be given up by the idle deadline instead. */
+    if(argc > 1 && !strcmp(argv[1], "--slow-io")) {
+        if(argc < 3) {
+            fprintf(stderr, "usage: harness --slow-io <url>\n");
+            return 2;
+        }
+        opts.io_timeout_ms = 5000;
+        httpclient_response slow_res;
+        clock_t started = clock();
+        int ret = httpclient_get(argv[2], &opts, &slow_res, err, sizeof(err));
+        double seconds = (double) (clock() - started) / CLOCKS_PER_SEC;
+        printf("get=%d length=%lld sha256=%s seconds=%.2f error=%s\n",
+               ret, slow_res.content_length, slow_res.sha256, seconds, ret ? err : "");
+        httpclient_response_free(&slow_res);
+        return ret == 0 ? 0 : 1;
+    }
+
     if(argc > 1 && !strcmp(argv[1], "--abort")) {
         if(argc < 3) {
             fprintf(stderr, "usage: harness --abort <url>\n");
@@ -435,6 +455,65 @@ elapsed = time.time() - started
 report('the silent connection is given up', r.returncode == 0, out)
 report('  it says why', 'cancel' in out, out)
 report('  it does not wait for the server', elapsed < 10, f'{elapsed:.1f} s')
+
+# ── a slow but steady transfer is not cut off ────────────────────────────
+# The wait is done in slices so that a stalled read can be given up, and
+# the deadline for that is pushed forward every time a piece of the
+# answer arrives. Otherwise a transfer that is only slow -- a phone on a
+# bad connection -- would be cut off at its first pause.
+print('httpclient: a slow transfer is not cut off')
+
+slow_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+slow_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+slow_socket.bind(('127.0.0.1', 0))
+slow_port = slow_socket.getsockname()[1]
+slow_socket.listen(1)
+
+SLOW_BODY = b'B' * (30 * 1024 * 1024)
+SLOW_PIECE = 512 * 1024
+SLOW_DELAY = 0.15
+
+
+def slow_serve():
+    """Answers a real request, one piece every 0.15 s."""
+    try:
+        conn, _ = slow_socket.accept()
+        try:
+            conn.recv(65536)
+            conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: ' +
+                         str(len(SLOW_BODY)).encode() +
+                         b'\r\nConnection: close\r\n\r\n')
+            for i in range(0, len(SLOW_BODY), SLOW_PIECE):
+                conn.sendall(SLOW_BODY[i:i + SLOW_PIECE])
+                time.sleep(SLOW_DELAY)
+            conn.close()
+        except OSError:
+            pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+slow_thread = threading.Thread(target=slow_serve, daemon=True)
+slow_thread.start()
+time.sleep(0.3)
+
+try:
+    started = time.time()
+    r = subprocess.run([str(exe), '--slow-io', f'http://127.0.0.1:{slow_port}/slowbody'],
+                       text=True, capture_output=True, timeout=120)
+    elapsed = time.time() - started
+    out = r.stdout + r.stderr
+    report('the slow transfer completes', f'length={len(SLOW_BODY)}' in out, out)
+    report('  it says how it went', 'get=0' in out, out)
+    report('  the whole body was read', hashlib.sha256(SLOW_BODY).hexdigest() in out, out)
+    report('  it took longer than the read timeout would allow',
+           elapsed > 5, f'{elapsed:.1f} s')
+finally:
+    slow_thread.join(timeout=5)
+    slow_socket.close()
 
 server.shutdown()
 
