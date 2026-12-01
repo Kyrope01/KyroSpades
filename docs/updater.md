@@ -92,8 +92,15 @@ offered a second time.
 
 The worker never ends the game by itself. It asks the main loop to close, so
 that the game is taken apart on the thread that is drawing it, and not on the
-worker. When the game is closed while the updater is busy, the request is
-given up instead of holding the exit up until the server times out.
+worker. When the game is closed while the updater is busy, the request is given
+up instead of holding the exit up: waiting for the socket, waiting for the
+answer and reading the body are all done in short slices, so a transfer that
+is not wanted any more is dropped within a slice.
+
+The read timeout of the connection is still the end of a transfer that keeps
+stalling with nobody asking for it to stop: a slice that brings nothing ends
+the transfer when the timeout has run out, and a server that says nothing at
+all cannot hold the worker forever.
 
 The archive is checked before it is unpacked: the number of entries in the
 archive directory has to match what the archive says, and the download has to
