@@ -91,7 +91,7 @@ cache_parts = [
         *out_build_time = 1795932868L;
     return 0;
 }''',
-    extract_line('static char updater_cached_key[192]'),
+    extract_line('static char updater_cached_key['),
     extract_line('static char updater_cached_commit[64]'),
     extract_line('static long updater_cached_build_time'),
     extract_line('static int updater_cached_commit_valid'),
@@ -107,6 +107,15 @@ abort_parts = [
     extract(source, 'static void updater_http_options'),
 ]
 
+# The release that was installed is remembered by its checksum, so that it
+# is never offered a second time. That memory is only written when the
+# install really worked: a release that was remembered before it failed
+# would hide itself, and the update could never be tried again.
+digest_parts = [
+    extract_line('static char updater_installed_digest[80]'),
+    extract(source, 'static void updater_mark_installed'),
+]
+
 harness = r'''
 #include <stdio.h>
 #include <string.h>
@@ -115,6 +124,10 @@ harness = r'''
 #include "httpclient.h"
 
 #define GIT_COMMIT_HASH "unknown"
+
+/* How long the key that describes a release is allowed to be. It has to
+   hold the whole name of the asset. */
+#define UPDATER_CACHE_KEY_SIZE 384
 
 typedef struct {
     char commit[64];
@@ -342,6 +355,31 @@ int main(void) {
               updater_lookup_remote_commit(1795942865L, "KyroSpades.Linux.zip", "def456", commit, sizeof(commit), &build_time), 0);
     check_int("  the lookup was asked", updater_lookup_calls, 1);
 
+    /* ── a release with a long name ──────────────────────────────────────── */
+    /* The key that describes a release has to hold the whole name of the
+       asset. A key that was cut short would let two different releases
+       look the same, and the commit of the older one would be used for
+       the newer one -- so the client would keep the update it was just
+       given, and never see the one that came after it. */
+    char long_name[256];
+    memset(long_name, 'x', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = 0;
+
+    updater_lookup_calls = 0;
+    check_int("a long asset name is looked up",
+              updater_lookup_remote_commit(1795942865L, long_name, "def456", commit, sizeof(commit), &build_time), 0);
+    check_int("  the lookup was asked", updater_lookup_calls, 1);
+
+    updater_lookup_calls = 0;
+    check_int("the same release is not looked up again",
+              updater_lookup_remote_commit(1795942865L, long_name, "def456", commit, sizeof(commit), &build_time), 0);
+    check_int("  the lookup was not asked", updater_lookup_calls, 0);
+
+    updater_lookup_calls = 0;
+    check_int("a new release with a long name is looked up",
+              updater_lookup_remote_commit(1795952865L, long_name, "abc789", commit, sizeof(commit), &build_time), 0);
+    check_int("  the lookup was asked", updater_lookup_calls, 1);
+
     /* ── a request that can be given up ─────────────────────────────────── */
     /* The worker is joined when the game closes. A request that keeps
        waiting for the server would hold the game up until the server
@@ -358,11 +396,35 @@ int main(void) {
     check_int("  the request gives up when the game closes", options.should_abort(NULL), 1);
     updater_thread_running = 1;
 
+    /* ── the memory of the installed release ─────────────────────────────── */
+    /* The release that was installed is remembered by its checksum, so it
+       is never offered a second time. That memory is only written when
+       the install really worked: a release that was remembered before it
+       failed would hide itself, and the update could never be tried
+       again. */
+    check_text("nothing is installed at the start", updater_installed_digest, "");
+
+    updater_mark_installed("");
+    check_text("a release without a digest is not remembered",
+               updater_installed_digest, "");
+
+    updater_mark_installed("deadbeef");
+    check_text("the installed digest is remembered", updater_installed_digest, "deadbeef");
+    check_int("  the same digest in other case is still it",
+              updater_equals_ci(updater_installed_digest, "DEADBEEF"), 1);
+    check_int("  the same digest in lower case is still it",
+              updater_equals_ci(updater_installed_digest, "deadbeef"), 1);
+    check_int("  a different digest is not it",
+              updater_equals_ci(updater_installed_digest, "deadbeee"), 0);
+    check_int("  an empty digest is not it",
+              updater_equals_ci(updater_installed_digest, ""), 0);
+
     return failures ? 1 : 0;
 }
 '''
 
-harness = harness.replace('FUNCTIONS_HERE', '\n\n'.join(parts + cache_parts + abort_parts))
+harness = harness.replace('FUNCTIONS_HERE', '\n\n'.join(parts + cache_parts + abort_parts + digest_parts))
+
 path = root / 'tests' / '.updater_harness.c'
 path.write_text(harness)
 try:
@@ -383,3 +445,39 @@ try:
 finally:
     for p in (path, path.with_suffix('.bin')):
         p.unlink(missing_ok=True)
+
+# ── the release that was installed is only remembered afterwards ────────
+# A release that is marked as installed before the install worked would
+# hide itself: the next check would say "up to date", the button would be
+# gone, and the update could never be tried again.
+print('updater: a release is only remembered once it is installed')
+
+install = source.split('updater_set_state(UPDATER_INSTALLING, "installing the update");', 1)[1]
+# The android branch is between the two #ifdef/#else markers of the
+# platform choice; the desktop branch runs to the end of the function.
+android = install.split('#else', 1)[0]
+desktop = install.split('#else', 1)[1]
+
+checks = []
+
+for name, block, failure in (
+    ('android', android, 'if(updater_install_android('),
+    ('desktop', desktop, 'if(install_result != 0)'),
+):
+    # the first write of the digest is the one that has to come after the
+    # install: an early write would hide the release even when the install
+    # failed
+    mark_at = block.find('updater_mark_installed')
+    failed_at = block.find(failure)
+    checks.append((f'{name}: the mark comes after the install', mark_at > failed_at >= 0))
+    checks.append((f'{name}: the failure branch returns',
+                   'return;' in block[failed_at:mark_at] if failed_at >= 0 else False))
+    checks.append((f'{name}: the digest is written exactly once',
+                   block.count('updater_mark_installed(') == 1))
+
+for name, ok in checks:
+    print(f'  {name:<58} {"ok" if ok else "FAIL"}')
+    if not ok:
+        raise SystemExit('updater test failed')
+print('updater: every check passed')
+raise SystemExit(0)

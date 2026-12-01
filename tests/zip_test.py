@@ -169,6 +169,32 @@ report('  the link was created', (dest / 'Versions' / 'Current').is_symlink())
 report('  the link points at the right place',
        os.readlink(dest / 'Versions' / 'Current') == 'A')
 
+# ── a file name with a backslash ─────────────────────────────────────────
+# On Linux a backslash is an ordinary character in a file name, so a file
+# whose name ends in one is a file. An extractor that thinks it is a
+# separator would make a directory out of it and never write the contents,
+# and the extraction would still be called a success -- a file of the build
+# would be missing without a word about it.
+print('zip: a backslash is a character, not a separator')
+
+archive = work / 'backslash.zip'
+with zipfile.ZipFile(archive, 'w') as z:
+    z.writestr(zipfile.ZipInfo('endswithbackslash\\'), 'a file, not a folder\n', zipfile.ZIP_STORED)
+    z.writestr(zipfile.ZipInfo('plain.txt'), 'plain\n', zipfile.ZIP_STORED)
+
+dest = work / 'backslash_out'
+code, out = extract(archive, dest)
+report('the archive unpacks', code == 0, out)
+if code == 0:
+    entry = dest / 'endswithbackslash\\'
+    report('  the entry is a file', entry.is_file() and not entry.is_dir(),
+           f'is_file={entry.exists()} is_dir={entry.is_dir()}')
+    report('  the file has its contents', entry.is_file() and
+           entry.read_text() == 'a file, not a folder\n')
+else:
+    report('  the entry is a file', False, out)
+    report('  the file has its contents', False, out)
+
 # ── broken input ─────────────────────────────────────────────────────────
 broken = work / 'broken.zip'
 broken.write_bytes(b'this is not a zip archive at all')

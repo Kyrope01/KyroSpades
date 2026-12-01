@@ -123,6 +123,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             time.sleep(20)
+        elif self.path == '/silent':
+            # the connection is accepted, and not even a status line comes
+            self.wfile.flush()
+            time.sleep(20)
         else:
             self._send(404, b'nope')
 
@@ -398,6 +402,21 @@ r = subprocess.run([str(exe), '--abort', f'http://127.0.0.1:{port}/slow'],
 out = r.stdout + r.stderr
 elapsed = time.time() - started
 report('the transfer is given up', r.returncode == 0, out)
+report('  it says why', 'cancel' in out, out)
+report('  it does not wait for the server', elapsed < 10, f'{elapsed:.1f} s')
+
+# ── a server that says nothing at all ────────────────────────────────────
+# The wait for the connection and for the response line has to be given up
+# as well: a portal or a dead proxy that accepts the connection and then
+# stays silent would otherwise hold the game open.
+print('httpclient: a silent connection is given up too')
+
+started = time.time()
+r = subprocess.run([str(exe), '--abort', f'http://127.0.0.1:{port}/silent'],
+                   text=True, capture_output=True, timeout=60)
+out = r.stdout + r.stderr
+elapsed = time.time() - started
+report('the silent connection is given up', r.returncode == 0, out)
 report('  it says why', 'cancel' in out, out)
 report('  it does not wait for the server', elapsed < 10, f'{elapsed:.1f} s')
 

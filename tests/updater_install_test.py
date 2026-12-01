@@ -121,6 +121,7 @@ parts = [
     extract(updater_source, 'static int updater_copy_tree'),
     extract(updater_source, 'static int updater_install_linux'),
     extract(file_source, 'int file_dir_exists'),
+    extract(file_source, 'int file_exists'),
 ]
 
 harness = r'''
@@ -134,6 +135,7 @@ harness = r'''
 #include <unistd.h>
 
 int file_dir_exists(const char* path);
+int file_exists(const char* name);
 
 FUNCTIONS_HERE
 
