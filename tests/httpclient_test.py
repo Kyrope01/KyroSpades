@@ -405,6 +405,22 @@ report('the transfer is given up', r.returncode == 0, out)
 report('  it says why', 'cancel' in out, out)
 report('  it does not wait for the server', elapsed < 10, f'{elapsed:.1f} s')
 
+# ── a stalled read still has its own deadline ────────────────────────────
+# The wait is done in slices, so that a transfer that is not wanted any
+# more is given up quickly. A slice must not become a wait without an
+# end: a server that says nothing at all would hold the worker forever.
+# The read timeout of the connection is the end of that wait.
+print('httpclient: a stalled read still ends')
+
+started = time.time()
+r = subprocess.run([str(exe), f'http://127.0.0.1:{port}/slow'],
+                   text=True, capture_output=True, timeout=60)
+elapsed = time.time() - started
+out = r.stdout + r.stderr
+report('the stalled read ends', r.returncode != 0, out)
+report('  it ends within the read timeout', elapsed < 40, f'{elapsed:.1f} s')
+report('  it does not take the long way around', elapsed > 20, f'{elapsed:.1f} s')
+
 # ── a server that says nothing at all ────────────────────────────────────
 # The wait for the connection and for the response line has to be given up
 # as well: a portal or a dead proxy that accepts the connection and then

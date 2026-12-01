@@ -24,6 +24,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <errno.h>
+#include <time.h>
 
 #ifdef _WIN32
 	#define _CRT_NONSTDC_NO_DEPRECATE
@@ -687,6 +688,11 @@ typedef struct {
 	/* Whether the caller wants the transfer to stop. */
 	int (*should_abort)(void* user);
 	void* abort_user;
+	/* When the transfer gives up because nothing has come in for the
+	   whole read timeout. It is the deadline of the connection, and it
+	   is refreshed for every request. */
+	int timeout_ms;
+	time_t deadline;
 } httpclient_conn;
 
 /* The value a read returns when the caller gave the transfer up. */
@@ -699,10 +705,23 @@ static void httpclient_conn_init(httpclient_conn* conn, httpclient_socket fd, ht
 	conn->buffer_position = 0;
 	conn->should_abort = NULL;
 	conn->abort_user = NULL;
+	conn->timeout_ms = HTTPCLIENT_DEFAULT_IO_TIMEOUT_MS;
 	if(opts) {
 		conn->should_abort = opts->should_abort;
 		conn->abort_user = opts->abort_user;
+		if(opts->io_timeout_ms > 0)
+			conn->timeout_ms = opts->io_timeout_ms;
 	}
+	/* The transfer gives up when nothing has come in for the whole
+	   read timeout, so a server that says nothing cannot hold the
+	   worker forever. The deadline is a wall clock time because the
+	   wait is done in slices, and a slice may be interrupted. */
+	conn->deadline = time(NULL) + conn->timeout_ms / 1000;
+}
+
+/* Whether the read timeout of the connection has run out. */
+static int httpclient_conn_timed_out(const httpclient_conn* conn) {
+	return time(NULL) >= conn->deadline;
 }
 
 /* Whether the caller wants the transfer to stop. */
@@ -755,10 +774,13 @@ static int httpclient_conn_read(httpclient_conn* conn, unsigned char* buf, size_
 				return 0;
 			if(ret == MBEDTLS_ERR_SSL_TIMEOUT || ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
 				/* Nothing came in yet. The transfer is given up
-				   when it is not wanted any more; otherwise the
-				   read is tried again. */
+				   when it is not wanted any more, and it gives up
+				   when the read timeout has run out -- the read is
+				   tried again only in between. */
 				if(httpclient_conn_aborted(conn))
 					return HTTPCLIENT_READ_ABORTED;
+				if(httpclient_conn_timed_out(conn))
+					return -1;
 				continue;
 			}
 			if(ret < 0)
@@ -772,8 +794,12 @@ static int httpclient_conn_read(httpclient_conn* conn, unsigned char* buf, size_
 		if(httpclient_wait_readable(conn->fd, HTTPCLIENT_ABORT_SLICE_MS) == 0) {
 			if(httpclient_conn_aborted(conn))
 				return HTTPCLIENT_READ_ABORTED;
-			/* The socket itself still has its own timeout, so a
-			   server that says nothing ends the transfer. */
+			/* Nothing came in within the slice. The transfer goes
+			   on until the read timeout of the connection has run
+			   out, so a server that says nothing cannot hold the
+			   worker forever. */
+			if(httpclient_conn_timed_out(conn))
+				return -1;
 			continue;
 		}
 		int n = (int) recv(conn->fd, (char*) buf + received, (int) (len - received), 0);
