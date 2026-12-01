@@ -116,6 +116,18 @@ static void updater_set_state(updater_state state, const char* message) {
 	pthread_mutex_unlock(&updater_lock);
 }
 
+/* Remembers the release that was installed, so that it is never offered
+   again. This is only called when the install really worked: a release
+   that was remembered before it failed would hide itself, and the
+   update could never be tried again. */
+static void updater_mark_installed(const char* digest) {
+	if(!digest || !*digest)
+		return;
+	pthread_mutex_lock(&updater_lock);
+	snprintf(updater_installed_digest, sizeof(updater_installed_digest), "%s", digest);
+	pthread_mutex_unlock(&updater_lock);
+}
+
 /* ── Small helpers ─────────────────────────────────────────────────────── */
 
 static int updater_contains_ci(const char* haystack, const char* needle) {
@@ -145,6 +157,10 @@ static int updater_contains_ci(const char* haystack, const char* needle) {
 
 static int updater_equals_ci(const char* a, const char* b) {
 	if(!a || !b)
+		return 0;
+	/* Two empty texts are not the same release: a release without a
+	   checksum must never match another one without a checksum. */
+	if(!a[0] || !b[0])
 		return 0;
 	return updater_contains_ci(a, b) && strlen(a) == strlen(b);
 }
@@ -450,10 +466,15 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 			snprintf(fallback_commit, sizeof(fallback_commit), "%s", head_sha);
 		}
 
+		/* The run of the workflow that publishes the release is the
+		   one that built it. The API gives the file of the workflow
+		   and its name; either of them may carry the name of the
+		   workflow, so both are looked at. */
 		const char* path = json_object_get_string(run, "path");
-		if(!path)
-			path = json_object_get_string(run, "name");
-		if(!path || !strstr(path, "Build KS Win Linux Mac Android"))
+		const char* name = json_object_get_string(run, "name");
+		int is_release_workflow = (path && strstr(path, "Build KS Win Linux Mac Android")) ||
+		                           (name && strstr(name, "Build KS Win Linux Mac Android"));
+		if(!is_release_workflow)
 			continue;
 
 		if(best_difference < 0 || difference < best_difference) {
@@ -599,8 +620,14 @@ static int updater_fetch_release(struct updater_release* release, char* err, siz
 /* The commit of the published build, and the key it belongs to. The
    commit only changes when a new release is published, so it is
    remembered together with a key that describes the release. That keeps
-   the background check down to a single API request. */
-static char updater_cached_key[192] = {0};
+   the background check down to a single API request.
+
+   The key has to hold the whole name of the asset (255 bytes), the whole
+   checksum (64 bytes) and the time of the release. A key that was cut
+   short would let two different releases look the same, and the commit
+   of the older one would be used for the newer one. */
+#define UPDATER_CACHE_KEY_SIZE 384
+static char updater_cached_key[UPDATER_CACHE_KEY_SIZE] = {0};
 static char updater_cached_commit[64] = {0};
 static long updater_cached_build_time = 0;
 static int updater_cached_commit_valid = 0;
@@ -613,8 +640,16 @@ static int updater_cached_commit_valid = 0;
    published build, and it would be offered the release it just installed,
    again and again. */
 static int updater_lookup_remote_commit(long release_time, const char* asset_name, const char* digest, char* out_commit, size_t out_size, long* out_build_time) {
-	char key[192];
-	snprintf(key, sizeof(key), "%s|%s|%ld", asset_name, digest, release_time);
+	char key[UPDATER_CACHE_KEY_SIZE];
+	int length = snprintf(key, sizeof(key), "%s|%s|%ld", asset_name ? asset_name : "", digest ? digest : "", release_time);
+	if(length < 0 || (size_t) length >= sizeof(key)) {
+		/* The key does not fit, so it cannot be used to tell the
+		   releases apart. Nothing is remembered, and the next check
+		   looks the commit up again. */
+		updater_cached_commit_valid = 0;
+		updater_cached_build_time = 0;
+		return -1;
+	}
 
 	if(!updater_cached_commit_valid || strcmp(updater_cached_key, key) != 0) {
 		char commit[64] = {0};
@@ -921,17 +956,31 @@ static int updater_executable_path(char* out, size_t out_size) {
 	ssize_t length = readlink("/proc/self/exe", out, out_size - 1);
 	if(length < 0)
 		return -1;
+	/* The path was cut short: the real path is longer, and a path that
+	   was cut short points somewhere else. */
+	if((size_t) length >= out_size - 1)
+		return -1;
 	out[length] = 0;
 
 	/* Once the running program has been replaced, the system reports
 	   its path as "<path> (deleted)". The name with that suffix does
-	   not exist any more and cannot be started. */
+	   not exist any more and cannot be started.
+
+	   A program whose own name ends in that text is reported with it
+	   as well. So the suffix is only removed when the name without it
+	   really is the file that is running. */
 	const char deleted[] = " (deleted)";
 	size_t path_length = strlen(out);
 	size_t deleted_length = sizeof(deleted) - 1;
 	if(path_length > deleted_length && !strcmp(out + path_length - deleted_length, deleted)) {
 		out[path_length - deleted_length] = 0;
-		return 0;
+		/* When the name without the suffix exists, that is the
+		   program that is running. When it does not, the suffix was
+		   part of the name, and the name with it is the right one --
+		   but it cannot be started, so the update has to say so. */
+		if(file_exists(out))
+			return 0;
+		return -1;
 	}
 	return 0;
 #endif
@@ -1004,8 +1053,11 @@ static int updater_staged_root(const char* staging, char* out, size_t out_size) 
 	return 0;
 }
 
-/* Removes a directory tree. */
-static void updater_remove_tree(const char* path) {
+/* Removes a directory tree. Reports whether it really went away: a file
+   that was left behind would be copied over the installation, and the
+   game would end up with a mixture of two versions. */
+static int updater_remove_tree(const char* path) {
+	int result = 0;
 #ifdef _WIN32
 	char pattern[1024];
 	snprintf(pattern, sizeof(pattern), "%s/*", path);
@@ -1016,19 +1068,25 @@ static void updater_remove_tree(const char* path) {
 			if(!strcmp(data.cFileName, ".") || !strcmp(data.cFileName, ".."))
 				continue;
 			char child[1024];
-			if(updater_join_path(child, sizeof(child), path, data.cFileName) != 0)
+			if(updater_join_path(child, sizeof(child), path, data.cFileName) != 0) {
+				result = -1;
 				continue;
+			}
 			if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-				updater_remove_tree(child);
-				RemoveDirectoryA(child);
+				if(updater_remove_tree(child) != 0)
+					result = -1;
+				if(!RemoveDirectoryA(child))
+					result = -1;
 			} else {
 				SetFileAttributesA(child, FILE_ATTRIBUTE_NORMAL);
-				DeleteFileA(child);
+				if(!DeleteFileA(child))
+					result = -1;
 			}
 		} while(FindNextFileA(handle, &data));
 		FindClose(handle);
 	}
-	RemoveDirectoryA(path);
+	if(!RemoveDirectoryA(path))
+		result = -1;
 #else
 	DIR* directory = opendir(path);
 	if(directory) {
@@ -1037,20 +1095,28 @@ static void updater_remove_tree(const char* path) {
 			if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
 				continue;
 			char child[1024];
-			if(updater_join_path(child, sizeof(child), path, entry->d_name) != 0)
+			if(updater_join_path(child, sizeof(child), path, entry->d_name) != 0) {
+				result = -1;
 				continue;
+			}
 			struct stat info;
-			if(lstat(child, &info) != 0)
+			if(lstat(child, &info) != 0) {
+				result = -1;
 				continue;
-			if(S_ISDIR(info.st_mode))
-				updater_remove_tree(child);
-			else
-				remove(child);
+			}
+			if(S_ISDIR(info.st_mode)) {
+				if(updater_remove_tree(child) != 0)
+					result = -1;
+			} else if(remove(child) != 0) {
+				result = -1;
+			}
 		}
 		closedir(directory);
 	}
-	rmdir(path);
+	if(rmdir(path) != 0)
+		result = -1;
 #endif
+	return result;
 }
 
 /* ── Windows ───────────────────────────────────────────────────────────── */
@@ -1324,11 +1390,6 @@ static void updater_run_update(void) {
 	log_info("updater: the download is verified, installing it");
 	updater_set_state(UPDATER_INSTALLING, "installing the update");
 
-	/* The release that is being installed is never offered again. */
-	pthread_mutex_lock(&updater_lock);
-	snprintf(updater_installed_digest, sizeof(updater_installed_digest), "%s", release.sha256);
-	pthread_mutex_unlock(&updater_lock);
-
 #ifdef __ANDROID__
 	/* The APK is handed to the system installer, which asks the user
 	   for permission and replaces the app. */
@@ -1336,13 +1397,25 @@ static void updater_run_update(void) {
 		updater_set_state(UPDATER_FAILED, err);
 		return;
 	}
+	/* The release that was handed over is never offered again. It is
+	   only remembered now, when it really was: a release that was
+	   remembered before the install failed would hide itself, and the
+	   update could never be tried again. */
+	updater_mark_installed(release.sha256);
 	updater_set_state(UPDATER_INSTALLED, "the update was sent to the system installer");
 	return;
 #else
-	/* The desktop builds are archives that have to be unpacked first. */
+	/* The desktop builds are archives that have to be unpacked first.
+	   The old staging area has to go: a file that was left behind
+	   would be unpacked over, and the game would end up with a mixture
+	   of two versions. */
 	char staging[1024];
 	snprintf(staging, sizeof(staging), "%s/extracted", UPDATER_STAGING_DIR);
-	updater_remove_tree(staging);
+	if(updater_remove_tree(staging) != 0) {
+		log_warn("updater: the old staging area could not be emptied");
+		updater_set_state(UPDATER_FAILED, "the update folder could not be emptied");
+		return;
+	}
 	if(zip_extract(archive_path, staging, err, sizeof(err)) != 0) {
 		log_warn("updater: the archive could not be unpacked: %s", err);
 		updater_set_state(UPDATER_FAILED, "the downloaded archive could not be unpacked");
@@ -1367,6 +1440,11 @@ static void updater_run_update(void) {
 		return;
 	}
 
+	/* The release that was installed is never offered again. It is only
+	   remembered now, when it really was: a release that was remembered
+	   before the install failed would hide itself, and the update could
+	   never be tried again. */
+	updater_mark_installed(release.sha256);
 	updater_set_state(UPDATER_INSTALLED, "the update was installed");
 
 #ifdef _WIN32

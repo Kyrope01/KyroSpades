@@ -69,6 +69,11 @@
 #define HTTPCLIENT_READ_CHUNK (32 * 1024)
 #define HTTPCLIENT_BUFFER_SIZE (16 * 1024)
 
+/* How long a single wait for the socket may last. The waiting is done in
+   slices of this length, so that a transfer that is not wanted any more
+   is given up quickly, even when the server says nothing at all. */
+#define HTTPCLIENT_ABORT_SLICE_MS 250
+
 /* The certificate authorities the updater needs.
 
    api.github.com is signed by "Sectigo Public Server Authentication Root E46"
@@ -370,7 +375,7 @@ static void httpclient_net_stop(void) {
 #endif
 }
 
-static httpclient_socket httpclient_connect(const char* host, const char* port, int timeout_ms, char* err, size_t err_size) {
+static httpclient_socket httpclient_connect(const char* host, const char* port, int timeout_ms, int io_timeout_ms, const httpclient_options* opts, char* err, size_t err_size) {
 	struct addrinfo hints;
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_UNSPEC;
@@ -386,6 +391,11 @@ static httpclient_socket httpclient_connect(const char* host, const char* port, 
 
 	httpclient_socket sock = HTTPCLIENT_INVALID_SOCKET;
 	for(struct addrinfo* ai = results; ai; ai = ai->ai_next) {
+		if(opts && opts->should_abort && opts->should_abort(opts->abort_user)) {
+			httpclient_set_error(err, err_size, "the transfer was cancelled");
+			break;
+		}
+
 		sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
 		if(sock == HTTPCLIENT_INVALID_SOCKET)
 			continue;
@@ -417,16 +427,41 @@ static httpclient_socket httpclient_connect(const char* host, const char* port, 
 			fd_set write_set;
 			FD_ZERO(&write_set);
 			FD_SET(sock, &write_set);
-			struct timeval timeout;
-			timeout.tv_sec = timeout_ms / 1000;
-			timeout.tv_usec = (timeout_ms % 1000) * 1000;
+
+			/* The waiting is done in slices, so that a transfer
+			   that is not wanted any more is given up quickly
+			   instead of waiting for the whole timeout. */
+			time_t deadline = time(NULL) + timeout_ms / 1000;
+			int connected = 0;
+			int cancelled = 0;
+			while(1) {
+				struct timeval timeout;
+				timeout.tv_sec = HTTPCLIENT_ABORT_SLICE_MS / 1000;
+				timeout.tv_usec = (HTTPCLIENT_ABORT_SLICE_MS % 1000) * 1000;
 
 #ifdef _WIN32
-			int ready = select(0, NULL, &write_set, NULL, &timeout);
+				int ready = select(0, NULL, &write_set, NULL, &timeout);
 #else
-			int ready = select(sock + 1, NULL, &write_set, NULL, &timeout);
+				int ready = select(sock + 1, NULL, &write_set, NULL, &timeout);
 #endif
-			if(ready != 1) {
+				if(ready == 1) {
+					connected = 1;
+					break;
+				}
+				if(opts && opts->should_abort && opts->should_abort(opts->abort_user)) {
+					httpclient_set_error(err, err_size, "the transfer was cancelled");
+					cancelled = 1;
+					break;
+				}
+				if(time(NULL) >= deadline)
+					break;
+			}
+			if(cancelled) {
+				httpclient_close_socket(sock);
+				sock = HTTPCLIENT_INVALID_SOCKET;
+				break;
+			}
+			if(!connected) {
 				httpclient_close_socket(sock);
 				sock = HTTPCLIENT_INVALID_SOCKET;
 				continue;
@@ -441,19 +476,21 @@ static httpclient_socket httpclient_connect(const char* host, const char* port, 
 		}
 
 		/* Back to blocking mode, but with a receive/send timeout so a
-		   stalled server cannot freeze the worker thread forever. */
+		   stalled server cannot freeze the worker thread forever. The
+		   timeout of the socket is the one of reading and writing;
+		   the timeout of connecting is only for the connect itself. */
 #ifdef _WIN32
 		u_long blocking = 0;
 		ioctlsocket(sock, FIONBIO, &blocking);
-		DWORD tv = (DWORD) timeout_ms;
+		DWORD tv = (DWORD) io_timeout_ms;
 		setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*) &tv, sizeof(tv));
 		setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*) &tv, sizeof(tv));
 #else
 		flags = fcntl(sock, F_GETFL, 0);
 		fcntl(sock, F_SETFL, flags & ~O_NONBLOCK);
 		struct timeval tv;
-		tv.tv_sec = timeout_ms / 1000;
-		tv.tv_usec = (timeout_ms % 1000) * 1000;
+		tv.tv_sec = io_timeout_ms / 1000;
+		tv.tv_usec = (io_timeout_ms % 1000) * 1000;
 		setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 		setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 #endif
@@ -464,7 +501,7 @@ static httpclient_socket httpclient_connect(const char* host, const char* port, 
 	}
 
 	freeaddrinfo(results);
-	if(sock == HTTPCLIENT_INVALID_SOCKET)
+	if(sock == HTTPCLIENT_INVALID_SOCKET && err && !err[0])
 		httpclient_set_error(err, err_size, "cannot connect to %s:%s", host, port);
 	return sock;
 }
@@ -576,6 +613,13 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 		return ret;
 	}
 
+	/* The handshake is done. From here on the read timeout is a short
+	   slice, so that a transfer that is not wanted any more is given up
+	   quickly: the read is tried again when nothing came in. The
+	   context keeps a pointer to the configuration, so the change
+	   takes effect here. */
+	mbedtls_ssl_conf_read_timeout(&tls->conf, HTTPCLIENT_ABORT_SLICE_MS);
+
 	tls->active = 1;
 	return 0;
 }
@@ -640,13 +684,51 @@ typedef struct {
 	unsigned char buffer[HTTPCLIENT_BUFFER_SIZE];
 	size_t buffer_size;
 	size_t buffer_position;
+	/* Whether the caller wants the transfer to stop. */
+	int (*should_abort)(void* user);
+	void* abort_user;
 } httpclient_conn;
 
-static void httpclient_conn_init(httpclient_conn* conn, httpclient_socket fd, httpclient_tls* tls) {
+/* The value a read returns when the caller gave the transfer up. */
+#define HTTPCLIENT_READ_ABORTED (-2)
+
+static void httpclient_conn_init(httpclient_conn* conn, httpclient_socket fd, httpclient_tls* tls, const httpclient_options* opts) {
 	conn->fd = fd;
 	conn->tls = tls;
 	conn->buffer_size = 0;
 	conn->buffer_position = 0;
+	conn->should_abort = NULL;
+	conn->abort_user = NULL;
+	if(opts) {
+		conn->should_abort = opts->should_abort;
+		conn->abort_user = opts->abort_user;
+	}
+}
+
+/* Whether the caller wants the transfer to stop. */
+static int httpclient_conn_aborted(const httpclient_conn* conn) {
+	if(!conn->should_abort)
+		return 0;
+	return conn->should_abort(conn->abort_user);
+}
+
+/* Waits for the socket to become readable, but not for longer than the
+   slice. The waiting is done in slices so that a transfer that is not
+   wanted any more is given up quickly, even when the server says
+   nothing at all. */
+static int httpclient_wait_readable(httpclient_socket fd, int slice_ms) {
+	fd_set read_set;
+	FD_ZERO(&read_set);
+	FD_SET(fd, &read_set);
+	struct timeval timeout;
+	timeout.tv_sec = slice_ms / 1000;
+	timeout.tv_usec = (slice_ms % 1000) * 1000;
+#ifdef _WIN32
+	int ready = select(0, &read_set, NULL, NULL, &timeout);
+#else
+	int ready = select((int) fd + 1, &read_set, NULL, NULL, &timeout);
+#endif
+	return ready > 0 ? 1 : 0;
 }
 
 /* Reads up to `len` bytes. Returns the number of bytes read, 0 at the end of
@@ -663,19 +745,37 @@ static int httpclient_conn_read(httpclient_conn* conn, unsigned char* buf, size_
 		return (int) take;
 	}
 
+	if(httpclient_conn_aborted(conn))
+		return HTTPCLIENT_READ_ABORTED;
+
 	if(conn->tls) {
-		int ret = mbedtls_ssl_read(&conn->tls->ssl, buf, len);
-		if(ret == MBEDTLS_ERR_SSL_CONN_EOF)
-			return 0;
-		if(ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE)
-			return 0;
-		if(ret < 0)
-			return -1;
-		return ret;
+		while(1) {
+			int ret = mbedtls_ssl_read(&conn->tls->ssl, buf, len);
+			if(ret == MBEDTLS_ERR_SSL_CONN_EOF)
+				return 0;
+			if(ret == MBEDTLS_ERR_SSL_TIMEOUT || ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+				/* Nothing came in yet. The transfer is given up
+				   when it is not wanted any more; otherwise the
+				   read is tried again. */
+				if(httpclient_conn_aborted(conn))
+					return HTTPCLIENT_READ_ABORTED;
+				continue;
+			}
+			if(ret < 0)
+				return -1;
+			return ret;
+		}
 	}
 
 	int received = 0;
 	while(received < (int) len) {
+		if(httpclient_wait_readable(conn->fd, HTTPCLIENT_ABORT_SLICE_MS) == 0) {
+			if(httpclient_conn_aborted(conn))
+				return HTTPCLIENT_READ_ABORTED;
+			/* The socket itself still has its own timeout, so a
+			   server that says nothing ends the transfer. */
+			continue;
+		}
 		int n = (int) recv(conn->fd, (char*) buf + received, (int) (len - received), 0);
 		if(n < 0) {
 			int err = httpclient_socket_errno();
@@ -701,29 +801,12 @@ static int httpclient_conn_fill(httpclient_conn* conn) {
 	conn->buffer_position = 0;
 	conn->buffer_size = 0;
 
-	int n;
-	if(conn->tls) {
-		n = mbedtls_ssl_read(&conn->tls->ssl, conn->buffer, sizeof(conn->buffer));
-		if(n == MBEDTLS_ERR_SSL_CONN_EOF)
-			return 0;
-		if(n < 0)
-			return -1;
-	} else {
-		while(1) {
-			int r = (int) recv(conn->fd, (char*) conn->buffer, (int) sizeof(conn->buffer), 0);
-			if(r < 0) {
-				int err = httpclient_socket_errno();
-				if(err == HTTPCLIENT_EINTR)
-					continue;
-				return -1;
-			}
-			n = r;
-			break;
-		}
-	}
-
+	int n = httpclient_conn_read(conn, conn->buffer, sizeof(conn->buffer));
+	if(n == HTTPCLIENT_READ_ABORTED)
+		return HTTPCLIENT_READ_ABORTED;
 	if(n <= 0)
 		return 0;
+
 	conn->buffer_size = (size_t) n;
 	return (int) n;
 }
@@ -878,7 +961,12 @@ static int httpclient_read_line(httpclient_conn* conn, char** buffer, size_t* le
 			}
 		}
 
-		if(httpclient_conn_fill(conn) <= 0) {
+		int filled = httpclient_conn_fill(conn);
+		if(filled == HTTPCLIENT_READ_ABORTED) {
+			httpclient_set_error(err, err_size, "the transfer was cancelled");
+			return -1;
+		}
+		if(filled <= 0) {
 			httpclient_set_error(err, err_size, "the connection closed in the middle of the response");
 			return -1;
 		}
@@ -998,6 +1086,10 @@ static int httpclient_read_exact(httpclient_conn* conn, unsigned char* buf, size
 	size_t total = 0;
 	while(total < len) {
 		int n = httpclient_conn_read(conn, buf + total, len - total);
+		if(n == HTTPCLIENT_READ_ABORTED) {
+			httpclient_set_error(err, err_size, "the transfer was cancelled");
+			return -1;
+		}
 		if(n < 0) {
 			httpclient_set_error(err, err_size, "the connection failed while reading the body");
 			return -1;
@@ -1111,6 +1203,10 @@ static int httpclient_read_body(httpclient_conn* conn, httpclient_sink* sink, co
 			return -1;
 		}
 		int n = httpclient_conn_read(conn, buffer, sizeof(buffer));
+		if(n == HTTPCLIENT_READ_ABORTED) {
+			httpclient_set_error(err, err_size, "the transfer was cancelled");
+			return -1;
+		}
 		if(n < 0) {
 			httpclient_set_error(err, err_size, "the connection failed while reading the body");
 			return -1;
@@ -1189,7 +1285,7 @@ static int httpclient_run(const char* url, const httpclient_options* opts, httpc
 			break;
 		}
 
-		sock = httpclient_connect(parsed.host, parsed.port, opts->connect_timeout_ms, err, err_size);
+		sock = httpclient_connect(parsed.host, parsed.port, opts->connect_timeout_ms, opts->io_timeout_ms, opts, err, err_size);
 		if(sock == HTTPCLIENT_INVALID_SOCKET) {
 			httpclient_net_stop();
 			httpclient_url_free(&parsed);
@@ -1205,7 +1301,7 @@ static int httpclient_run(const char* url, const httpclient_options* opts, httpc
 		}
 
 		httpclient_conn conn;
-		httpclient_conn_init(&conn, sock, use_tls ? &tls : NULL);
+		httpclient_conn_init(&conn, sock, use_tls ? &tls : NULL, opts);
 
 		/* The request. HTTP/1.1 with "Connection: close" keeps the framing
 		   simple, but Content-Length and chunked are still handled because

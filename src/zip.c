@@ -246,17 +246,28 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 	}
 
 	long end_offset = -1;
-	for(long i = search_length - 22; i >= 0; i--) {
+	/* The end of central directory record is followed by the comment of
+	   the archive, and that comment reaches to the end of the file. A
+	   signature that lies somewhere else -- inside the comment, for
+	   example -- would name a record whose length does not add up, so
+	   it is not the record of this archive.
+
+	   The file is searched from the front, so that a record that was
+	   planted inside the comment cannot take the place of the real
+	   one: the real one comes first. A record is only taken when the
+	   directory it names also ends where the record begins. */
+	for(long i = 0; i + 22 <= search_length; i++) {
 		if(zip_read_u32(tail + i) != ZIP_SIGNATURE_END_OF_CENTRAL_DIRECTORY)
 			continue;
 
-		/* The record is followed by the comment of the archive, and
-		   that comment reaches to the end of the file. A signature
-		   that lies somewhere else -- inside the comment, for
-		   example -- would name a record whose length does not add
-		   up, so it is not the record of this archive. */
 		unsigned int comment_length = zip_read_u16(tail + i + 20);
 		if(i + 22 + (long) comment_length != search_length)
+			continue;
+
+		long record_position = search_start + i;
+		unsigned int directory_size = zip_read_u32(tail + i + 12);
+		unsigned int directory_offset = zip_read_u32(tail + i + 16);
+		if((long) directory_offset + (long) directory_size != record_position)
 			continue;
 
 		end_offset = i;
@@ -373,7 +384,10 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 			break;
 		}
 
-		int is_directory = name_length > 0 && (name[name_length - 1] == '/' || name[name_length - 1] == '\\');
+		/* A backslash is a separator only on Windows. On the other
+		   systems it is an ordinary character in a file name, and a
+		   file whose name ends in one is a file, not a directory. */
+		int is_directory = name_length > 0 && zip_is_separator(name[name_length - 1]);
 		if(is_directory || (unix_mode & 0xf000) == 0x4000) {
 			if(zip_make_directories(path) != 0) {
 				zip_set_error(err, err_size, "could not create '%s'", path);
