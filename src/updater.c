@@ -1055,8 +1055,15 @@ static int updater_staged_root(const char* staging, char* out, size_t out_size) 
 
 /* Removes a directory tree. Reports whether it really went away: a file
    that was left behind would be copied over the installation, and the
-   game would end up with a mixture of two versions. */
+   game would end up with a mixture of two versions.
+
+   A path that does not exist has already gone away. The staging area is
+   created by the unpacking that follows, so on a first install it is not
+   there yet -- and that is not a failure. */
 static int updater_remove_tree(const char* path) {
+	if(!file_dir_exists(path))
+		return 0;
+
 	int result = 0;
 #ifdef _WIN32
 	char pattern[1024];
