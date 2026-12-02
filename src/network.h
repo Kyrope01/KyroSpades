@@ -20,6 +20,7 @@
 
 #ifndef NETWORK_H
 #define NETWORK_H
+#include <stddef.h>
 #include <stdint.h>
 
 #if defined(__amd64__) || defined(__x86_64__)
@@ -54,6 +55,11 @@ void network_disconnect(void);
 int network_identifier_split(char* addr, char* ip_out, int* port_out);
 int network_connect(char* ip, int port);
 int network_connect_string(char* addr);
+/* A friend's match by its room code (Atyha); 1 when joined. Needs KS_LOCAL_SERVER. */
+int network_connect_room(const char* code, const char* password);
+int network_room_parse(const char* text, char* code_out, char* password_out, size_t password_size);
+/* the last join failed because the room has another password */
+int network_room_needs_password(void);
 int network_update(void);
 void network_service(void); /* process pending incoming ENet events (frame-start service) */
 float network_correction_rate(void); /* adaptive correction-blend decay rate */

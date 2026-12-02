@@ -8,6 +8,28 @@ are available for Android, Windows, MacOS, and Linux (glibc).
 
 KyroSpades has a [Discord server](https://discord.gg/FM7vSxtug4).
 
+## Singleplayer and friends by code
+<dl>
+<dt>Singleplayer
+<dd>    The <code>Singleplayer</code> page (next to Servers) starts the
+<a href="https://github.com/ngspades/server">ngspades server</a> on your
+computer, with bots, and joins it. Capture the flag or Babel, up to 16 bots a
+team. The server is a git submodule (<code>deps/ngspades-server</code>), built
+with the game and run as its own process; it stops when you leave the match.
+
+<dt>Friends can join
+<dd>    Tick it and the match opens under a room code (<code>HK4M-7TRW</code>),
+with an optional password. Friends type the code in the server list, or run
+<code>client HK4M-7TRW[/password]</code>; they play over WebRTC, so nobody
+forwards a port (<a href="https://github.com/ngspades/atyha">Atyha</a> finds
+the host through public Nostr relays). The code is in the menu while you play.
+</dl>
+
+Desktop Unix only for now (macOS, Linux). Build needs OpenSSL 3 and libsodium
+(<code>brew install openssl@3 libsodium</code>), and the submodules:
+<code>git submodule update --init --recursive</code>. Without them the game
+builds as before, without these two features.
+
 ## New Features
 <dl>
 <dt>Skins Menu

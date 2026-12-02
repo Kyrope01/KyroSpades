@@ -59,6 +59,10 @@
 #include "damagefx.h"
 #include "lighting.h"
 #include "glowing_blocks.h"
+#ifdef KS_LOCAL_SERVER
+#include <ngnet/transport.h>
+#include <ngnet/p2p.h>
+#endif
 
 void (*packets[256])(void* data, int len) = {NULL};
 
@@ -1746,16 +1750,72 @@ void network_updateColor() {
         network_send(PACKET_SETCOLOR_ID, &c, sizeof(c));
 }
 
+/* A match joined by its room code (Atyha: WebRTC DataChannels through public Nostr
+   relays) instead of an ENet address. The rest of this file does not care: sending,
+   receiving and ping go through the three helpers below. */
+static int network_room = 0;
+static int network_room_wrong_password = 0;
+
+int network_room_needs_password(void) {
+        return network_room_wrong_password;
+}
+
+#ifdef KS_LOCAL_SERVER
+/* The next event of either carrier, in ENet's terms. For a room, a received packet is
+   copied into an ENet packet (the callers destroy it) and `peer` of the event is NULL. */
+static int network_poll_event(ENetEvent* event) {
+        if(!network_room)
+                return enet_host_service(client, event, 0) > 0;
+        struct transport_event te;
+        memset(&te, 0, sizeof te);
+        int got_te = transport_service(&te, 0);
+        if(got_te <= 0 || te.type == TRANSPORT_EVENT_NONE)
+                return 0;
+        memset(event, 0, sizeof *event);
+        switch(te.type) {
+                case TRANSPORT_EVENT_CONNECT: event->type = ENET_EVENT_TYPE_CONNECT; break;
+                case TRANSPORT_EVENT_RECEIVE:
+                        event->type = ENET_EVENT_TYPE_RECEIVE;
+                        event->packet = enet_packet_create(te.data, te.length, ENET_PACKET_FLAG_RELIABLE);
+                        break;
+                default:
+                        event->type = ENET_EVENT_TYPE_DISCONNECT;
+                        event->data = te.reason;
+                        break;
+        }
+        transport_event_done(&te);
+        if(event->type == ENET_EVENT_TYPE_RECEIVE && !event->packet)
+                return 0;
+        return 1;
+}
+#else
+static int network_poll_event(ENetEvent* event) {
+        return enet_host_service(client, event, 0) > 0;
+}
+#endif
+
 #define NETWORK_SEND_MAX_BODY 511
 static void network_send_flags(int id, void* data, int len, enet_uint32 flags) {
         if(len < 0 || len > NETWORK_SEND_MAX_BODY || (len && !data) || id < 0 || id > 255) {
                 log_warn("Refusing packet id %d with length %d", id, len);
                 return;
         }
-        if(demo_is_playing() || !network_connected || !peer) return;
+        if(demo_is_playing() || !network_connected || (!peer && !network_room)) return;
         unsigned char tmp[NETWORK_SEND_MAX_BODY + 1];
         tmp[0] = (unsigned char)id;
         if(len) memcpy(tmp + 1, data, (size_t)len);
+#ifdef KS_LOCAL_SERVER
+        if(network_room) {
+                int reliable = (flags & ENET_PACKET_FLAG_RELIABLE) != 0;
+                /* channel 0 is reliable and ordered, channel 1 unreliable */
+                transport_send(reliable ? 0 : 1, tmp, (size_t)len + 1, reliable);
+                if(network_stats[0].outgoing > INT_MAX - (len + 1))
+                        network_stats[0].outgoing = INT_MAX;
+                else
+                        network_stats[0].outgoing += len + 1;
+                return;
+        }
+#endif
         ENetPacket* packet = enet_packet_create(tmp, (size_t)len + 1, flags);
         if(!packet) {
                 log_error("Unable to allocate outgoing packet");
@@ -1829,7 +1889,7 @@ void network_send(int id, void* data, int len) {
         if(network_connected && !demo_is_playing()
            && id == PACKET_BLOCKACTION_ID && len >= (int)sizeof(struct PacketBlockAction)
            && ((const struct PacketBlockAction*)data)->action_type == ACTION_BUILD)
-                enet_host_flush(client);
+                if(client) enet_host_flush(client); /* a room has no ENet host */
 }
 
 /* UTF-8 Chat (aosprotocol extensions/utf-8-chat.md): a Chat Message whose body
@@ -1858,7 +1918,11 @@ void network_send_chat(unsigned char chat_type, const char* text) {
 }
 
 unsigned int network_ping() {
-        return network_connected ? peer->roundTripTime : 0;
+#ifdef KS_LOCAL_SERVER
+        if(network_room)
+                return network_connected ? transport_rtt() : 0;
+#endif
+        return network_connected && peer ? peer->roundTripTime : 0;
 }
 
 void network_disconnect() {
@@ -1880,6 +1944,13 @@ void network_disconnect() {
         player_stats_reset();
         if(network_connected) {
                 if(peer) enet_peer_disconnect(peer, 0);
+#ifdef KS_LOCAL_SERVER
+                if(network_room) {
+                        transport_disconnect_now(0);
+                        transport_reset();
+                        network_room = 0;
+                }
+#endif
                 network_connected = 0;
                 network_logged_in = 0;
                 network_map_transfer_end = 0;
@@ -1987,6 +2058,133 @@ int network_connect(char* ip, int port) {
         return 0;
 }
 
+#ifdef KS_LOCAL_SERVER
+static int network_connect_room_sub(const char* code, const char* password, int version) {
+        ngnet_endpoint_t endpoint;
+        memset(&endpoint, 0, sizeof endpoint);
+        endpoint.join_code = code;
+        endpoint.password = password;
+        network_logged_in = 0;
+        *network_custom_reason = 0;
+        memset(network_stats, 0, sizeof(struct network_stat) * 40);
+        network_room_wrong_password = 0;
+
+        transport_init();
+        if(!transport_use_webrtc()) {
+                chat_showpopup("This build cannot join rooms by code", 4.0F, rgb(255, 0, 0));
+                return 0;
+        }
+        if(transport_connect_endpoint(&endpoint, NGNET_CHANNELS, (uint32_t)version) <= 0) {
+                chat_showpopup(transport_error(), 4.0F, rgb(255, 0, 0));
+                log_info("Room %s: %s", code, transport_error());
+                return 0;
+        }
+        /* WebRTC walks the relays, ICE and DTLS: seconds, not ENet's handshake */
+        float start = window_time();
+        float wait = transport_connect_wait();
+        int connected = 0;
+        while(window_time() - start < wait) {
+                struct transport_event te;
+                memset(&te, 0, sizeof te);
+                int got = transport_service(&te, 50);
+                int type = got > 0 ? te.type : TRANSPORT_EVENT_NONE;
+                if(got > 0)
+                        transport_event_done(&te);
+                if(type == TRANSPORT_EVENT_CONNECT) {
+                        connected = 1;
+                        break;
+                }
+                if(type == TRANSPORT_EVENT_DISCONNECT)
+                        break;
+                if(transport_error_code() != NGNET_ERR_NONE)
+                        break;
+        }
+        if(!connected) {
+                network_room_wrong_password = transport_error_code() == NGNET_ERR_WRONG_PASSWORD;
+                if(!network_room_wrong_password)
+                        chat_showpopup(transport_error()[0] ? transport_error() : "No response", 4.0F, rgb(255, 0, 0));
+                log_info("Room %s failed: %s", code, transport_error());
+                transport_reset();
+                return 0;
+        }
+
+        network_room = 1;
+        network_received_packets = 0;
+        network_connected = 1;
+        snprintf(network_current_ip, sizeof(network_current_ip), "%s", code);
+        network_current_port = 0;
+        char client_key_address[CLIENT_KEY_ADDRESS_LEN + 16];
+        snprintf(client_key_address, sizeof client_key_address, "room:%s", code);
+        client_key_set_server(client_key_address);
+        log_info("Joined room %s (version %i)", code, version);
+
+        float listen_start = window_time();
+        while(window_time() - listen_start < 1.0F) { /* a server that refuses the version says so at once */
+                if(settings.net_early_opt) network_service();
+                if(!network_connected || !network_update()) {
+                        network_room = 0;
+                        transport_reset();
+                        return 0;
+                }
+        }
+        return 1;
+}
+
+/* A friend's match by its room code ("HK4M-7TRW"), with the room's password when it has
+   one. network_room_needs_password() says the password was missing or wrong. */
+int network_connect_room(const char* code, const char* password) {
+        teamplay_reset_connection();
+        daytime_weather_reset_connection();
+        flashlight_ext_reset_connection();
+        pie_menu_ext_reset_connection();
+        damagenumbers_set_server_authoritative(false);
+        player_outfit_ext_set_negotiated(false);
+        player_outfit_ext_reset_map();
+        client_key_reset_connection();
+        log_info("Joining room %s", code);
+        if(network_connected)
+                network_disconnect();
+        glowing_blocks_clear();
+        if(settings.auto_demo_recording)
+                demo_start_record();
+        if(network_connect_room_sub(code, password, VERSION_075))
+                return 1;
+        if(!network_room_wrong_password && network_connect_room_sub(code, password, VERSION_076))
+                return 1;
+        network_connected = 0;
+        if(settings.auto_demo_recording)
+                demo_stop_record();
+        return 0;
+}
+
+/* "HK4M-7TRW" or "HK4M-7TRW/password"; the code in code_out (9 bytes), the password in
+   password_out (password_size bytes, "" when none). */
+int network_room_parse(const char* text, char* code_out, char* password_out, size_t password_size) {
+        if(!text) return 0;
+        char head[64];
+        const char* slash = strchr(text, '/');
+        size_t n = slash ? (size_t)(slash - text) : strlen(text);
+        if(n == 0 || n >= sizeof head) return 0;
+        memcpy(head, text, n);
+        head[n] = 0;
+        if(strncmp(head, "aos://", 6) == 0) return 0;
+        char canon[16];
+        if(!p2p_code_norm(head, canon, sizeof canon)) return 0;
+        snprintf(code_out, 9 + 1, "%.4s-%.4s", canon, canon + 4);
+        snprintf(password_out, password_size, "%s", slash ? slash + 1 : "");
+        return 1;
+}
+#endif
+
+#ifndef KS_LOCAL_SERVER
+/* a build without the local server has no rooms either */
+int network_connect_room(const char* code, const char* password) { (void)code; (void)password; return 0; }
+int network_room_parse(const char* text, char* code_out, char* password_out, size_t password_size) {
+        (void)text; (void)code_out; (void)password_out; (void)password_size;
+        return 0;
+}
+#endif
+
 int network_identifier_split(char* addr, char* ip_out, int* port_out) {
         if(!addr || strncmp(addr, "aos://", 6) != 0 || !ip_out || !port_out)
                 return 0;
@@ -2046,7 +2244,7 @@ void network_service(void) {
                 return;
 
         ENetEvent event;
-        while(enet_host_service(client, &event, 0) > 0) {
+        while(network_poll_event(&event)) {
                 switch(event.type) {
                         case ENET_EVENT_TYPE_RECEIVE: {
                                 /* Defensive: enet should never deliver a 0-length packet,
@@ -2081,7 +2279,14 @@ void network_service(void) {
                                 }
 
                                 log_error("server disconnected! reason: %s", network_reason_disconnect(event.data));
-                                event.peer->data = NULL;
+                                if(event.peer) event.peer->data = NULL;
+#ifdef KS_LOCAL_SERVER
+                                if(network_room) {
+                                        /* the room's own words: wrong password, the host refused... */
+                                        transport_reset();
+                                        network_room = 0;
+                                }
+#endif
                                 network_connected = 0;
                                 network_logged_in = 0;
                                 network_map_transfer_end = 0;
@@ -2213,7 +2418,7 @@ int network_update() {
                    call (up to one full frame of self-inflicted latency on
                    every input/position/orientation change). */
                 if(settings.net_early_opt)
-                        enet_host_flush(client);
+                        if(client) enet_host_flush(client); /* a room has no ENet host */
         }
 
         chunk_queue_blocks();
