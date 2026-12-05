@@ -547,18 +547,16 @@ void smoke_ext_turrets_render(void) {
             matrix_pop(matrix_model);
 
             /* The level-3 minigun's barrels ride the head's own frame.
-               Their roll turns about the true barrel axis, half a
-               model from the kv6 pivot: T(pivot) R T(-pivot), the
-               same chain XRSpades winds its own sentry with. */
+               The barrel ring is concentric with the kv6 pivot, so
+               the roll is a plain spin about the model's long axis:
+               Z, the axis the head's 90 degree turn maps onto the
+               aim. */
             if(l3 && turret_barrels.voxel_count > 0) {
-                const float bs = turret_barrels.scale;
                 matrix_push(matrix_model);
                 matrix_translate(matrix_model, px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F);
                 matrix_pointAt(matrix_model, fx, fy, fz);
                 matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
-                matrix_translate(matrix_model, -0.5F * bs, 0.0F, -0.5F * bs);
-                matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 1.0F, 0.0F);
-                matrix_translate(matrix_model, 0.5F * bs, 0.0F, 0.5F * bs);
+                matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 0.0F, 1.0F);
                 kv6_calclight((int)px, (int)hy, (int)pz);
                 matrix_upload();
                 kv6_render(&turret_barrels, 0);

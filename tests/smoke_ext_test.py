@@ -851,12 +851,14 @@ int main(void) {
     assert(hide_on[4] && hide_x[4] == 0 && hide_y[4] == 33 && hide_z[4] == 0);
     assert(hide_on[5] && hide_x[5] == 0 && hide_y[5] == 34 && hide_z[5] == 0);
 
-    /* The barrels close their pivot trick on the last translate: the
-       roll's axis sits half a model from the kv6 pivot (scale
-       0.065), the seat itself rides the source's own literal. */
+    /* The barrel ring is concentric with its kv6 pivot: the roll is a
+       bare rotate about the model's Z, the long axis the head's 90
+       degree turn maps onto the aim, so the barrels' own seat is the
+       last translate the recorder sees. */
     const float yaw8 = 0.0F * (TAU / 128.0F) - TAU * 0.5F;
-    assert(render_x[3] == 0.5F * 0.065F && render_y[3] == 0.0F
-        && render_z[3] == 0.5F * 0.065F);
+    assert(render_x[3] == 0.5F + sinf(yaw8) * 0.18F);
+    assert(render_y[3] == 33.0F + (20.0F * 0.1F - 0.1F) + 0.05F);
+    assert(render_z[3] == 0.5F + cosf(yaw8) * 0.18F);
 
     /* The minigun's shot: four fast winks at the muzzle, each a
        breath ahead of the last, along the wire's own aim. */
@@ -963,7 +965,7 @@ assert 'particle_create_flash' in turrets_src
 assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 assert 'chunk_refile_cell' in turrets_src
 assert 'TURRET_SPIN_KICK' in turrets_src
-assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 1.0F, 0.0F)' in turrets_src
+assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 0.0F, 1.0F)' in turrets_src
 assert 'wav/FireTurretMG%d%d.wav' in turrets_src
 assert 'wav/SpinTick.wav' in turrets_src
 assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
