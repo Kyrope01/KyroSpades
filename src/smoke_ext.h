@@ -72,6 +72,10 @@ bool smoke_ext_receive(const uint8_t* data, size_t len);
 /* Ages every smoke. A renderer reads the state between calls. */
 void smoke_ext_update(float dt);
 
+/* Ages the smokes, then emits their particles: cloud puffs and path
+   crumbs. Call once per physics step. */
+void smoke_ext_render(float dt);
+
 int smoke_ext_count(void);
 const struct smoke* smoke_ext_get(int index);
 int smoke_ext_path_count(void);
