@@ -113,12 +113,19 @@ struct turret_anim {
     bool live;
     float yaw, pitch; /* radians, the wire's convention */
     float flash;     /* seconds of muzzle flash left */
+    float spin;      /* the level-3 barrels' roll speed, rad/s */
+    float roll;      /* the level-3 barrels' roll angle, rad */
 };
 
 static struct turret_anim anims[SMOKE_MAX];
 
 static const float TURRET_TURN_SPEED = 4.0f; /* radians per second */
 static const float TURRET_FLASH_TIME = 0.08f;
+static const float TURRET_SPIN_KICK = 6.0f;   /* rad/s per shot, XRSpades' BarrelSpinAccel */
+static const float TURRET_SPIN_MAX = 25.0f;   /* XRSpades' BarrelSpinMax */
+static const float TURRET_SPIN_DOWN = 8.0f;   /* rad/s^2 of wind-down */
+static const float TURRET_ROLL_WRAP = 100.0f; /* turns before the roll wraps */
+static const float TURRET_RAD2DEG = 57.29578f;
 
 static float wrap_angle(float a) {
     while(a > TURRET_TAU * 0.5f) a -= TURRET_TAU;
@@ -218,6 +225,8 @@ void smoke_ext_turrets_update(float dt) {
             a->yaw = turret_yaw(t->yaw_pack);
             a->pitch = turret_pitch(t->pitch_pack);
             a->flash = 0.0f;
+            a->spin = 0.0f;
+            a->roll = 0.0f;
         } else {
             /* The turn lands on the wire's own angle, never a rounded
                neighbour of it: the last step inside reach snaps exact. */
@@ -237,6 +246,15 @@ void smoke_ext_turrets_update(float dt) {
             a->flash -= dt;
             if(a->flash < 0.0f) a->flash = 0.0f;
         }
+        /* The level-3 barrels wind down between shots: XRSpades'
+           own numbers, decay first so a dead spin never rolls. */
+        if(t->level == 3) {
+            a->spin -= TURRET_SPIN_DOWN * dt;
+            if(a->spin < 0.0f) a->spin = 0.0f;
+            a->roll += a->spin * dt;
+            if(a->roll > TURRET_TAU * TURRET_ROLL_WRAP)
+                a->roll -= TURRET_TAU * TURRET_ROLL_WRAP;
+        }
     }
     for(int id = 0; id < SMOKE_MAX; ++id)
         if(!seen[id] && anims[id].live)
@@ -251,6 +269,12 @@ void smoke_ext_turrets_update(float dt) {
         const struct smoke_turret* t = turret_by_id(id);
         if(!t) continue;
         anims[id].flash = TURRET_FLASH_TIME;
+        if(t->level == 3) {
+            /* each shot kicks the spin up, capped at XRSpades' own max */
+            anims[id].spin += TURRET_SPIN_KICK;
+            if(anims[id].spin > TURRET_SPIN_MAX)
+                anims[id].spin = TURRET_SPIN_MAX;
+        }
 
         float fx, fy, fz;
         turret_aim(t->yaw_pack, t->pitch_pack, &fx, &fy, &fz);
@@ -333,13 +357,19 @@ void smoke_ext_turrets_render(void) {
             kv6_render(head, 0);
             matrix_pop(matrix_model);
 
-            /* The level-3 minigun's barrels ride the head's own frame;
-               their spin waits for a later pass. */
+            /* The level-3 minigun's barrels ride the head's own frame.
+               Their roll turns about the true barrel axis, half a
+               model from the kv6 pivot: T(pivot) R T(-pivot), the
+               same chain XRSpades winds its own sentry with. */
             if(l3 && turret_barrels.voxel_count > 0) {
+                const float bs = turret_barrels.scale;
                 matrix_push(matrix_model);
                 matrix_translate(matrix_model, px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F);
                 matrix_pointAt(matrix_model, fx, fy, fz);
                 matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+                matrix_translate(matrix_model, -0.5F * bs, 0.0F, -0.5F * bs);
+                matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 1.0F, 0.0F);
+                matrix_translate(matrix_model, 0.5F * bs, 0.0F, 0.5F * bs);
                 kv6_calclight((int)px, (int)hy, (int)pz);
                 matrix_upload();
                 kv6_render(&turret_barrels, 0);

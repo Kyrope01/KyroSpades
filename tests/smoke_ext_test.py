@@ -766,12 +766,12 @@ int main(void) {
     assert(hide_on[4] && hide_x[4] == 0 && hide_y[4] == 33 && hide_z[4] == 0);
     assert(hide_on[5] && hide_x[5] == 0 && hide_y[5] == 34 && hide_z[5] == 0);
 
-    /* The barrels ride the body's own seat: a touch forward of the
-       head pivot, at its own height. */
+    /* The barrels close their pivot trick on the last translate: the
+       roll's axis sits half a model from the kv6 pivot (scale
+       0.065), the seat itself rides the source's own literal. */
     const float yaw8 = 0.0F * (TAU / 128.0F) - TAU * 0.5F;
-    assert(render_x[2] == 0.5F + sinf(yaw8) * 0.18F);
-    assert(render_y[2] == 33.0F + (20.0F * 0.1F - 0.1F) + 0.05F);
-    assert(render_z[2] == 0.5F + cosf(yaw8) * 0.18F);
+    assert(render_x[2] == 0.5F * 0.065F && render_y[2] == 0.0F
+        && render_z[2] == 0.5F * 0.065F);
 
     /* The minigun's shot: four fast winks at the muzzle, each a
        breath ahead of the last, along the wire's own aim. */
@@ -792,6 +792,18 @@ int main(void) {
         assert(flash_y[k] == m3y + ey8 * 0.1F * (float)k);
         assert(flash_z[k] == m3z + ez8 * 0.1F * (float)k);
     }
+
+    /* The shot also kicked the barrels' spin (6 rad/s): the decay
+       runs before the roll, so this frame still sits at rest, the
+       next one has rolled a radian, and a dead spin freezes it. */
+    smoke_ext_turrets_render();
+    assert(last_rot == 0.0F);
+    smoke_ext_turrets_update(0.5F); /* 6 - 4 = 2 rad/s, roll 1 rad */
+    smoke_ext_turrets_render();
+    assert(last_rot == 57.29578F);
+    smoke_ext_turrets_update(0.5F); /* the spin is dead, the roll frozen */
+    smoke_ext_turrets_render();
+    assert(last_rot == 57.29578F);
 
     /* An empty list takes every gun down. */
     m = 0;
@@ -815,7 +827,7 @@ int main(void) {
 
     /* The hidden cells re-ask for their chunks on a slow beat: a
        rebuild lost in the join storm heals within the beat. */
-    assert(refile_calls == 4); /* two beats with a live gun, one with none */
+    assert(refile_calls == 6); /* three beats with a live gun, one with none */
 
     puts("Smoke turret seat, aim and shot tests passed");
     return 0;
@@ -858,6 +870,8 @@ assert 'chunk_set_cell_hidden' in turrets_src
 assert 'particle_create_flash' in turrets_src
 assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 assert 'chunk_refile_cell' in turrets_src
+assert 'TURRET_SPIN_KICK' in turrets_src
+assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 1.0F, 0.0F)' in turrets_src
 chunk_c = (root / 'src/chunk.c').read_text()
 assert 'void chunk_set_cell_hidden' in chunk_c
 assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c
