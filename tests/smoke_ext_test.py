@@ -467,8 +467,26 @@ int main(void) {
     assert(fabsf(crumb_x[3] - 999.785497F) < 0.01F);
     assert(fabsf(crumb_y[3] - 3.471832F) < 0.01F);
     assert(fabsf(crumb_z[3] + 1998.047329F) < 0.01F);
-    smoke_ext_render(1.0F); /* the way stands: nothing redraws */
-    assert(crumbs_total == 5 && clear_calls == 1);
+    smoke_ext_render(1.0F); /* the way walks: redrawn at the next phase */
+    assert(clear_calls == 2 && crumbs_total == 5);
+    /* the phase after one second of the clock: every knot slid one gap
+       along, the door re-anchored, the head still marked */
+    const float drum5 = 1.0F + 0.13F * sinf(2.399F * 5.0F);
+    const float slide5 = fmodf(1.0F * 1.0F * drum5, 1.0F) * 2.0F;
+    const float t1 = slide5 / sqrtf(5.0F);
+    assert(fabsf(crumb_x[0] - (1000.0F + 2.0F * t1)) < 0.01F);
+    assert(crumb_y[0] == 4.0F + 0.4F * girth5 * 0.5F);
+    assert(fabsf(crumb_z[0] - (-2000.0F - t1)) < 0.01F);
+    const float t2 = (slide5 + 2.0F - sqrtf(5.0F)) / sqrtf(26.0F);
+    assert(fabsf(crumb_x[1] - (1002.0F - 3.0F * t2)) < 0.01F);
+    assert(fabsf(crumb_y[1] - (4.0F - t2 + 0.4F * girth5 * 0.5F)) < 0.01F);
+    assert(fabsf(crumb_z[1] - (-2001.0F + 4.0F * t2)) < 0.01F);
+    const float t3 = (slide5 + 4.0F - sqrtf(5.0F)) / sqrtf(26.0F);
+    assert(fabsf(crumb_x[2] - (1002.0F - 3.0F * t3)) < 0.01F);
+    assert(fabsf(crumb_y[2] - (4.0F - t3 + 0.4F * girth5 * 0.5F)) < 0.01F);
+    assert(fabsf(crumb_z[2] - (-2001.0F + 4.0F * t3)) < 0.01F);
+    assert(crumb_x[3] == 1000.0F && crumb_y[3] == 4.0F + 0.4F * girth5 * 0.5F && crumb_z[3] == -2000.0F);
+    assert(last_crumb_x == 999.0F && last_crumb_y == 3.0F + 0.4F * girth5 * 0.5F && last_crumb_z == -1997.0F);
 
     /* An empty path takes every knot with it. */
     m = 0;
@@ -477,7 +495,7 @@ int main(void) {
     pkt[m++] = 0;
     assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 0);
     smoke_ext_render(1.0F);
-    assert(clear_calls == 2 && crumbs_total == 0);
+    assert(clear_calls == 3 && crumbs_total == 0);
 
     puts("Smoke render emission tests passed");
     return 0;
@@ -517,6 +535,10 @@ assert '64.0f - (float)p->z[j]' in render_src
 assert 'const float spacing = 2.0f;' in render_src
 assert 'sqrtf' in render_src
 assert 'path_knot' in render_src
+assert 'TRAIL_FLOW' in render_src
+assert 'TRAIL_CRUMB_MAX' in render_src
+assert 'fmodf(trail_clock * TRAIL_FLOW * drum, 1.0f) * spacing' in render_src
+assert '0.13f * sinf(2.399f' in render_src
 assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
 
 

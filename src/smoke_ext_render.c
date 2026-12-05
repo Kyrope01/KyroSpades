@@ -19,9 +19,12 @@
 static float smoke_accum[SMOKE_MAX];
 static unsigned seen_generation;
 
-/* The paths stand as marks, not a particle rain: each line is drawn
-   once for the state the wire last named and redrawn the moment any
-   of it changes - the knots live exactly as long as the way does. */
+/* The paths stand as marks, not a particle rain: each line is redrawn
+   the moment any of the wire's state changes, and the knots slide
+   along it besides, so the ways read as the wave, coming in. */
+#define TRAIL_FLOW 1.0f /* lengths a second: a knot reaches its neighbour's place once a period */
+#define TRAIL_CRUMB_MAX 1280 /* every way in holds at most this many knots: each is a particle */
+static float trail_clock; /* this side's own clock: no packet and no server keeps the walk */
 struct path_marks {
     bool live;
     int count;
@@ -62,16 +65,20 @@ static void path_knot(unsigned color, float x, float y, float z, float size) {
     particle_create_crumb(color, x, y + size * 0.5f, z, size);
 }
 
-/* One line of knots: the wire sends only the waypoints, so the way
-   is walked at a 2-block spacing and a knot dropped along it, both
-   ends anchored. Each way's own breadth keeps crossing ways off each
-   other's planes, XRSpades' own girth trick - two colours laid over
-   one ground never fight. */
+/* One line of knots: the wire sends only the waypoints, so the way is
+   walked at a 2-block spacing and a knot dropped along it, both ends
+   anchored. The knots slide along the line by the clock's phase: each
+   slides over exactly the gap it keeps, so when a period turns every
+   knot steps to its neighbour's old place, the same line by another
+   knot, a wrap the eye cannot catch. Each way's own breadth keeps
+   crossing ways off each other's planes, XRSpades' own girth trick,
+   and its own drum keeps two ways on one ground walking out of step. */
 static void path_marks_draw(void) {
     particle_clear_crumbs();
     memset(path_seen, 0, sizeof path_seen);
     const float spacing = 2.0f;
-    for(int i = 0; i < smoke_ext_path_count(); ++i) {
+    int budget = TRAIL_CRUMB_MAX;
+    for(int i = 0; i < smoke_ext_path_count() && budget > 0; ++i) {
         const struct smoke_path* p = smoke_ext_path_get(i);
         if(!p || p->point_count <= 0)
             continue;
@@ -79,36 +86,67 @@ static void path_marks_draw(void) {
         const float girth = 1.0f + (((p->id * 7) % 13) - 6) * (1.0f / 60.0f);
         const float size = 0.4f * girth;
         const unsigned color = path_seen[p->id].color;
+        if(p->point_count == 1) { /* a door with no road: its knot stands */
+            path_knot(color, (float)p->x[0], 64.0f - (float)p->z[0],
+                      (float)p->y[0], size);
+            --budget;
+            continue;
+        }
+        const float drum = 1.0f + 0.13f * sinf(2.399f * (float)p->id);
+        const float slide = fmodf(trail_clock * TRAIL_FLOW * drum, 1.0f) * spacing;
         float cx = (float)p->x[0];
         float cy = 64.0f - (float)p->z[0];
         float cz = (float)p->y[0];
-        path_knot(color, cx, cy, cz, size);
+        const float x0 = cx, y0 = cy, z0 = cz;
+        float fx = cx, fy = cy, fz = cz; /* the first knot drawn */
         float lx = cx, ly = cy, lz = cz; /* the last knot drawn */
-        float since = 0.0f;
-        for(int j = 1; j < p->point_count; ++j) {
+        bool drew_any = false;
+        float next_s = slide;
+        if(slide <= 0.0f) { /* the period starts on the doorstep */
+            path_knot(color, cx, cy, cz, size);
+            drew_any = true;
+            next_s = spacing;
+            --budget;
+        }
+        float walked = 0.0f;
+        for(int j = 1; j < p->point_count && budget > 0; ++j) {
             const float nx = (float)p->x[j];
             const float ny = 64.0f - (float)p->z[j];
             const float nz = (float)p->y[j];
             float dx = nx - cx, dy = ny - cy, dz = nz - cz;
             float len = sqrtf(dx * dx + dy * dy + dz * dz);
-            while(len + since >= spacing && len > 1.0e-6f) {
-                const float t = (spacing - since) / len;
+            while(next_s <= walked + len && len > 1.0e-6f && budget > 0) {
+                const float t = (next_s - walked) / len;
                 cx += dx * t; cy += dy * t; cz += dz * t;
                 path_knot(color, cx, cy, cz, size);
+                if(!drew_any) {
+                    fx = cx; fy = cy; fz = cz;
+                }
                 lx = cx; ly = cy; lz = cz;
-                dx = nx - cx; dy = ny - cy; dz = nz - cz;
-                len = sqrtf(dx * dx + dy * dy + dz * dz);
-                since = 0.0f;
+                drew_any = true;
+                next_s += spacing;
+                --budget;
             }
             cx = nx; cy = ny; cz = nz;
-            since += len;
+            walked += len;
+        }
+        /* the door the way came in by: anchored once the first walking
+           knot has left it, so the start does not wander with the walk */
+        if(drew_any && budget > 0) {
+            const float ex = x0 - fx, ey = y0 - fy, ez = z0 - fz;
+            if(ex * ex + ey * ey + ez * ez > 0.25f) {
+                path_knot(color, x0, y0, z0, size);
+                --budget;
+            }
         }
         /* the wave's own head: the far end stands marked however the
            stride fell, unless a knot already sits on it */
-        if(p->point_count > 1) {
+        if(drew_any && budget > 0) {
             const float ex = cx - lx, ey = cy - ly, ez = cz - lz;
-            if(ex * ex + ey * ey + ez * ez > 0.25f)
+            if(ex * ex + ey * ey + ez * ez > 0.25f) {
                 path_knot(color, cx, cy, cz, size);
+                --budget;
+            }
         }
     }
 }
@@ -130,6 +168,7 @@ void smoke_ext_render(float dt) {
         seen_generation = smoke_ext_generation();
         memset(smoke_accum, 0, sizeof smoke_accum);
         memset(path_seen, 0, sizeof path_seen);
+        trail_clock = 0.0f;
     }
     if(!smoke_ext_negotiated())
         return;
@@ -158,9 +197,10 @@ void smoke_ext_render(float dt) {
                               s->x, cy, s->y, radius, puffs);
     }
 
-    /* The paths: redrawn whole the moment the wire's state changes.
-       The knots are cubes standing on their ground face, so a way
-       reads the same from every side and stands as long as it stands. */
+    /* The paths: redrawn whole the moment the wire's state changes,
+       and walked every step besides. The knots are cubes standing on
+       their ground face, so a way reads the same from every side and
+       stands as long as it stands. */
     struct path_marks now[SMOKE_MAX];
     memset(now, 0, sizeof now);
     for(int i = 0; i < smoke_ext_path_count(); ++i) {
@@ -168,10 +208,18 @@ void smoke_ext_render(float dt) {
         if(p && p->point_count > 0)
             path_marks_read(p, &now[p->id]);
     }
+    bool changed = false, any_live = false;
     for(int id = 0; id < SMOKE_MAX; ++id) {
-        if(path_marks_differ(&now[id], &path_seen[id])) {
+        if(path_marks_differ(&now[id], &path_seen[id]))
+            changed = true;
+        if(now[id].live)
+            any_live = true;
+    }
+    if(any_live) {
+        if(changed || TRAIL_FLOW > 0.0f)
             path_marks_draw();
-            break;
-        }
+        trail_clock += dt;
+    } else if(changed) {
+        path_marks_draw();
     }
 }
