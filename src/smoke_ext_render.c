@@ -70,23 +70,25 @@ void smoke_ext_render(float dt) {
         const struct smoke_path* p = smoke_ext_path_get(i);
         if(!p || p->point_count <= 0) continue;
 
-        float rate = 1.5f + (float)p->point_count * 0.125f;
-        if(rate > 32.0f) rate = 32.0f;
+        float rate = 4.0f + (float)p->point_count * 0.75f;
+        if(rate > 48.0f) rate = 48.0f;
         path_accum[p->id] += rate * dt;
         int crumbs = (int)path_accum[p->id];
         if(crumbs <= 0) continue;
-        if(crumbs > 32) crumbs = 32;
+        if(crumbs > 48) crumbs = 48;
         path_accum[p->id] -= (float)crumbs;
 
         /* One crumb per point per visit, walking the line: the dots
-           cover the whole way whatever its length. */
+           cover the whole way whatever its length. A crumb sits still
+           on its point, 0.2 above the floor's surface, big enough to
+           read as a knot from a stand. */
         for(int k = 0; k < crumbs; ++k) {
             int j = path_cursor[p->id] % p->point_count;
             path_cursor[p->id] = j + 1 == p->point_count ? 0 : j + 1;
-            particle_create_smoke(rgb(p->red, p->green, p->blue),
+            particle_create_crumb(rgb(p->red, p->green, p->blue),
                                   (float)p->x[j],
-                                  63.0f - (float)p->z[j] + 0.5f,
-                                  (float)p->y[j], 0.25f, 1);
+                                  63.0f - (float)p->z[j] + 0.2f,
+                                  (float)p->y[j], 0.35f);
         }
     }
 }
