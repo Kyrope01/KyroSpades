@@ -190,6 +190,22 @@ void smoke_ext_turrets_update(float dt) {
 
     turret_hidden_sync();
 
+    /* The join can eat a rebuild: the map loads and remeshes while the
+       turret list lands, and a chunk whose rebuild was lost keeps the
+       mesh it had before its cells were hidden. Ask again on a slow
+       beat: a live gun's chunks refile every two seconds, so a lost
+       rebuild heals within the beat. */
+    static float refile_beat;
+    refile_beat += dt;
+    if(refile_beat >= 2.0f) {
+        refile_beat = 0.0f;
+        for(int id = 0; id < SMOKE_MAX; ++id)
+            for(int j = 0; j < 2; ++j)
+                if(hidden_live[id][j])
+                    chunk_refile_cell(hidden_cells[id][j][0], hidden_cells[id][j][1],
+                                      hidden_cells[id][j][2]);
+    }
+
     /* The anim table follows the wire's list: a gun the list stopped
        naming is gone, its entry resets so the id can be reused. */
     bool seen[SMOKE_MAX] = {false};

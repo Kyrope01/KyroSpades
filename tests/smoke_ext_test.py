@@ -551,6 +551,7 @@ with tempfile.TemporaryDirectory() as d:
         '#ifndef CHUNK_H\n#define CHUNK_H\n'
         '#include <stdbool.h>\n'
         'void chunk_set_cell_hidden(int x, int y, int z, bool hidden);\n'
+        'void chunk_refile_cell(int x, int y, int z);\n'
         '#endif\n')
     harness = r'''
 #include <assert.h>
@@ -629,6 +630,14 @@ void chunk_set_cell_hidden(int x, int y, int z, bool on) {
     hide_x[hide_calls] = x; hide_y[hide_calls] = y;
     hide_z[hide_calls] = z; hide_on[hide_calls] = on;
     hide_calls++;
+}
+
+static int refile_calls;
+void chunk_refile_cell(int x, int y, int z) {
+    (void)x;
+    (void)y;
+    (void)z;
+    refile_calls++;
 }
 
 int main(void) {
@@ -791,6 +800,10 @@ int main(void) {
     smoke_ext_turrets_update(1.0F);
     assert(flashes == 0 && tracers == 0);
 
+    /* The hidden cells re-ask for their chunks on a slow beat: a
+       rebuild lost in the join storm heals within the beat. */
+    assert(refile_calls == 4); /* two beats with a live gun, one with none */
+
     puts("Smoke turret seat, aim and shot tests passed");
     return 0;
 }
@@ -831,9 +844,11 @@ assert 'kv6/turrets/TurretMG3Barrels.kv6' in turrets_src
 assert 'chunk_set_cell_hidden' in turrets_src
 assert 'particle_create_flash' in turrets_src
 assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
+assert 'chunk_refile_cell' in turrets_src
 chunk_c = (root / 'src/chunk.c').read_text()
 assert 'void chunk_set_cell_hidden' in chunk_c
 assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c
 assert 'chunk_cell_hidden((int)(x % map_size_x), y, (int)(z % map_size_z))' in chunk_c
+assert 'void chunk_refile_cell' in chunk_c
 dev = (root / 'dev.sh').read_text()
 assert 'TurretBaseMG.kv6' in dev

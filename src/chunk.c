@@ -376,8 +376,13 @@ void chunk_set_cell_hidden(int x, int y, int z, bool hidden) {
                 __atomic_fetch_or(word, mask, __ATOMIC_RELAXED);
         else
                 __atomic_fetch_and(word, ~mask, __ATOMIC_RELAXED);
-        /* The cell and its six neighbours: the chunk itself and any
-           chunk whose face culling looks at the cell. */
+        chunk_refile_cell(x, y, z);
+}
+
+/* The cell and its six neighbours: the chunk itself and any chunk
+   whose face culling looks at the cell. Asked for on its own so a
+   rebuild lost in the join storm can be asked for again. */
+void chunk_refile_cell(int x, int y, int z) {
         chunk_block_update(x, y, z);
         chunk_block_update(x - 1, y, z);
         chunk_block_update(x + 1, y, z);

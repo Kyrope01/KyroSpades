@@ -65,5 +65,6 @@ void chunk_queue_blocks();
    out of the terrain mesh. */
 void chunk_set_cell_hidden(int x, int y, int z, bool hidden);
 bool chunk_cell_hidden(int x, int y, int z);
+void chunk_refile_cell(int x, int y, int z);
 
 #endif
