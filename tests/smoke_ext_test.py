@@ -6,10 +6,15 @@ phases land.
 Run: python3 tests/smoke_ext_test.py
 """
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+# MSYS2 ships no cc executable, only gcc; take whichever the PATH offers.
+cc = shutil.which('cc') or shutil.which('gcc')
+assert cc, 'no C compiler found: install mingw-w64-ucrt-x86_64-gcc'
+
 harness = r'''
 #include <assert.h>
 #include <stdio.h>
@@ -164,7 +169,7 @@ with tempfile.TemporaryDirectory() as d:
     c = Path(d) / 'smoke_ext_test.c'
     exe = Path(d) / 'smoke_ext_test'
     c.write_text(harness)
-    subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-I' + str(root / 'src'),
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror', '-I' + str(root / 'src'),
                     str(c), str(root / 'src/smoke_ext.c'), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
@@ -206,7 +211,7 @@ with tempfile.TemporaryDirectory() as d:
     c = Path(d) / 'dispatch.c'
     exe = Path(d) / 'dispatch'
     c.write_text(dispatch)
-    subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 # The claim is gated by a setting, so a player can leave the extension off
