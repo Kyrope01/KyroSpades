@@ -59,6 +59,7 @@
 #include "damagefx.h"
 #include "lighting.h"
 #include "glowing_blocks.h"
+#include "smoke_ext.h"
 
 void (*packets[256])(void* data, int len) = {NULL};
 
@@ -1673,11 +1674,20 @@ void read_PacketExtInfo(void* data, int len) {
                            && p->entries[k].version >= DAYTIME_WEATHER_VERSION)
                                 supports_daytime_weather = true;
                 daytime_weather_set_negotiated(supports_daytime_weather);
+                /* Smoke: claim only what this module parses, and only
+                   when the player turns the extension on. */
+                bool supports_smoke = false;
+                for(int k = 0; k < p->length; k++)
+                        if(p->entries[k].id == SMOKE_EXT_ID
+                           && p->entries[k].version >= SMOKE_IMPLEMENTED_VERSION)
+                                supports_smoke = settings.smoke_extension != 0;
+                smoke_ext_set_negotiated(supports_smoke);
                 struct PacketExtInfo reply;
                 reply.length = 4 + (supports_teamplay ? 1 : 0) + (supports_flashlight ? 1 : 0)
                         + (supports_player_outfit ? 1 : 0) + (supports_pie_menu ? 1 : 0)
                         + (supports_damage_markers ? 1 : 0) + (supports_client_key ? 1 : 0)
-                        + (supports_daytime_weather ? 1 : 0);
+                        + (supports_daytime_weather ? 1 : 0)
+                        + (supports_smoke ? 1 : 0);
                 reply.entries[0] = (struct PacketExtInfoEntry) {
                         .id = EXT_PLAYER_PROPERTIES,
                         .version = 1,
@@ -1712,6 +1722,9 @@ void read_PacketExtInfo(void* data, int len) {
                 if(supports_daytime_weather)
                         reply.entries[next_entry++] =
                                 (struct PacketExtInfoEntry){ EXT_DAYTIME_WEATHER, DAYTIME_WEATHER_VERSION };
+                if(supports_smoke)
+                        reply.entries[next_entry++] =
+                                (struct PacketExtInfoEntry){ SMOKE_EXT_ID, SMOKE_IMPLEMENTED_VERSION };
                 network_send(PACKET_EXTINFO_ID, &reply, reply.length * sizeof(struct PacketExtInfoEntry) + 1);
         }
 }
@@ -1867,6 +1880,7 @@ void network_disconnect() {
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();
@@ -1960,6 +1974,7 @@ int network_connect(char* ip, int port) {
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();
@@ -2089,6 +2104,7 @@ void network_service(void) {
                                 daytime_weather_reset_connection();
                                 flashlight_ext_reset_connection();
                                 pie_menu_ext_reset_connection();
+                                smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
                                 player_outfit_ext_set_negotiated(false);
                                 player_outfit_ext_reset_map();
@@ -2234,6 +2250,10 @@ static void read_PacketPieMenu(void* data, int len) {
         if(len > 0 && data) pie_menu_ext_receive((const uint8_t*)data, (size_t)len);
 }
 
+static void read_PacketSmoke(void* data, int len) {
+        if(len > 0 && data) smoke_ext_receive((const uint8_t*)data, (size_t)len);
+}
+
 static void read_PacketTeamplay(void* data, int len) {
         if(len <= 0 || !data) return;
         teamplay_receive(data, (size_t)len, demo_is_seeking(),
@@ -2290,4 +2310,5 @@ void network_init() {
         packets[PACKET_EXT_BASE + EXT_PLAYER_OUTFIT] = read_PacketPlayerOutfit;
         packets[PACKET_CLIENT_KEY_ID] = read_PacketClientKey;
         packets[DAYTIME_WEATHER_PACKET_ID] = read_PacketDaytimeWeather;
+        packets[SMOKE_PACKET_ID] = read_PacketSmoke;
 }
