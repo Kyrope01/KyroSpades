@@ -720,8 +720,18 @@ int main(void) {
     c = Path(d) / 'turrets_test.c'
     exe = Path(d) / 'turrets_test'
     c.write_text(harness)
+    # The stubs cannot win by include order alone: a "name" include resolves
+    # to the real header sitting next to the file that includes it (src/),
+    # dragging libvxl, cglm and the player chain in. Preinclude the stubs so
+    # their guards (matching the real headers) shadow the real files.
     subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'particle.h'),
+                    '-include', str(stub / 'map.h'),
+                    '-include', str(stub / 'matrix.h'),
+                    '-include', str(stub / 'model.h'),
+                    '-include', str(stub / 'tracer.h'),
                     str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_turrets.c'),
                     '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
