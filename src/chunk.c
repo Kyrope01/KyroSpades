@@ -355,7 +355,7 @@ void chunk_draw_shadow(float render_distance) {
 #define CHUNK_HIDDEN_HEIGHT 64
 static uint32_t chunk_hidden_bitmap[(CHUNK_HIDDEN_DIM * CHUNK_HIDDEN_DIM * CHUNK_HIDDEN_HEIGHT) / 32];
 
-static bool chunk_cell_hidden(int x, int y, int z) {
+bool chunk_cell_hidden(int x, int y, int z) {
         if(x < 0 || x >= map_size_x || y < 0 || y >= map_size_y || z < 0 || z >= map_size_z)
                 return false;
         size_t bit = (size_t)x + ((size_t)z + (size_t)y * CHUNK_HIDDEN_DIM) * CHUNK_HIDDEN_DIM;
