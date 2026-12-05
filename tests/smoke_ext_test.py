@@ -223,3 +223,171 @@ assert 'IMPORT_SETTING(settings.smoke_extension,' in config_c
 assert 'config_seti("client", "smoke_extension"' in config_c
 cmake = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext.c' in cmake
+
+
+# P1b: rendering. smoke_ext_render.c turns the parsed state into particle
+# spawns; compile it against stub headers and a recorder, then check the
+# emission rules: axis conversion, colour, opacity rate, fade, expiry, paths.
+with tempfile.TemporaryDirectory() as d:
+    stub = Path(d) / 'stub'
+    stub.mkdir()
+    (stub / 'particle.h').write_text(
+        '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
+        'void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);\n'
+        '#endif\n')
+    (stub / 'common.h').write_text(
+        '#ifndef COMMON_H\n#define COMMON_H\n'
+        '#define rgb(r, g, b) (((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))\n'
+        '#endif\n')
+    harness = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext.h"
+
+/* The recorder stands in for particle.c: it counts the puffs and keeps the
+   last spawn's parameters. */
+static int total;
+static unsigned last_color;
+static float last_x, last_y, last_z, last_radius;
+static int last_amount;
+static float dead_x, dead_y, dead_z; /* a spot that must never spawn */
+
+void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount) {
+    total += amount;
+    last_color = color; last_x = x; last_y = y; last_z = z;
+    last_radius = radius; last_amount = amount;
+    assert(!(x == dead_x && y == dead_y && z == dead_z));
+}
+
+static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
+                        float z, uint8_t radius, uint8_t r, uint8_t g, uint8_t b,
+                        uint8_t opacity, uint16_t duration, uint8_t fade, uint8_t flags) {
+    size_t n = 0;
+    p[n++] = SMOKE_SUB_SMOKE;
+    p[n++] = id;
+    p[n++] = style;
+    memcpy(p + n, &x, 4); n += 4;
+    memcpy(p + n, &y, 4); n += 4;
+    memcpy(p + n, &z, 4); n += 4;
+    p[n++] = radius;
+    p[n++] = r; p[n++] = g; p[n++] = b; p[n++] = opacity;
+    p[n++] = (uint8_t)(duration & 0xff);
+    p[n++] = (uint8_t)(duration >> 8);
+    p[n++] = fade;
+    p[n++] = flags;
+    return n;
+}
+
+int main(void) {
+    uint8_t pkt[1024];
+    dead_x = 0.0F; dead_y = 3.0F; dead_z = 0.0F; /* the expired smoke's spot */
+
+    /* Unnegotiated: the renderer ages nothing and emits nothing. */
+    smoke_ext_render(1.0F);
+    assert(total == 0);
+    smoke_ext_set_negotiated(true);
+
+    /* Wire (1.5, -2.25, 64) is client (1.5, 63 - 64, -2.25). The rate pays
+       for opacity: (4 + 7 * 0.25) puffs/s scaled by 200/255. */
+    size_t n = put_smoke(pkt, 0, SMOKE_STYLE_BLAST, 1.5F, -2.25F, 64.0F, 7,
+                         10, 20, 30, 200, 250, 0, 1);
+    assert(smoke_ext_receive(pkt, n));
+    smoke_ext_render(1.0F);
+    assert(total == 4);
+    assert(last_color == rgb(10, 20, 30));
+    assert(last_x == 1.5F && last_y == -1.0F && last_z == -2.25F);
+    assert(last_radius == 7.0F);
+
+    /* Opacity 0: that smoke never spawns a puff. */
+    n = put_smoke(pkt, 1, SMOKE_STYLE_CLOUD, 5.0F, 5.0F, 60.0F, 2, 1, 2, 3, 0, 250, 0, 0);
+    assert(smoke_ext_receive(pkt, n));
+    int before = total;
+    smoke_ext_render(1.0F);
+    assert(total > before); /* smoke 0 keeps going */
+    for(int k = 0; k < 10; ++k)
+        smoke_ext_render(1.0F);
+    assert(total == 54);
+    assert(last_color == rgb(10, 20, 30)); /* never smoke 1's colour */
+
+    /* A 0.5 s smoke dies inside the step that would draw it: no puff on
+       its spot, and it is gone. */
+    n = put_smoke(pkt, 2, SMOKE_STYLE_CLOUD, 0.0F, 0.0F, 60.0F, 1, 255, 255, 255, 255, 5, 0, 0);
+    assert(smoke_ext_receive(pkt, n));
+    smoke_ext_render(0.6F);
+    assert(smoke_ext_count() == 2); /* ids 0 and 1 only */
+
+    /* The fade tail halves the rate once the smoke is inside its fade. */
+    smoke_ext_reset_connection();
+    smoke_ext_set_negotiated(true);
+    n = put_smoke(pkt, 0, SMOKE_STYLE_CLOUD, 0.0F, 0.0F, 60.0F, 1, 255, 255, 255, 255, 40, 20, 0);
+    assert(smoke_ext_receive(pkt, n));
+    total = 0;
+    smoke_ext_render(1.0F); /* full rate: 4 */
+    smoke_ext_render(1.0F); /* full rate: 4 */
+    assert(total == 8);
+    smoke_ext_render(1.0F); /* inside the fade: half rate, 2 */
+    assert(total == 10);
+
+    /* Clear all: no more puffs. */
+    pkt[0] = SMOKE_SUB_CLEAR; pkt[1] = 255;
+    assert(smoke_ext_receive(pkt, 2));
+    total = 0;
+    smoke_ext_render(1.0F);
+    assert(total == 0);
+
+    /* A 3-point path drops crumbs along the line, in order, each at the
+       point's own place: wire (x, y, z) is client (x, 63 - z + 0.5, y). */
+    size_t m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
+    pkt[m++] = 3;
+    pkt[m++] = 0xe8; pkt[m++] = 0x03; /* x = 1000 */
+    pkt[m++] = 0x30; pkt[m++] = 0xf8; /* y = -2000 */
+    pkt[m++] = 60;                    /* z */
+    pkt[m++] = 2; pkt[m++] = (uint8_t)-1; pkt[m++] = 0;
+    pkt[m++] = (uint8_t)-3; pkt[m++] = 4; pkt[m++] = 1;
+    assert(smoke_ext_receive(pkt, m));
+    smoke_ext_render(1.0F); /* 1.875 crumbs/s: one crumb, point 0 */
+    assert(total == 1 && last_amount == 1 && last_radius == 0.25F);
+    assert(last_color == rgb(255, 128, 64));
+    assert(last_x == 1000.0F && last_y == 3.5F && last_z == -2000.0F);
+    smoke_ext_render(1.0F); /* two crumbs: points 1 then 2 */
+    assert(total == 3);
+    assert(last_x == 999.0F && last_y == 2.5F && last_z == -1997.0F);
+
+    /* An empty path stops the crumbs. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 0);
+    total = 0;
+    smoke_ext_render(1.0F);
+    assert(total == 0);
+
+    puts("Smoke render emission tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'render_test.c'
+    exe = Path(d) / 'render_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_render.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The renderer is wired into the frame the same way the parser is: the build
+# file, the frame loop and the particle system must all carry their part.
+cmake2 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_render.c' in cmake2
+main_c = (root / 'src/main.c').read_text()
+assert '#include "smoke_ext.h"' in main_c
+assert 'smoke_ext_render(PHYSICS_STEP_TIME);' in main_c
+particle_h = (root / 'src/particle.h').read_text()
+assert 'particle_create_smoke' in particle_h
+particle_c = (root / 'src/particle.c').read_text()
+assert particle_c.count('type == 252') == 4
+assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
