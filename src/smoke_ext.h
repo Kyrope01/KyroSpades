@@ -1,8 +1,9 @@
 /* Smoke protocol extension (ID 0x3F, packet 0x7F, version 3, server to
- * client): smokes, horde path trails, turrets, the core, the store and the
- * boss ride this channel. This module parses and stores sub packets 0
- * (Smoke), 1 (Clear) and 2 (Path); the rest is dropped until the phases
- * that render them land. KyroSpades is GPL-3.0-or-later. See LICENSE.
+ * client): smokes, horde path trails, turrets and the core ride this
+ * channel. This module parses and stores sub packets 0 (Smoke), 1
+ * (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot) and 5 (Core); the
+ * store and boss subs are dropped until the phases that render them
+ * land. KyroSpades is GPL-3.0-or-later. See LICENSE.
  */
 #ifndef SMOKE_EXT_H
 #define SMOKE_EXT_H
@@ -15,7 +16,7 @@
 #define SMOKE_PACKET_ID 0x7F
 /* The version this module implements and claims. The server sends the
    path sub from v2 and the turret subs from v3. */
-#define SMOKE_IMPLEMENTED_VERSION 2
+#define SMOKE_IMPLEMENTED_VERSION 3
 
 /* Ids are one byte, and 0 is a valid id on the wire. */
 #define SMOKE_MAX 256
@@ -24,6 +25,9 @@
 #define SMOKE_SUB_SMOKE 0
 #define SMOKE_SUB_CLEAR 1
 #define SMOKE_SUB_PATH 2
+#define SMOKE_SUB_TURRETS 3
+#define SMOKE_SUB_TURRET_SHOT 4
+#define SMOKE_SUB_CORE 5
 
 enum smoke_style {
     SMOKE_STYLE_CLOUD = 0,
@@ -59,6 +63,21 @@ struct smoke_path {
     int16_t z[SMOKE_PATH_MAX];
 };
 
+/* One turret the server owns: its blocks, its aim and its damage stay
+   the server's, the client only draws. Coordinates are wire values
+   (x, y horizontal, z = map layer, smaller z is higher); the renderer
+   converts them. */
+struct smoke_turret {
+    bool active;
+    uint8_t id;    /* 1..255; 0 is never a turret's name */
+    uint8_t level; /* 1..3 */
+    int16_t x, y;  /* the pillar's own column */
+    uint8_t z;     /* the pillar's LOWER block layer */
+    bool locked;   /* 1 while the gun is on a walker */
+    uint8_t yaw_pack;   /* 128 steps around, 0 = wire +Y */
+    uint8_t pitch_pack; /* 127 steps, -80 climb..+80 descent */
+};
+
 void smoke_ext_reset_connection(void);
 void smoke_ext_set_negotiated(bool enabled);
 bool smoke_ext_negotiated(void);
@@ -80,5 +99,27 @@ int smoke_ext_count(void);
 const struct smoke* smoke_ext_get(int index);
 int smoke_ext_path_count(void);
 const struct smoke_path* smoke_ext_path_get(int index);
+
+/* The server's turrets, as the last Turrets sub says them: the list
+   replaces everything, so what it does not name is not standing. */
+int smoke_ext_turret_count(void);
+const struct smoke_turret* smoke_ext_turret_get(int index);
+
+/* Pops one queued TurretShot id, oldest first. Returns false when the
+   queue is empty. */
+bool smoke_ext_shot_pop(uint8_t* id);
+
+/* The core's cell, wire units: x, y horizontal and z = the plane of
+   the column's top. Returns false until the first Core sub. */
+bool smoke_ext_core(int16_t* x, int16_t* y, int16_t* z);
+
+/* Ages the turret heads, drains their shots and fires their show: a
+   puff and a tracer per shot. Call once per physics step. */
+void smoke_ext_turrets_update(float dt);
+
+/* Draws the standing turrets: their kv6 models standing on the pillar
+   blocks, which stay visible. Call in the world render pass, after
+   render_objective_models. */
+void smoke_ext_turrets_render(void);
 
 #endif
