@@ -386,6 +386,7 @@ void config_save() {
         config_seti("client", "blood_marks", settings.blood_marks);
         config_seti("client", "damage_numbers", settings.damage_numbers);
         config_seti("client", "client_key_login", settings.client_key_login);
+        config_seti("client", "smoke_extension", settings.smoke_extension);
         config_seti("client", "killfeed_distance", settings.killfeed_distance);
         config_seti("client", "damage_feedback", settings.damage_feedback);
         config_seti("client", "player_stats", settings.player_stats);
@@ -594,6 +595,7 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.blood_marks, blood_marks, atoi(value));
                 IMPORT_SETTING(settings.damage_numbers, damage_numbers, atoi(value));
                 IMPORT_SETTING(settings.client_key_login, client_key_login, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.smoke_extension, smoke_extension, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.killfeed_distance, killfeed_distance, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.damage_feedback, damage_feedback, atoi(value));
                 IMPORT_SETTING(settings.player_stats, player_stats, atoi(value));
