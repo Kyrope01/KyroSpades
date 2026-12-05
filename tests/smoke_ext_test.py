@@ -1,8 +1,8 @@
 """Compile the real smoke extension parser and check it against the wire spec.
 
 Spec: XRSpades docs/extensions/smoke.md (version 3): extension 0x3F, packet
-0x7F, subs 0 (Smoke), 1 (Clear), 2 (Path). Subs 3-9 are dropped until their
-phases land.
+0x7F, subs 0 (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot) and
+5 (Core). The store and boss subs are dropped until their phases land.
 Run: python3 tests/smoke_ext_test.py
 """
 from pathlib import Path
@@ -43,7 +43,7 @@ static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
 
 int main(void) {
     assert(SMOKE_EXT_ID == 0x3F && SMOKE_PACKET_ID == 0x7F);
-    assert(SMOKE_IMPLEMENTED_VERSION == 2);
+    assert(SMOKE_IMPLEMENTED_VERSION == 3);
 
     uint8_t pkt[1024];
 
@@ -140,10 +140,81 @@ int main(void) {
     assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 0);
     assert(!smoke_ext_path_get(0));
 
-    /* Unknown subs are dropped, never fatal: the server sends the boss
-       subs 7/8/9 to every client that claims the extension. */
+    /* Unknown subs are dropped, never fatal: the server sends the store
+       and boss subs to every client that claims the extension. */
     pkt[0] = 7;
     assert(!smoke_ext_receive(pkt, 8) && smoke_ext_path_count() == 0);
+
+    /* Sub 3: the whole set replaces everything. Ten bytes per gun; id 0
+       and levels outside 1..3 name nothing. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 2;
+    pkt[m++] = 7; pkt[m++] = 1;        /* gun 7, level 1 */
+    pkt[m++] = 0xd0; pkt[m++] = 0x07; /* x = 2000 */
+    pkt[m++] = 0x18; pkt[m++] = 0xfc; /* y = -1000 */
+    pkt[m++] = 40;                    /* z */
+    pkt[m++] = 1;                     /* locked */
+    pkt[m++] = 32;                    /* yaw_pack */
+    pkt[m++] = 64;                    /* pitch_pack */
+    pkt[m++] = 9; pkt[m++] = 2;       /* gun 9, level 2 */
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 30; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_turret_count() == 2);
+    const struct smoke_turret* t = smoke_ext_turret_get(0);
+    assert(t && t->active && t->id == 7 && t->level == 1);
+    assert(t->x == 2000 && t->y == -1000 && t->z == 40 && t->locked);
+    assert(t->yaw_pack == 32 && t->pitch_pack == 64);
+    t = smoke_ext_turret_get(1);
+    assert(t && t->id == 9 && t->level == 2 && !t->locked);
+    assert(!smoke_ext_turret_get(2));
+
+    /* A resent list replaces: gun 9 goes, gun 7 upgrades, and id 0 names
+       nothing even at a valid level. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 2;
+    pkt[m++] = 7; pkt[m++] = 3; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 40; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 0; pkt[m++] = 9;        /* id 0: never a turret's name */
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_turret_count() == 1);
+    t = smoke_ext_turret_get(0);
+    assert(t && t->id == 7 && t->level == 3);
+
+    /* A list truncated inside a gun changes nothing. */
+    assert(!smoke_ext_receive(pkt, m - 3) && smoke_ext_turret_count() == 1);
+    assert(smoke_ext_turret_get(0)->level == 3);
+
+    /* Count 0 is a whole truth too: none are standing. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_turret_count() == 0);
+
+    /* Sub 4: the shots queue in order and drain oldest first. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 5;
+    assert(smoke_ext_receive(pkt, 2));
+    pkt[1] = 6;
+    assert(smoke_ext_receive(pkt, 2));
+    uint8_t sid = 0;
+    assert(smoke_ext_shot_pop(&sid) && sid == 5);
+    assert(smoke_ext_shot_pop(&sid) && sid == 6);
+    assert(!smoke_ext_shot_pop(&sid));
+    assert(!smoke_ext_receive(pkt, 1)); /* a short shot is refused */
+
+    /* Sub 5: the core's cell, wire units; nothing before the first one. */
+    int16_t cx = 0, cy = 0, cz = 0;
+    assert(!smoke_ext_core(&cx, &cy, &cz));
+    pkt[0] = SMOKE_SUB_CORE;
+    pkt[1] = 0xe8; pkt[2] = 0x03; /* x = 1000 */
+    pkt[3] = 0x30; pkt[4] = 0xf8; /* y = -2000 */
+    pkt[5] = 33;
+    assert(smoke_ext_receive(pkt, 6));
+    assert(smoke_ext_core(&cx, &cy, &cz) && cx == 1000 && cy == -2000 && cz == 33);
+    assert(!smoke_ext_receive(pkt, 5)); /* short: refused */
+    assert(smoke_ext_core(&cx, &cy, &cz) && cx == 1000); /* the core stands */
 
     /* update() ages smokes out; a path stays until replaced. */
     n = put_smoke(pkt, 9, SMOKE_STYLE_GROUND, 0, 0, 0, 1, 0, 0, 0, 0, 5, 0, 0);
@@ -159,6 +230,9 @@ int main(void) {
     smoke_ext_reset_connection();
     assert(!smoke_ext_negotiated() && smoke_ext_count() == 0);
     assert(smoke_ext_path_count() == 0);
+    assert(smoke_ext_turret_count() == 0);
+    assert(!smoke_ext_shot_pop(&sid));
+    assert(!smoke_ext_core(&cx, &cy, &cz));
     smoke_ext_set_negotiated(true);
     assert(smoke_ext_count() == 0);             /* a re-handshake starts empty */
     puts("Smoke extension packet, path and lifecycle tests passed");
