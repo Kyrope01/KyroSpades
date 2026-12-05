@@ -571,6 +571,8 @@ if(NOT ANDROID)
                 TARGET ${KS_TARGET}
                 POST_BUILD
                 COMMENT "Copying resources..."
+                COMMAND ${CMAKE_COMMAND} -DRUNTIME_DIR=${KyroSpades_SOURCE_DIR}/build/KyroSpades
+                         -P ${KyroSpades_SOURCE_DIR}/cmake/config_stash.cmake
                 COMMAND ${CMAKE_COMMAND} -E copy_directory ${KyroSpades_SOURCE_DIR}/resources ${KyroSpades_SOURCE_DIR}/build/KyroSpades
         )
 
@@ -635,6 +637,8 @@ if(NOT ANDROID)
                 POST_BUILD
                 COMMENT "Copying overrides..."
                 COMMAND ${CMAKE_COMMAND} -E copy_directory ${KyroSpades_SOURCE_DIR}/resources.override ${KyroSpades_SOURCE_DIR}/build/KyroSpades
+                COMMAND ${CMAKE_COMMAND} -DRUNTIME_DIR=${KyroSpades_SOURCE_DIR}/build/KyroSpades
+                         -P ${KyroSpades_SOURCE_DIR}/cmake/config_restore.cmake
         )
 
         install(
