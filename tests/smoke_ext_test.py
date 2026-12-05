@@ -787,7 +787,7 @@ int main(void) {
        XRSpades' own recipe, waiting for the next step to fly. */
     render_calls = 0;
     smoke_ext_turrets_render();
-    assert(render_calls == 4);         /* the falling shell, then base, head, barrels */
+    assert(render_calls == 3);         /* the falling shell, then the base and the head */
     assert(render_model[0] != render_model[1] && render_model[0] != render_model[2]);
     assert(render_x[0] == 2000.5F && render_y[0] == 23.0F + (20.0F * 0.1F - 0.1F)
         && render_z[0] == -999.5F);
@@ -824,8 +824,9 @@ int main(void) {
     assert(last_az == cosf(yaw2) * cosf(pitch1));
     assert(hide_calls == 2); /* the same gun: nothing hides twice */
 
-    /* A level-3 gun draws three models: the base, the head and the
-       spinning barrels, each in its own matrix push. */
+    /* A level-3 gun draws three models beside the shell still falling:
+       the base, the head and the spinning barrels, each in its own
+       matrix push. */
     m = 0;
     pkt[m++] = SMOKE_SUB_TURRETS;
     pkt[m++] = 1;
@@ -836,7 +837,7 @@ int main(void) {
     smoke_ext_turrets_update(1.0F);
     render_calls = 0;
     smoke_ext_turrets_render();
-    assert(render_calls == 3);
+    assert(render_calls == 4);         /* the shell, then base, head, barrels */
     assert(render_model[0] != render_model[1]);
     assert(render_model[1] != render_model[2]);
     assert(render_model[0] != render_model[2]);
@@ -879,7 +880,10 @@ int main(void) {
 
     /* The shot also kicked the barrels' spin (6 rad/s): the decay
        runs before the roll, so this frame still sits at rest, the
-       next one has rolled a radian, and a dead spin freezes it. */
+       next one has rolled a radian, and a dead spin freezes it. The
+       recorder holds sixteen seats and two shells fly now, so the
+       count starts fresh here. */
+    render_calls = 0;
     smoke_ext_turrets_render();
     assert(last_rot == 0.0F);
     smoke_ext_turrets_update(0.5F); /* 6 - 4 = 2 rad/s, roll 1 rad */
