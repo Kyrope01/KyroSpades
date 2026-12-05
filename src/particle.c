@@ -133,21 +133,25 @@ static bool particle_update_single(void* obj, void* user) {
 
         // Determine fade time based on particle type (snow fades slower than
         // rain, extension smoke puffs fade slowest of all)
-        float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F : 2.6F;
+        float fade_time =
+            (p->type == 254) ? 16.0F : (p->type == 252 || p->type == 251) ? 6.0F : 2.6F;
         float size = p->size * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F) {
                 return true;
         } else {
-                // Extension smoke puffs (type 252): no gravity, no block hits,
-                // only a slow capped rise - the server owns the smoke's shape.
-                if(p->type == 252) {
-                        p->vy += 0.6F * dt;
-                        if(p->vy > 0.8F)
-                                p->vy = 0.8F;
-                        p->x += p->vx * dt;
-                        p->y += p->vy * dt;
-                        p->z += p->vz * dt;
+                // Extension smoke (types 252/251): no gravity, no block
+                // hits - the server owns the shape. A puff (252) rises
+                // slowly; a trail crumb (251) sits still on its point.
+                if(p->type == 252 || p->type == 251) {
+                        if(p->type == 252) {
+                                p->vy += 0.6F * dt;
+                                if(p->vy > 0.8F)
+                                        p->vy = 0.8F;
+                                p->x += p->vx * dt;
+                                p->y += p->vy * dt;
+                                p->z += p->vz * dt;
+                        }
                         return false;
                 }
                 float acc_y = -32.0F * dt;
@@ -292,7 +296,8 @@ static bool particle_render_single(void* obj, void* user) {
 
         // Determine fade time based on particle type (snow fades slower than
         // rain, extension smoke puffs fade slowest of all)
-        float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F : 2.6F;
+        float fade_time =
+            (p->type == 254) ? 16.0F : (p->type == 252 || p->type == 251) ? 6.0F : 2.6F;
         float size = p->size / 2.0F * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F)
@@ -302,7 +307,7 @@ static bool particle_render_single(void* obj, void* user) {
 
         // Extension smoke puffs (type 252): one camera-facing square, no
         // texture, no alpha - the puff thins as its fade eats its size.
-        if(p->type == 252) {
+        if(p->type == 252 || p->type == 251) {
                 float dx = camera_x - p->x;
                 float dz = camera_z - p->z;
                 float len = sqrtf(dx * dx + dz * dz);
@@ -602,6 +607,25 @@ void particle_create_block(unsigned int color, float x, float y, float z, float 
                                           });
                 particle_stats_total_created++;
         }
+}
+
+// One still crumb (type 251): the trail's knots sit on their point
+// and wait - no rise, no drift, the fade alone takes them.
+void particle_create_crumb(unsigned int color, float x, float y, float z, float size) {
+        entitysys_add(&particles,
+                                  &(struct Particle) {
+                                          .size = size,
+                                          .x = x,
+                                          .y = y,
+                                          .z = z,
+                                          .vx = 0.0F,
+                                          .vy = 0.0F,
+                                          .vz = 0.0F,
+                                          .fade = window_time(),
+                                          .color = color,
+                                          .type = 251,
+                                  });
+        particle_stats_total_created++;
 }
 
 // Extension smoke puffs (type 252): amount puffs seeded anywhere in a
