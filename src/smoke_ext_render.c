@@ -16,9 +16,68 @@
    A renegotiated connection starts them from zero, so no half puff
    walks in from the server before. */
 static float smoke_accum[SMOKE_MAX];
-static float path_accum[SMOKE_MAX];
-static int path_cursor[SMOKE_MAX];
 static unsigned seen_generation;
+
+/* The paths stand as marks, not a particle rain: each line is drawn
+   once for the state the wire last named and redrawn the moment any
+   of it changes - the knots live exactly as long as the way does. */
+struct path_marks {
+    bool live;
+    int count;
+    unsigned color;
+    int x0, y0, z0, x1, y1, z1, xN, yN, zN;
+    long sum;
+};
+
+static struct path_marks path_seen[SMOKE_MAX];
+
+static void path_marks_read(const struct smoke_path* p, struct path_marks* s) {
+    memset(s, 0, sizeof *s);
+    if(!p || p->point_count <= 0)
+        return;
+    s->live = true;
+    s->count = p->point_count;
+    s->color = rgb(p->red, p->green, p->blue);
+    const int last = p->point_count - 1;
+    s->x0 = p->x[0]; s->y0 = p->y[0]; s->z0 = p->z[0];
+    s->x1 = p->x[1 % p->point_count];
+    s->y1 = p->y[1 % p->point_count];
+    s->z1 = p->z[1 % p->point_count];
+    s->xN = p->x[last]; s->yN = p->y[last]; s->zN = p->z[last];
+    for(int j = 0; j < p->point_count; ++j)
+        s->sum += (long)p->x[j] + p->y[j] + p->z[j];
+}
+
+static bool path_marks_differ(const struct path_marks* a, const struct path_marks* b) {
+    return a->live != b->live || a->count != b->count || a->color != b->color ||
+           a->x0 != b->x0 || a->y0 != b->y0 || a->z0 != b->z0 ||
+           a->x1 != b->x1 || a->y1 != b->y1 || a->z1 != b->z1 ||
+           a->xN != b->xN || a->yN != b->yN || a->zN != b->zN || a->sum != b->sum;
+}
+
+/* One line of knots: every other point and both ends. Each way's own
+   breadth keeps crossing ways off each other's planes, XRSpades' own
+   girth trick - two colours laid over one ground never fight. */
+static void path_marks_draw(void) {
+    particle_clear_crumbs();
+    memset(path_seen, 0, sizeof path_seen);
+    for(int i = 0; i < smoke_ext_path_count(); ++i) {
+        const struct smoke_path* p = smoke_ext_path_get(i);
+        if(!p || p->point_count <= 0)
+            continue;
+        path_marks_read(p, &path_seen[p->id]);
+        const float girth = 1.0f + (((p->id * 7) % 13) - 6) * (1.0f / 60.0f);
+        const float size = 0.4f * girth;
+        for(int j = 0; j < p->point_count; j += 2)
+            particle_create_crumb(path_seen[p->id].color, (float)p->x[j],
+                                  64.0f - (float)p->z[j], (float)p->y[j], size);
+        if(p->point_count > 1 && (p->point_count - 1) % 2 != 0)
+            particle_create_crumb(path_seen[p->id].color,
+                                  (float)p->x[p->point_count - 1],
+                                  64.0f - (float)p->z[p->point_count - 1],
+                                  (float)p->y[p->point_count - 1], size);
+    }
+}
 
 /* A smoke's fade tail: full rate until the fade starts, then linearly
    down to nothing. */
@@ -36,8 +95,7 @@ void smoke_ext_render(float dt) {
     if(seen_generation != smoke_ext_generation()) {
         seen_generation = smoke_ext_generation();
         memset(smoke_accum, 0, sizeof smoke_accum);
-        memset(path_accum, 0, sizeof path_accum);
-        memset(path_cursor, 0, sizeof path_cursor);
+        memset(path_seen, 0, sizeof path_seen);
     }
     if(!smoke_ext_negotiated())
         return;
@@ -66,29 +124,20 @@ void smoke_ext_render(float dt) {
                               s->x, cy, s->y, radius, puffs);
     }
 
+    /* The paths: redrawn whole the moment the wire's state changes.
+       The knots are cubes straddling their ground face, so a way
+       reads the same from every side and stands as long as it stands. */
+    struct path_marks now[SMOKE_MAX];
+    memset(now, 0, sizeof now);
     for(int i = 0; i < smoke_ext_path_count(); ++i) {
         const struct smoke_path* p = smoke_ext_path_get(i);
-        if(!p || p->point_count <= 0) continue;
-
-        float rate = 4.0f + (float)p->point_count * 0.75f;
-        if(rate > 48.0f) rate = 48.0f;
-        path_accum[p->id] += rate * dt;
-        int crumbs = (int)path_accum[p->id];
-        if(crumbs <= 0) continue;
-        if(crumbs > 48) crumbs = 48;
-        path_accum[p->id] -= (float)crumbs;
-
-        /* One crumb per point per visit, walking the line: the dots
-           cover the whole way whatever its length. A crumb sits still
-           on its point, 0.2 above the floor's surface, big enough to
-           read as a knot from a stand. */
-        for(int k = 0; k < crumbs; ++k) {
-            int j = path_cursor[p->id] % p->point_count;
-            path_cursor[p->id] = j + 1 == p->point_count ? 0 : j + 1;
-            particle_create_crumb(rgb(p->red, p->green, p->blue),
-                                  (float)p->x[j],
-                                  64.0f - (float)p->z[j] + 0.2f,
-                                  (float)p->y[j], 0.35f);
+        if(p && p->point_count > 0)
+            path_marks_read(p, &now[p->id]);
+    }
+    for(int id = 0; id < SMOKE_MAX; ++id) {
+        if(path_marks_differ(&now[id], &path_seen[id])) {
+            path_marks_draw();
+            break;
         }
     }
 }

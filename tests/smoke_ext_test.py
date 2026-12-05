@@ -309,6 +309,7 @@ with tempfile.TemporaryDirectory() as d:
         '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
         'void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);\n'
         'void particle_create_crumb(unsigned int color, float x, float y, float z, float size);\n'
+        'void particle_clear_crumbs(void);\n'
         '#endif\n')
     (stub / 'common.h').write_text(
         '#ifndef COMMON_H\n#define COMMON_H\n'
@@ -350,6 +351,13 @@ void particle_create_crumb(unsigned int color, float x, float y, float z, float 
     }
     last_crumb_color = color; last_crumb_x = x; last_crumb_y = y;
     last_crumb_z = z; last_crumb_size = size;
+}
+
+static int clear_calls;
+void particle_clear_crumbs(void) {
+    clear_calls++;
+    crumbs_total = 0;
+    crumb_n = 0;
 }
 
 static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
@@ -429,8 +437,9 @@ int main(void) {
     smoke_ext_render(1.0F);
     assert(total == 0);
 
-    /* A 3-point path drops crumbs along the line, in order, each at the
-       point's own place: wire (x, y, z) is client (x, 64 - z + 0.2, y). */
+    /* A 3-point path stands as knots on its line: every other point
+       and both ends, each on its own place - wire (x, y, z) is client
+       (x, 64 - z, y), the cube straddling the face. */
     size_t m = 0;
     pkt[m++] = SMOKE_SUB_PATH;
     pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
@@ -441,25 +450,24 @@ int main(void) {
     pkt[m++] = 2; pkt[m++] = (uint8_t)-1; pkt[m++] = 0;
     pkt[m++] = (uint8_t)-3; pkt[m++] = 4; pkt[m++] = 1;
     assert(smoke_ext_receive(pkt, m));
-    smoke_ext_render(1.0F); /* 6.25 crumbs/s: six crumbs, the line walked twice */
-    assert(crumbs_total == 6 && total == 0); /* crumbs, never puffs */
-    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 4.2F && crumb_z[0] == -2000.0F);
-    assert(crumb_x[1] == 1002.0F && crumb_z[1] == -2001.0F); /* the walk keeps its order */
-    assert(last_crumb_color == rgb(255, 128, 64) && last_crumb_size == 0.35F);
-    assert(last_crumb_x == 999.0F && last_crumb_y == 3.2F && last_crumb_z == -1997.0F);
-    smoke_ext_render(1.0F); /* six more: the walk starts over at point 0 */
-    assert(crumbs_total == 12);
-    assert(crumb_x[6] == 1000.0F && crumb_z[6] == -2000.0F);
+    smoke_ext_render(1.0F);
+    assert(crumbs_total == 2 && total == 0); /* knots at points 0 and 2, never puffs */
+    assert(clear_calls == 1);                /* the redraw clears before it draws */
+    const float girth5 = 1.0F + (((5 * 7) % 13) - 6) * (1.0F / 60.0F);
+    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 4.0F && crumb_z[0] == -2000.0F);
+    assert(last_crumb_color == rgb(255, 128, 64) && last_crumb_size == 0.4F * girth5);
+    assert(last_crumb_x == 999.0F && last_crumb_y == 3.0F && last_crumb_z == -1997.0F);
+    smoke_ext_render(1.0F); /* the way stands: nothing redraws */
+    assert(crumbs_total == 2 && clear_calls == 1);
 
-    /* An empty path stops the crumbs. */
+    /* An empty path takes every knot with it. */
     m = 0;
     pkt[m++] = SMOKE_SUB_PATH;
     pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
     pkt[m++] = 0;
     assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 0);
-    crumbs_total = 0;
     smoke_ext_render(1.0F);
-    assert(crumbs_total == 0);
+    assert(clear_calls == 2 && crumbs_total == 0);
 
     puts("Smoke render emission tests passed");
     return 0;
@@ -485,10 +493,15 @@ particle_h = (root / 'src/particle.h').read_text()
 assert 'particle_create_smoke' in particle_h
 particle_c = (root / 'src/particle.c').read_text()
 assert particle_c.count('type == 252') == 5
-assert particle_c.count('type == 251') == 4
+assert particle_c.count('type == 251') == 5  # 4 sites plus the crumb remover's own test
+assert particle_c.count('(p->type == 251) ? 1.0e9F') == 2
+assert particle_c.count('(p->type == 250) ? 0.2F') == 2
+assert 'void particle_create_flash' in particle_c
+assert 'void particle_clear_crumbs' in particle_c
 render_src = (root / 'src/smoke_ext_render.c').read_text()
 assert 'particle_create_crumb' in render_src
-assert '0.35f' in render_src
+assert 'particle_clear_crumbs' in render_src
+assert '0.4f' in render_src
 assert '64.0f - s->z' in render_src
 assert '64.0f - (float)p->z[j]' in render_src
 assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
@@ -502,7 +515,7 @@ with tempfile.TemporaryDirectory() as d:
     stub.mkdir()
     (stub / 'particle.h').write_text(
         '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
-        'void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);\n'
+        'void particle_create_flash(unsigned int color, float x, float y, float z, float size, int amount);\n'
         '#endif\n')
     (stub / 'common.h').write_text(
         '#ifndef COMMON_H\n#define COMMON_H\n'
@@ -588,14 +601,15 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
 }
 void kv6_calclight(int x, int y, int z) { (void)x; (void)y; (void)z; }
 
-static int puffs;
-static unsigned puff_color;
-static float puff_x, puff_y, puff_z, puff_radius;
-static int puff_amount;
-void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount) {
-    puffs += amount; puff_color = color;
-    puff_x = x; puff_y = y; puff_z = z;
-    puff_radius = radius; puff_amount = amount;
+static int flashes;
+static unsigned flash_color;
+static float flash_x[8], flash_y[8], flash_z[8], flash_size[8];
+void particle_create_flash(unsigned int color, float x, float y, float z, float size, int amount) {
+    flash_color = color;
+    for(int k = 0; k < amount && flashes < 8; ++k) {
+        flash_x[flashes] = x; flash_y[flashes] = y; flash_z[flashes] = z;
+        flash_size[flashes] = size; flashes++;
+    }
 }
 static int tracers;
 static int tracer_type;
@@ -623,7 +637,7 @@ int main(void) {
     /* Unnegotiated: nothing draws, nothing fires. */
     smoke_ext_turrets_update(0.5F);
     smoke_ext_turrets_render();
-    assert(render_calls == 0 && puffs == 0 && tracers == 0);
+    assert(render_calls == 0 && flashes == 0 && tracers == 0);
     smoke_ext_set_negotiated(true);
 
     /* One gun, level 1, wire (2000, -1000, 40): the ground face under
@@ -669,18 +683,18 @@ int main(void) {
     assert(last_ax == ex && last_ay == ey && last_az == ez);
     assert(last_rot == 90.0F);          /* the player head's own model fix */
 
-    /* The shot: a puff and a tracer from the muzzle, along the wire's
+    /* The shot: a flash and a tracer from the muzzle, along the wire's
        own aim - reach 0.78 plus the 0.3 seat for level 1, range 48, the SMG tracer. */
     pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 7;
     assert(smoke_ext_receive(pkt, 2));
     smoke_ext_turrets_update(1.0F);
-    assert(puffs == 6 && puff_amount == 6);
-    assert(puff_color == rgb(255, 200, 130) && puff_radius == 0.3F);
-    assert(puff_x == 2000.5F + ex * (0.78F + 0.3F));
-    assert(puff_y == 23.0F + (20.0F * 0.1F - 0.1F) + ey * (0.78F + 0.3F));
-    assert(puff_z == -999.5F + ez * (0.78F + 0.3F));
+    assert(flashes == 1);
+    assert(flash_color == rgb(255, 200, 130) && flash_size[0] == 0.5F);
+    assert(flash_x[0] == 2000.5F + ex * (0.78F + 0.3F));
+    assert(flash_y[0] == 23.0F + (20.0F * 0.1F - 0.1F) + ey * (0.78F + 0.3F));
+    assert(flash_z[0] == -999.5F + ez * (0.78F + 0.3F));
     assert(tracers == 1 && tracer_type == 1);
-    assert(tracer_x == puff_x && tracer_y == puff_y && tracer_z == puff_z);
+    assert(tracer_x == flash_x[0] && tracer_y == flash_y[0] && tracer_z == flash_z[0]);
     assert(tracer_dx == ex * 48.0F && tracer_dy == ey * 48.0F && tracer_dz == ez * 48.0F);
 
     /* The head turns at 4 rad/s: a pi/2 turn (yaw_pack 96) needs both
@@ -730,6 +744,33 @@ int main(void) {
     assert(hide_on[4] && hide_x[4] == 0 && hide_y[4] == 33 && hide_z[4] == 0);
     assert(hide_on[5] && hide_x[5] == 0 && hide_y[5] == 34 && hide_z[5] == 0);
 
+    /* The barrels ride the body's own seat: a touch forward of the
+       head pivot, at its own height. */
+    const float yaw8 = 0.0F * (TAU / 128.0F) - TAU * 0.5F;
+    assert(render_x[2] == 0.5F + sinf(yaw8) * 0.18F);
+    assert(render_y[2] == 33.0F + (20.0F * 0.1F - 0.1F) + 0.05F);
+    assert(render_z[2] == 0.5F + cosf(yaw8) * 0.18F);
+
+    /* The minigun's shot: a trail of fast winks up the first two
+       blocks from the muzzle, along the wire's own aim. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 8;
+    assert(smoke_ext_receive(pkt, 2));
+    flashes = 0;
+    smoke_ext_turrets_update(1.0F);
+    assert(flashes == 4 && flash_color == rgb(255, 200, 130) && flash_size[0] == 0.2F);
+    const float reach3 = 3.0F + -1.1F;
+    const float ex8 = sinf(yaw8) * cosf(pitch1);
+    const float ey8 = -sinf(pitch1);
+    const float ez8 = cosf(yaw8) * cosf(pitch1);
+    const float m3x = 0.5F + ex8 * reach3;
+    const float m3y = 33.0F + (20.0F * 0.1F - 0.1F) + ey8 * reach3 + 0.38F;
+    const float m3z = 0.5F + ez8 * reach3;
+    for(int k = 0; k < 4; ++k) {
+        assert(flash_x[k] == m3x + ex8 * 0.5F * (float)k);
+        assert(flash_y[k] == m3y + ey8 * 0.5F * (float)k);
+        assert(flash_z[k] == m3z + ez8 * 0.5F * (float)k);
+    }
+
     /* An empty list takes every gun down. */
     m = 0;
     pkt[m++] = SMOKE_SUB_TURRETS;
@@ -746,9 +787,9 @@ int main(void) {
        show stays dark. */
     pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 99;
     assert(smoke_ext_receive(pkt, 2));
-    puffs = 0; tracers = 0;
+    flashes = 0; tracers = 0;
     smoke_ext_turrets_update(1.0F);
-    assert(puffs == 0 && tracers == 0);
+    assert(flashes == 0 && tracers == 0);
 
     puts("Smoke turret seat, aim and shot tests passed");
     return 0;
@@ -788,6 +829,8 @@ turrets_src = (root / 'src/smoke_ext_turrets.c').read_text()
 assert 'kv6/turrets/TurretBaseMG.kv6' in turrets_src
 assert 'kv6/turrets/TurretMG3Barrels.kv6' in turrets_src
 assert 'chunk_set_cell_hidden' in turrets_src
+assert 'particle_create_flash' in turrets_src
+assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 chunk_c = (root / 'src/chunk.c').read_text()
 assert 'void chunk_set_cell_hidden' in chunk_c
 assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c

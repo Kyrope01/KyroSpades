@@ -247,7 +247,17 @@ void smoke_ext_turrets_update(float dt) {
         const float mx = px + fx * reach;
         const float my = hy + fy * reach + seat_up;
         const float mz = pz + fz * reach;
-        particle_create_smoke(rgb(255, 200, 130), mx, my, mz, 0.3F, 6);
+        /* The flash: one fast wink for the short guns, the minigun's
+           own trail of them up the first two blocks from the muzzle. */
+        if(t->level == 3) {
+            for(int k = 0; k < 4; ++k)
+                particle_create_flash(rgb(255, 200, 130),
+                                      mx + fx * 0.5F * (float)k,
+                                      my + fy * 0.5F * (float)k,
+                                      mz + fz * 0.5F * (float)k, 0.2F, 1);
+        } else {
+            particle_create_flash(rgb(255, 200, 130), mx, my, mz, 0.5F, 1);
+        }
         tracer_add(1, mx, my, mz, fx * 48.0F, fy * 48.0F, fz * 48.0F);
     }
 }
@@ -280,9 +290,11 @@ void smoke_ext_turrets_render(void) {
 
         /* The head: aimed along the live pose, the player head's own
            recipe (pointAt, then the 90-degree model fix). The level-3
-           body and barrels ride XRSpades' own world seats around the
-           pivot: the body a quarter block forward and three quarters
-           up, the barrels back a touch and seven tenths down. */
+           body and barrels ride XRSpades' own seats in the aim's own
+           frame (model Z points down): the body a quarter block
+           forward and three quarters up; the barrels at the body's
+           seat less their own - a touch forward of the head pivot,
+           at its own height. */
         struct kv6_t* head = t->level == 1 ? &turret_head1
                           : t->level == 2 ? &turret_head2
                           : &turret_head3;
@@ -295,8 +307,9 @@ void smoke_ext_turrets_render(void) {
             const float sy = sinf(a->yaw), cy = cosf(a->yaw);
             matrix_push(matrix_model);
             if(l3)
-                matrix_translate(matrix_model, sy * 0.25F, 0.75F, cy * 0.25F);
-            matrix_translate(matrix_model, px, hy, pz);
+                matrix_translate(matrix_model, px + sy * 0.25F, hy + 0.75F, pz + cy * 0.25F);
+            else
+                matrix_translate(matrix_model, px, hy, pz);
             matrix_pointAt(matrix_model, fx, fy, fz);
             matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
             kv6_calclight((int)px, (int)hy, (int)pz);
@@ -308,8 +321,7 @@ void smoke_ext_turrets_render(void) {
                their spin waits for a later pass. */
             if(l3 && turret_barrels.voxel_count > 0) {
                 matrix_push(matrix_model);
-                matrix_translate(matrix_model, -sy * 0.07F, -0.7F, -cy * 0.07F);
-                matrix_translate(matrix_model, px, hy, pz);
+                matrix_translate(matrix_model, px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F);
                 matrix_pointAt(matrix_model, fx, fy, fz);
                 matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
                 kv6_calclight((int)px, (int)hy, (int)pz);
