@@ -1018,8 +1018,8 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
                                         int wy = map_size_y - 1 - yy;
                                         for(int dx = 0; dx < 3; dx++)
                                                 for(int dz = 0; dz < 3; dz++)
-                                                        n[dx][dy][dz] = !libvxl_copy_chunk_is_solid(blocks, X[dx], Z[dz], wy) &&
-                                                                                                !chunk_cell_hidden((int)X[dx], yy, (int)Z[dz]);
+                                                        n[dx][dy][dz] = !libvxl_copy_chunk_is_solid(blocks, X[dx], Z[dz], wy) ||
+                                                                                                chunk_cell_hidden((int)X[dx], yy, (int)Z[dz]);
                                 }
                         }
 

@@ -264,13 +264,13 @@ void smoke_ext_turrets_update(float dt) {
         const float my = hy + fy * reach + seat_up;
         const float mz = pz + fz * reach;
         /* The flash: one fast wink for the short guns, the minigun's
-           own trail of them up the first two blocks from the muzzle. */
+           four winks at the muzzle, each a breath ahead of the last. */
         if(t->level == 3) {
             for(int k = 0; k < 4; ++k)
                 particle_create_flash(rgb(255, 200, 130),
-                                      mx + fx * 0.5F * (float)k,
-                                      my + fy * 0.5F * (float)k,
-                                      mz + fz * 0.5F * (float)k, 0.2F, 1);
+                                      mx + fx * 0.1F * (float)k,
+                                      my + fy * 0.1F * (float)k,
+                                      mz + fz * 0.1F * (float)k, 0.2F, 1);
         } else {
             particle_create_flash(rgb(255, 200, 130), mx, my, mz, 0.5F, 1);
         }

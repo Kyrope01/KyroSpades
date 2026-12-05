@@ -773,8 +773,8 @@ int main(void) {
     assert(render_y[2] == 33.0F + (20.0F * 0.1F - 0.1F) + 0.05F);
     assert(render_z[2] == 0.5F + cosf(yaw8) * 0.18F);
 
-    /* The minigun's shot: a trail of fast winks up the first two
-       blocks from the muzzle, along the wire's own aim. */
+    /* The minigun's shot: four fast winks at the muzzle, each a
+       breath ahead of the last, along the wire's own aim. */
     pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 8;
     assert(smoke_ext_receive(pkt, 2));
     flashes = 0;
@@ -788,9 +788,9 @@ int main(void) {
     const float m3y = 33.0F + (20.0F * 0.1F - 0.1F) + ey8 * reach3 + 0.38F;
     const float m3z = 0.5F + ez8 * reach3;
     for(int k = 0; k < 4; ++k) {
-        assert(flash_x[k] == m3x + ex8 * 0.5F * (float)k);
-        assert(flash_y[k] == m3y + ey8 * 0.5F * (float)k);
-        assert(flash_z[k] == m3z + ez8 * 0.5F * (float)k);
+        assert(flash_x[k] == m3x + ex8 * 0.1F * (float)k);
+        assert(flash_y[k] == m3y + ey8 * 0.1F * (float)k);
+        assert(flash_z[k] == m3z + ez8 * 0.1F * (float)k);
     }
 
     /* An empty list takes every gun down. */
@@ -862,6 +862,8 @@ chunk_c = (root / 'src/chunk.c').read_text()
 assert 'void chunk_set_cell_hidden' in chunk_c
 assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c
 assert 'chunk_cell_hidden((int)(x % map_size_x), y, (int)(z % map_size_z))' in chunk_c
+assert 'chunk_cell_hidden((int)X[dx], yy, (int)Z[dz])' in chunk_c
+assert '!chunk_cell_hidden((int)X[dx]' not in chunk_c
 assert 'void chunk_refile_cell' in chunk_c
 assert 'static struct chunk_result_packet chunk_result_stash;' in chunk_c
 assert chunk_c.count('chunk_result_deferred') == 4
