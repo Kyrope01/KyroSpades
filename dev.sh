@@ -16,7 +16,7 @@ git pull --ff-only --autostash
 # the game down.
 echo "==> turret models"
 models_dir="resources/kv6/turrets"
-if [ ! -f "$models_dir/TurretBaseMG.kv6" ]; then
+if [ ! -f "$models_dir/TurretBaseMG.kv6" ] || git status --porcelain -- "$models_dir" 2>/dev/null | grep -q .; then
         src=$(find /c/Ace_of_Spades "$HOME" -name TurretBaseMG.kv6 -print 2>/dev/null | head -n 1)
         if [ -n "$src" ]; then
                 mkdir -p "$models_dir"
