@@ -1,0 +1,237 @@
+/* The smoke extension's turrets made visible (version 3, subs 3-5).
+   The server owns the gun - its blocks, its aim, its damage - and this
+   file only draws what the wire says, the way SentryEntity.cpp does in
+   XRSpades. The two pillar blocks stay solid and visible here: the
+   model stands on their top, a gun on its pedestal. The models load
+   from kv6/turrets/ the first time a gun stands; a missing file leaves
+   the gun that much less visible, never the game down. KyroSpades is
+   GPL-3.0-or-later. See LICENSE.
+ */
+
+#include <math.h>
+#include <string.h>
+
+#include "common.h"
+#include "map.h"
+#include "matrix.h"
+#include "model.h"
+#include "particle.h"
+#include "smoke_ext.h"
+#include "tracer.h"
+
+static const float TURRET_TAU = 6.28318530718f;
+
+/* Aim decode, kept in sync with the server's turret_yaw_pack and
+   turret_pitch_pack: 128 steps around the circle (0 = wire +Y,
+   positive toward +X) and 127 steps over the -80 climb..+80 descent
+   (wire z is down, so a positive pitch looks below the horizon). */
+static float turret_yaw(uint8_t pack) {
+    return (float)pack * (TURRET_TAU / 128.0f) - TURRET_TAU * 0.5f;
+}
+
+static float turret_pitch(uint8_t pack) {
+    return ((float)pack * (160.0f / 127.0f) - 80.0f) * (TURRET_TAU / 360.0f);
+}
+
+/* The aim as a client-space unit vector: client x = wire x, client
+   y = 63 - wire z (up), client z = wire y. */
+static void turret_aim_rad(float yaw, float pitch, float* x, float* y, float* z) {
+    const float cp = cosf(pitch);
+    *x = sinf(yaw) * cp;
+    *y = -sinf(pitch);
+    *z = cosf(yaw) * cp;
+}
+
+static void turret_aim(uint8_t yaw_pack, uint8_t pitch_pack, float* x, float* y, float* z) {
+    turret_aim_rad(turret_yaw(yaw_pack), turret_pitch(pitch_pack), x, y, z);
+}
+
+/* The gun's feet: the pillar's top face. The wire names the pillar's
+   LOWER block (layers z and z-1 stand under the model, a cell at wire
+   layer L spanning client y 63-L..64-L), so the feet sit at
+   64 - (z - 1). */
+static void turret_pos(const struct smoke_turret* t, float* x, float* y, float* z) {
+    *x = (float)t->x + 0.5f;
+    *y = 65.0f - (float)t->z;
+    *z = (float)t->y + 0.5f;
+}
+
+/* The muzzle's reach past the head pivot, per tier (XRSpades' frozen
+   distances). */
+static float turret_muzzle_distance(uint8_t level) {
+    switch(level) {
+        case 1: return 0.78f;
+        case 2: return 2.0f;
+        default: return 3.0f;
+    }
+}
+
+/* The models: the shared tripod, the tier's own head and the level-3
+   minigun's barrels. Loaded once per run; a missing file keeps its
+   model empty and the render skips it. */
+static struct kv6_t turret_base;
+static struct kv6_t turret_head1;
+static struct kv6_t turret_head2;
+static struct kv6_t turret_head3;
+static struct kv6_t turret_barrels;
+static bool turret_models_tried = false;
+
+static void turret_models_load(void) {
+    if(turret_models_tried) return;
+    turret_models_tried = true;
+    kv6_reload(&turret_base, "kv6/turrets/TurretBaseMG.kv6", 0.1F);
+    kv6_reload(&turret_head1, "kv6/turrets/TurretHeadMG1.kv6", 0.1F);
+    kv6_reload(&turret_head2, "kv6/turrets/TurretHeadMG2.kv6", 0.1F);
+    kv6_reload(&turret_head3, "kv6/turrets/TurretHeadMG3.kv6", 0.1F);
+    kv6_reload(&turret_barrels, "kv6/turrets/TurretMG3Barrels.kv6", 0.1F);
+}
+
+/* Where the head pivots: on top of the base, the manual seat of
+   XRSpades' HeadOrigin below it (world blocks). */
+static float turret_head_height(void) {
+    if(turret_base.voxel_count > 0 && turret_base.zsiz > 0)
+        return (float)turret_base.zsiz * turret_base.scale - 0.1F;
+    return 0.5F; /* no base model: keep the head near the ground */
+}
+
+/* The head's live pose, lerped toward the wire's aim while it keeps
+   coming, the way XRSpades turns its sentries. */
+struct turret_anim {
+    bool live;
+    float yaw, pitch; /* radians, the wire's convention */
+    float flash;     /* seconds of muzzle flash left */
+};
+
+static struct turret_anim anims[SMOKE_MAX];
+
+static const float TURRET_TURN_SPEED = 4.0f; /* radians per second */
+static const float TURRET_FLASH_TIME = 0.08f;
+
+static float wrap_angle(float a) {
+    while(a > TURRET_TAU * 0.5f) a -= TURRET_TAU;
+    while(a < -TURRET_TAU * 0.5f) a += TURRET_TAU;
+    return a;
+}
+
+static float move_toward(float current, float target, float max_step) {
+    if(target - current > max_step) return current + max_step;
+    if(current - target > max_step) return current - max_step;
+    return target;
+}
+
+static const struct smoke_turret* turret_by_id(uint8_t id) {
+    for(int k = 0; k < smoke_ext_turret_count(); ++k) {
+        const struct smoke_turret* t = smoke_ext_turret_get(k);
+        if(t->id == id) return t;
+    }
+    return NULL;
+}
+
+void smoke_ext_turrets_update(float dt) {
+    if(dt <= 0.0f) return;
+
+    /* The anim table follows the wire's list: a gun the list stopped
+       naming is gone, its entry resets so the id can be reused. */
+    bool seen[SMOKE_MAX] = {false};
+    for(int k = 0; k < smoke_ext_turret_count(); ++k) {
+        const struct smoke_turret* t = smoke_ext_turret_get(k);
+        struct turret_anim* a = &anims[t->id];
+        seen[t->id] = true;
+        if(!a->live) {
+            a->live = true;
+            a->yaw = turret_yaw(t->yaw_pack);
+            a->pitch = turret_pitch(t->pitch_pack);
+            a->flash = 0.0f;
+        } else {
+            a->yaw += move_toward(0.0f, wrap_angle(turret_yaw(t->yaw_pack) - a->yaw),
+                                  TURRET_TURN_SPEED * dt);
+            a->pitch = move_toward(a->pitch, turret_pitch(t->pitch_pack),
+                                   TURRET_TURN_SPEED * dt);
+        }
+        if(a->flash > 0.0f) {
+            a->flash -= dt;
+            if(a->flash < 0.0f) a->flash = 0.0f;
+        }
+    }
+    for(int id = 0; id < SMOKE_MAX; ++id)
+        if(!seen[id] && anims[id].live)
+            memset(&anims[id], 0, sizeof(struct turret_anim));
+
+    /* One show per shot: a warm puff and a tracer along the wire's own
+       aim - not the lerped head, which may still be catching up - so
+       the show goes where the damage went. A shot for a gun the state
+       never named waits for the five-second refresh. */
+    uint8_t id = 0;
+    while(smoke_ext_shot_pop(&id)) {
+        const struct smoke_turret* t = turret_by_id(id);
+        if(!t) continue;
+        anims[id].flash = TURRET_FLASH_TIME;
+
+        float fx, fy, fz;
+        turret_aim(t->yaw_pack, t->pitch_pack, &fx, &fy, &fz);
+        float px, py, pz;
+        turret_pos(t, &px, &py, &pz);
+        const float hy = py + turret_head_height();
+        const float reach = turret_muzzle_distance(t->level);
+        const float mx = px + fx * reach;
+        const float my = hy + fy * reach;
+        const float mz = pz + fz * reach;
+        particle_create_smoke(rgb(255, 200, 130), mx, my, mz, 0.3F, 6);
+        tracer_add(1, mx, my, mz, fx * 48.0F, fy * 48.0F, fz * 48.0F);
+    }
+}
+
+void smoke_ext_turrets_render(void) {
+    if(smoke_ext_turret_count() == 0) return;
+    turret_models_load();
+
+    for(int k = 0; k < smoke_ext_turret_count(); ++k) {
+        const struct smoke_turret* t = smoke_ext_turret_get(k);
+        float px, py, pz;
+        turret_pos(t, &px, &py, &pz);
+        if(!map_object_visible(px, py, pz)) continue;
+
+        /* The base: the tripod, fixed on the pillar's top face. */
+        if(turret_base.voxel_count > 0) {
+            matrix_push(matrix_model);
+            matrix_translate(matrix_model, px, py, pz);
+            kv6_calclight((int)px, (int)py, (int)pz);
+            matrix_upload();
+            kv6_render(&turret_base, 0);
+            matrix_pop(matrix_model);
+        }
+
+        /* The head: aimed along the live pose, the player head's own
+           recipe (pointAt, then the 90-degree model fix). */
+        struct kv6_t* head = t->level == 1 ? &turret_head1
+                          : t->level == 2 ? &turret_head2
+                          : &turret_head3;
+        const struct turret_anim* a = &anims[t->id];
+        if(head->voxel_count > 0 && a->live) {
+            float fx, fy, fz;
+            turret_aim_rad(a->yaw, a->pitch, &fx, &fy, &fz);
+            const float hy = py + turret_head_height();
+            matrix_push(matrix_model);
+            matrix_translate(matrix_model, px, hy, pz);
+            matrix_pointAt(matrix_model, fx, fy, fz);
+            matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+            kv6_calclight((int)px, (int)hy, (int)pz);
+            matrix_upload();
+            kv6_render(head, 0);
+            matrix_pop(matrix_model);
+
+            /* The level-3 minigun's barrels ride the head's own frame;
+               their spin waits for a later pass. */
+            if(t->level == 3 && turret_barrels.voxel_count > 0) {
+                matrix_push(matrix_model);
+                matrix_translate(matrix_model, px, hy, pz);
+                matrix_pointAt(matrix_model, fx, fy, fz);
+                matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+                kv6_calclight((int)px, (int)hy, (int)pz);
+                matrix_upload();
+                kv6_render(&turret_barrels, 0);
+                matrix_pop(matrix_model);
+            }
+        }
+    }
+}

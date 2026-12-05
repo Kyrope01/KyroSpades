@@ -489,3 +489,254 @@ render_src = (root / 'src/smoke_ext_render.c').read_text()
 assert 'particle_create_crumb' in render_src
 assert '0.35f' in render_src
 assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
+
+
+# P2: the turrets. smoke_ext_turrets.c aims the heads, seats the models
+# on the pillar blocks and fires the show; compile it against stub
+# headers and recorders, then check the seat, the aim and the shot.
+with tempfile.TemporaryDirectory() as d:
+    stub = Path(d) / 'stub'
+    stub.mkdir()
+    (stub / 'particle.h').write_text(
+        '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
+        'void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);\n'
+        '#endif\n')
+    (stub / 'common.h').write_text(
+        '#ifndef COMMON_H\n#define COMMON_H\n'
+        '#define rgb(r, g, b) (((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))\n'
+        '#endif\n')
+    (stub / 'map.h').write_text(
+        '#ifndef MAP_H\n#define MAP_H\n'
+        'int map_object_visible(float x, float y, float z);\n'
+        '#endif\n')
+    (stub / 'matrix.h').write_text(
+        '#ifndef MATRIX_H\n#define MATRIX_H\n'
+        'typedef float mat4[16];\n'
+        'extern mat4 matrix_model;\n'
+        'void matrix_push(mat4 m);\n'
+        'void matrix_pop(mat4 m);\n'
+        'void matrix_translate(mat4 m, float x, float y, float z);\n'
+        'void matrix_rotate(mat4 m, float angle, float x, float y, float z);\n'
+        'void matrix_pointAt(mat4 m, float dx, float dy, float dz);\n'
+        'void matrix_upload(void);\n'
+        '#endif\n')
+    (stub / 'model.h').write_text(
+        '#ifndef MODEL_H\n#define MODEL_H\n'
+        'struct kv6_t { unsigned short xsiz, ysiz, zsiz; float scale; int voxel_count; };\n'
+        'int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);\n'
+        'void kv6_render(struct kv6_t* kv6, unsigned char team);\n'
+        'void kv6_calclight(int x, int y, int z);\n'
+        '#endif\n')
+    (stub / 'tracer.h').write_text(
+        '#ifndef TRACER_H\n#define TRACER_H\n'
+        'void tracer_add(int type, float x, float y, float z, float dx, float dy, float dz);\n'
+        '#endif\n')
+    harness = r'''
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include "smoke_ext.h"
+#include "common.h"
+#include "map.h"
+#include "matrix.h"
+#include "model.h"
+#include "tracer.h"
+
+/* The recorders stand in for the engine: the transforms remember their
+   arguments, kv6_render snapshots each model and the seat it drew at. */
+mat4 matrix_model;
+static int pushes, pops;
+static float last_tx, last_ty, last_tz;
+static float last_ax, last_ay, last_az;
+static float last_rot;
+void matrix_push(mat4 m) { (void)m; pushes++; }
+void matrix_pop(mat4 m) { (void)m; pops++; }
+void matrix_translate(mat4 m, float x, float y, float z) { (void)m; last_tx = x; last_ty = y; last_tz = z; }
+void matrix_rotate(mat4 m, float angle, float x, float y, float z) { (void)m; (void)x; (void)y; (void)z; last_rot = angle; }
+void matrix_pointAt(mat4 m, float x, float y, float z) { (void)m; last_ax = x; last_ay = y; last_az = z; }
+void matrix_upload(void) {}
+int map_object_visible(float x, float y, float z) { (void)x; (void)y; (void)z; return 1; }
+
+static int reloads;
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
+    (void)path;
+    reloads++;
+    kv6->xsiz = 12; kv6->ysiz = 24; kv6->zsiz = 20;
+    kv6->scale = orig_scale; kv6->voxel_count = 500;
+    return 0;
+}
+static int render_calls;
+static struct kv6_t* render_model[16];
+static float render_x[16], render_y[16], render_z[16];
+void kv6_render(struct kv6_t* kv6, unsigned char team) {
+    (void)team;
+    assert(render_calls < 16);
+    render_model[render_calls] = kv6;
+    render_x[render_calls] = last_tx;
+    render_y[render_calls] = last_ty;
+    render_z[render_calls] = last_tz;
+    render_calls++;
+}
+void kv6_calclight(int x, int y, int z) { (void)x; (void)y; (void)z; }
+
+static int puffs;
+static unsigned puff_color;
+static float puff_x, puff_y, puff_z, puff_radius;
+static int puff_amount;
+void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount) {
+    puffs += amount; puff_color = color;
+    puff_x = x; puff_y = y; puff_z = z;
+    puff_radius = radius; puff_amount = amount;
+}
+static int tracers;
+static int tracer_type;
+static float tracer_x, tracer_y, tracer_z, tracer_dx, tracer_dy, tracer_dz;
+void tracer_add(int type, float x, float y, float z, float dx, float dy, float dz) {
+    tracers++; tracer_type = type;
+    tracer_x = x; tracer_y = y; tracer_z = z;
+    tracer_dx = dx; tracer_dy = dy; tracer_dz = dz;
+}
+
+int main(void) {
+    uint8_t pkt[1024];
+
+    /* Unnegotiated: nothing draws, nothing fires. */
+    smoke_ext_turrets_update(0.5F);
+    smoke_ext_turrets_render();
+    assert(render_calls == 0 && puffs == 0 && tracers == 0);
+    smoke_ext_set_negotiated(true);
+
+    /* One gun, level 1, wire (2000, -1000, 40): the pillar's top face
+       sits at client y 65 - 40, the head one base height above it less
+       the manual seat (20 * 0.1 - 0.1 = 1.9). */
+    size_t m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 1;
+    pkt[m++] = 7; pkt[m++] = 1;
+    pkt[m++] = 0xd0; pkt[m++] = 0x07; /* x = 2000 */
+    pkt[m++] = 0x18; pkt[m++] = 0xfc; /* y = -1000 */
+    pkt[m++] = 40;
+    pkt[m++] = 1;                      /* locked */
+    pkt[m++] = 32;                     /* yaw_pack */
+    pkt[m++] = 64;                     /* pitch_pack */
+    assert(smoke_ext_receive(pkt, m));
+
+    smoke_ext_turrets_update(1.0F);    /* the head settles on the wire's aim */
+    smoke_ext_turrets_render();
+    assert(render_calls == 2);         /* the base, then the head */
+    assert(render_x[0] == 2000.5F && render_y[0] == 25.0F && render_z[0] == -999.5F);
+    assert(render_model[0] != render_model[1]);
+    assert(render_x[1] == 2000.5F && render_z[1] == -999.5F);
+    assert(render_y[1] == 25.0F + (20.0F * 0.1F - 0.1F));
+    assert(pushes == pops);
+    assert(reloads == 5);              /* tried once, never again */
+
+    /* The head's aim: the wire's packs decoded and turned into client
+       axes (client y = 63 - wire z, so a positive pitch looks down). */
+    const float TAU = 6.28318530718f;
+    const float yaw1 = 32.0F * (TAU / 128.0F) - TAU * 0.5F;
+    const float pitch1 = ((float)64 * (160.0F / 127.0F) - 80.0F) * (TAU / 360.0F);
+    const float ex = sinf(yaw1) * cosf(pitch1);
+    const float ey = -sinf(pitch1);
+    const float ez = cosf(yaw1) * cosf(pitch1);
+    assert(last_ax == ex && last_ay == ey && last_az == ez);
+    assert(last_rot == 90.0F);          /* the player head's own model fix */
+
+    /* The shot: a puff and a tracer from the muzzle, along the wire's
+       own aim - reach 0.78 for level 1, range 48, the SMG tracer. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 7;
+    assert(smoke_ext_receive(pkt, 2));
+    smoke_ext_turrets_update(1.0F);
+    assert(puffs == 6 && puff_amount == 6);
+    assert(puff_color == rgb(255, 200, 130) && puff_radius == 0.3F);
+    assert(puff_x == 2000.5F + ex * 0.78F);
+    assert(puff_y == 25.0F + (20.0F * 0.1F - 0.1F) + ey * 0.78F);
+    assert(puff_z == -999.5F + ez * 0.78F);
+    assert(tracers == 1 && tracer_type == 1);
+    assert(tracer_x == puff_x && tracer_y == puff_y && tracer_z == puff_z);
+    assert(tracer_dx == ex * 48.0F && tracer_dy == ey * 48.0F && tracer_dz == ez * 48.0F);
+
+    /* The head turns at 4 rad/s: a pi/2 turn (yaw_pack 96) needs both
+       half-second steps of this update to close. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 1;
+    pkt[m++] = 7; pkt[m++] = 1;
+    pkt[m++] = 0xd0; pkt[m++] = 0x07;
+    pkt[m++] = 0x18; pkt[m++] = 0xfc;
+    pkt[m++] = 40; pkt[m++] = 0;
+    pkt[m++] = 96;                     /* yaw_pack: pi further around */
+    pkt[m++] = 64;
+    assert(smoke_ext_receive(pkt, m));
+    const float yaw2 = 96.0F * (TAU / 128.0F) - TAU * 0.5F;
+    smoke_ext_turrets_update(0.5F);
+    smoke_ext_turrets_render();
+    assert(last_ax != sinf(yaw2) * cosf(pitch1)); /* still turning */
+    smoke_ext_turrets_update(0.5F);
+    smoke_ext_turrets_render();
+    assert(last_ax == sinf(yaw2) * cosf(pitch1)); /* arrived */
+    assert(last_az == cosf(yaw2) * cosf(pitch1));
+
+    /* A level-3 gun draws three models: the base, the head and the
+       spinning barrels, each in its own matrix push. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 1;
+    pkt[m++] = 8; pkt[m++] = 3;
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 30; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 64;
+    assert(smoke_ext_receive(pkt, m));
+    smoke_ext_turrets_update(1.0F);
+    render_calls = 0;
+    smoke_ext_turrets_render();
+    assert(render_calls == 3);
+    assert(render_model[0] != render_model[1]);
+    assert(render_model[1] != render_model[2]);
+    assert(render_model[0] != render_model[2]);
+
+    /* An empty list takes every gun down. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m));
+    render_calls = 0;
+    smoke_ext_turrets_update(1.0F);
+    smoke_ext_turrets_render();
+    assert(render_calls == 0);
+
+    /* A shot for a gun the state never named: the queue drains, the
+       show stays dark. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 99;
+    assert(smoke_ext_receive(pkt, 2));
+    puffs = 0; tracers = 0;
+    smoke_ext_turrets_update(1.0F);
+    assert(puffs == 0 && tracers == 0);
+
+    puts("Smoke turret seat, aim and shot tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'turrets_test.c'
+    exe = Path(d) / 'turrets_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_turrets.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The turret phase is wired in like the phases before it: the build file,
+# the frame loop, the gamemode seat and the asset sync must all carry
+# their part.
+cmake3 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_turrets.c' in cmake3
+main_c2 = (root / 'src/main.c').read_text()
+assert 'smoke_ext_turrets_update(PHYSICS_STEP_TIME);' in main_c2
+assert 'smoke_ext_turrets_render();' in main_c2
+assert 'apply_smoke_core();' in main_c2
+assert main_c2.index('static void apply_smoke_core(void)') < main_c2.index('static void render_objective_models(void)')
+turrets_src = (root / 'src/smoke_ext_turrets.c').read_text()
+assert 'kv6/turrets/TurretBaseMG.kv6' in turrets_src
+assert 'kv6/turrets/TurretMG3Barrels.kv6' in turrets_src
+dev = (root / 'dev.sh').read_text()
+assert 'TurretBaseMG.kv6' in dev
