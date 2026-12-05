@@ -320,11 +320,15 @@ static bool particle_render_single(void* obj, void* user) {
                 }
                 float rx = -dz * size;
                 float rz = dx * size;
+                /* The generic tesselator draws with back face culling on, so
+                   the quad's winding must face the camera: bottom-left,
+                   top-left, top-right, bottom-right gives a front normal
+                   of (dx, 0, dz), the way the camera looks from. */
                 float coords[12] = {
                         p->x - rx, p->y - size, p->z - rz,
-                        p->x + rx, p->y - size, p->z + rz,
-                        p->x + rx, p->y + size, p->z + rz,
                         p->x - rx, p->y + size, p->z - rz,
+                        p->x + rx, p->y + size, p->z + rz,
+                        p->x + rx, p->y - size, p->z + rz,
                 };
                 tesselator_addf_simple(tess, coords);
                 particle_stats_vertices += 4;
