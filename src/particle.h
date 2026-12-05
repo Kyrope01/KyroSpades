@@ -57,5 +57,6 @@ void particle_create_block(unsigned int color, float x, float y, float z, float 
 void particle_create_rain(void);
 void particle_create_snow(void);
 void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);
+void particle_create_crumb(unsigned int color, float x, float y, float z, float size);
 
 #endif
