@@ -412,7 +412,8 @@ int main(void) {
     /* The fade tail halves the rate once the smoke is inside its fade. */
     smoke_ext_reset_connection();
     smoke_ext_set_negotiated(true);
-    n = put_smoke(pkt, 0, SMOKE_STYLE_CLOUD, 0.0F, 0.0F, 60.0F, 1, 255, 255, 255, 255, 40, 20, 0);
+    /* its own seat: the dead spot belongs to the expired smoke alone */
+    n = put_smoke(pkt, 0, SMOKE_STYLE_CLOUD, 2.0F, 2.0F, 55.0F, 1, 255, 255, 255, 255, 40, 20, 0);
     assert(smoke_ext_receive(pkt, n));
     total = 0;
     smoke_ext_render(1.0F); /* full rate: 4 */

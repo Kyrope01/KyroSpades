@@ -143,8 +143,17 @@ void smoke_ext_turrets_update(float dt) {
             a->pitch = turret_pitch(t->pitch_pack);
             a->flash = 0.0f;
         } else {
-            a->yaw += move_toward(0.0f, wrap_angle(turret_yaw(t->yaw_pack) - a->yaw),
-                                  TURRET_TURN_SPEED * dt);
+            /* The turn lands on the wire's own angle, never a rounded
+               neighbour of it: the last step inside reach snaps exact. */
+            const float target_yaw = turret_yaw(t->yaw_pack);
+            const float delta = wrap_angle(target_yaw - a->yaw);
+            const float step = TURRET_TURN_SPEED * dt;
+            if(delta > step)
+                a->yaw += step;
+            else if(delta < -step)
+                a->yaw -= step;
+            else
+                a->yaw = target_yaw;
             a->pitch = move_toward(a->pitch, turret_pitch(t->pitch_pack),
                                    TURRET_TURN_SPEED * dt);
         }
