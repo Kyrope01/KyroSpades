@@ -113,16 +113,16 @@ static void path_marks_draw(void) {
             const float nx = (float)p->x[j];
             const float ny = 64.0f - (float)p->z[j];
             const float nz = (float)p->y[j];
-            float dx = nx - cx, dy = ny - cy, dz = nz - cz;
-            float len = sqrtf(dx * dx + dy * dy + dz * dz);
+            const float dx = nx - cx, dy = ny - cy, dz = nz - cz;
+            const float len = sqrtf(dx * dx + dy * dy + dz * dz);
             while(next_s <= walked + len && len > 1.0e-6f && budget > 0) {
                 const float t = (next_s - walked) / len;
-                cx += dx * t; cy += dy * t; cz += dz * t;
-                path_knot(color, cx, cy, cz, size);
+                const float kx = cx + dx * t, ky = cy + dy * t, kz = cz + dz * t;
+                path_knot(color, kx, ky, kz, size);
                 if(!drew_any) {
-                    fx = cx; fy = cy; fz = cz;
+                    fx = kx; fy = ky; fz = kz;
                 }
-                lx = cx; ly = cy; lz = cz;
+                lx = kx; ly = ky; lz = kz;
                 drew_any = true;
                 next_s += spacing;
                 --budget;
