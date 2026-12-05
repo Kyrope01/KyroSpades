@@ -56,6 +56,12 @@ static bool path_marks_differ(const struct path_marks* a, const struct path_mark
            a->xN != b->xN || a->yN != b->yN || a->zN != b->zN || a->sum != b->sum;
 }
 
+/* The knot stands on its face, not sunk in it: the cube's bottom
+   rides the ground's top. */
+static void path_knot(unsigned color, float x, float y, float z, float size) {
+    particle_create_crumb(color, x, y + size * 0.5f, z, size);
+}
+
 /* One line of knots: the wire sends only the waypoints, so the way
    is walked at a 2-block spacing and a knot dropped along it, both
    ends anchored. Each way's own breadth keeps crossing ways off each
@@ -76,7 +82,7 @@ static void path_marks_draw(void) {
         float cx = (float)p->x[0];
         float cy = 64.0f - (float)p->z[0];
         float cz = (float)p->y[0];
-        particle_create_crumb(color, cx, cy, cz, size);
+        path_knot(color, cx, cy, cz, size);
         float lx = cx, ly = cy, lz = cz; /* the last knot drawn */
         float since = 0.0f;
         for(int j = 1; j < p->point_count; ++j) {
@@ -88,7 +94,7 @@ static void path_marks_draw(void) {
             while(len + since >= spacing && len > 1.0e-6f) {
                 const float t = (spacing - since) / len;
                 cx += dx * t; cy += dy * t; cz += dz * t;
-                particle_create_crumb(color, cx, cy, cz, size);
+                path_knot(color, cx, cy, cz, size);
                 lx = cx; ly = cy; lz = cz;
                 dx = nx - cx; dy = ny - cy; dz = nz - cz;
                 len = sqrtf(dx * dx + dy * dy + dz * dz);
@@ -102,7 +108,7 @@ static void path_marks_draw(void) {
         if(p->point_count > 1) {
             const float ex = cx - lx, ey = cy - ly, ez = cz - lz;
             if(ex * ex + ey * ey + ez * ez > 0.25f)
-                particle_create_crumb(color, cx, cy, cz, size);
+                path_knot(color, cx, cy, cz, size);
         }
     }
 }
@@ -153,7 +159,7 @@ void smoke_ext_render(float dt) {
     }
 
     /* The paths: redrawn whole the moment the wire's state changes.
-       The knots are cubes straddling their ground face, so a way
+       The knots are cubes standing on their ground face, so a way
        reads the same from every side and stands as long as it stands. */
     struct path_marks now[SMOKE_MAX];
     memset(now, 0, sizeof now);

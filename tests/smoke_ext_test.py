@@ -440,7 +440,7 @@ int main(void) {
 
     /* A 3-point path stands as knots on its line: a knot every 2
        blocks walked along the way, both ends anchored - wire (x, y, z)
-       is client (x, 64 - z, y), the cube straddling the face. */
+       is client (x, 64 - z, y), the cube standing on the face. */
     size_t m = 0;
     pkt[m++] = SMOKE_SUB_PATH;
     pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
@@ -455,17 +455,17 @@ int main(void) {
     assert(crumbs_total == 5 && total == 0); /* a knot every 2 blocks, never puffs */
     assert(clear_calls == 1);                /* the redraw clears before it draws */
     const float girth5 = 1.0F + (((5 * 7) % 13) - 6) * (1.0F / 60.0F);
-    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 4.0F && crumb_z[0] == -2000.0F);
+    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 4.0F + 0.4F * girth5 * 0.5F && crumb_z[0] == -2000.0F);
     assert(last_crumb_color == rgb(255, 128, 64) && last_crumb_size == 0.4F * girth5);
-    assert(last_crumb_x == 999.0F && last_crumb_y == 3.0F && last_crumb_z == -1997.0F);
+    assert(last_crumb_x == 999.0F && last_crumb_y == 3.0F + 0.4F * girth5 * 0.5F && last_crumb_z == -1997.0F);
     /* the knots between the ends: the line walked at a 2-block spacing */
     assert(fabsf(crumb_x[1] - 1001.788854F) < 0.01F);
-    assert(crumb_y[1] == 4.0F && fabsf(crumb_z[1] + 2000.894427F) < 0.01F);
+    assert(crumb_y[1] == 4.0F + 0.4F * girth5 * 0.5F && fabsf(crumb_z[1] + 2000.894427F) < 0.01F);
     assert(fabsf(crumb_x[2] - 1000.962193F) < 0.01F);
-    assert(fabsf(crumb_y[2] - 3.654064F) < 0.01F);
+    assert(fabsf(crumb_y[2] - 3.864064F) < 0.01F);
     assert(fabsf(crumb_z[2] + 1999.616258F) < 0.01F);
     assert(fabsf(crumb_x[3] - 999.785497F) < 0.01F);
-    assert(fabsf(crumb_y[3] - 3.261832F) < 0.01F);
+    assert(fabsf(crumb_y[3] - 3.471832F) < 0.01F);
     assert(fabsf(crumb_z[3] + 1998.047329F) < 0.01F);
     smoke_ext_render(1.0F); /* the way stands: nothing redraws */
     assert(crumbs_total == 5 && clear_calls == 1);
@@ -516,6 +516,7 @@ assert '64.0f - s->z' in render_src
 assert '64.0f - (float)p->z[j]' in render_src
 assert 'const float spacing = 2.0f;' in render_src
 assert 'sqrtf' in render_src
+assert 'path_knot' in render_src
 assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
 
 
