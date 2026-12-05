@@ -1,6 +1,7 @@
 /* Smoke extension rendering: the parsed smokes and paths become
  * particles. Wire positions use the wire's own axes; the client's are
- * x, 63 - z, y (read_PacketPlayerCreate in network.c). The particle
+ * x, 64 - z, y (the wire's z-down frame maps to client y = 64 - z,
+ * the top face of wire cell z). The particle
  * tesselator carries no alpha, so a smoke's opacity is paid in
  * emission rate: a faint smoke emits fewer puffs.
  */
@@ -58,7 +59,7 @@ void smoke_ext_render(float dt) {
         if(puffs <= 0) continue;
         smoke_accum[s->id] -= (float)puffs;
 
-        float cy = 63.0f - s->z;
+        float cy = 64.0f - s->z; /* the wire's continuous z, client y = 64 - z */
         if(s->style == SMOKE_STYLE_GROUND)
             cy -= radius * 0.4f; /* hug the ground */
         particle_create_smoke(rgb(s->red, s->green, s->blue),
@@ -86,7 +87,7 @@ void smoke_ext_render(float dt) {
             path_cursor[p->id] = j + 1 == p->point_count ? 0 : j + 1;
             particle_create_crumb(rgb(p->red, p->green, p->blue),
                                   (float)p->x[j],
-                                  63.0f - (float)p->z[j] + 0.2f,
+                                  64.0f - (float)p->z[j] + 0.2f,
                                   (float)p->y[j], 0.35f);
         }
     }

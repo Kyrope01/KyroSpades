@@ -380,7 +380,7 @@ int main(void) {
     assert(total == 0);
     smoke_ext_set_negotiated(true);
 
-    /* Wire (1.5, -2.25, 64) is client (1.5, 63 - 64, -2.25). The rate pays
+    /* Wire (1.5, -2.25, 64) is client (1.5, 64 - 64, -2.25). The rate pays
        for opacity: (4 + 7 * 0.25) puffs/s scaled by 200/255. */
     size_t n = put_smoke(pkt, 0, SMOKE_STYLE_BLAST, 1.5F, -2.25F, 64.0F, 7,
                          10, 20, 30, 200, 250, 0, 1);
@@ -388,7 +388,7 @@ int main(void) {
     smoke_ext_render(1.0F);
     assert(total == 4);
     assert(last_color == rgb(10, 20, 30));
-    assert(last_x == 1.5F && last_y == -1.0F && last_z == -2.25F);
+    assert(last_x == 1.5F && last_y == 0.0F && last_z == -2.25F);
     assert(last_radius == 7.0F);
 
     /* Opacity 0: that smoke never spawns a puff. */
@@ -430,7 +430,7 @@ int main(void) {
     assert(total == 0);
 
     /* A 3-point path drops crumbs along the line, in order, each at the
-       point's own place: wire (x, y, z) is client (x, 63 - z + 0.5, y). */
+       point's own place: wire (x, y, z) is client (x, 64 - z + 0.2, y). */
     size_t m = 0;
     pkt[m++] = SMOKE_SUB_PATH;
     pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
@@ -443,10 +443,10 @@ int main(void) {
     assert(smoke_ext_receive(pkt, m));
     smoke_ext_render(1.0F); /* 6.25 crumbs/s: six crumbs, the line walked twice */
     assert(crumbs_total == 6 && total == 0); /* crumbs, never puffs */
-    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 3.2F && crumb_z[0] == -2000.0F);
+    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 4.2F && crumb_z[0] == -2000.0F);
     assert(crumb_x[1] == 1002.0F && crumb_z[1] == -2001.0F); /* the walk keeps its order */
     assert(last_crumb_color == rgb(255, 128, 64) && last_crumb_size == 0.35F);
-    assert(last_crumb_x == 999.0F && last_crumb_y == 2.2F && last_crumb_z == -1997.0F);
+    assert(last_crumb_x == 999.0F && last_crumb_y == 3.2F && last_crumb_z == -1997.0F);
     smoke_ext_render(1.0F); /* six more: the walk starts over at point 0 */
     assert(crumbs_total == 12);
     assert(crumb_x[6] == 1000.0F && crumb_z[6] == -2000.0F);
@@ -489,6 +489,8 @@ assert particle_c.count('type == 251') == 4
 render_src = (root / 'src/smoke_ext_render.c').read_text()
 assert 'particle_create_crumb' in render_src
 assert '0.35f' in render_src
+    assert '64.0f - s->z' in render_src
+    assert '64.0f - (float)p->z[j]' in render_src
 assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
 
 
@@ -523,7 +525,7 @@ with tempfile.TemporaryDirectory() as d:
         '#endif\n')
     (stub / 'model.h').write_text(
         '#ifndef MODEL_H\n#define MODEL_H\n'
-        'struct kv6_t { unsigned short xsiz, ysiz, zsiz; float scale; int voxel_count; };\n'
+        'struct kv6_t { unsigned short xsiz, ysiz, zsiz; float xpiv, ypiv, zpiv; float scale; int voxel_count; };\n'
         'int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);\n'
         'void kv6_render(struct kv6_t* kv6, unsigned char team);\n'
         'void kv6_calclight(int x, int y, int z);\n'
@@ -531,6 +533,11 @@ with tempfile.TemporaryDirectory() as d:
     (stub / 'tracer.h').write_text(
         '#ifndef TRACER_H\n#define TRACER_H\n'
         'void tracer_add(int type, float x, float y, float z, float dx, float dy, float dz);\n'
+        '#endif\n')
+    (stub / 'chunk.h').write_text(
+        '#ifndef CHUNK_H\n#define CHUNK_H\n'
+        '#include <stdbool.h>\n'
+        'void chunk_set_cell_hidden(int x, int y, int z, bool hidden);\n'
         '#endif\n')
     harness = r'''
 #include <assert.h>
@@ -564,6 +571,7 @@ int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
     reloads++;
     kv6->xsiz = 12; kv6->ysiz = 24; kv6->zsiz = 20;
     kv6->scale = orig_scale; kv6->voxel_count = 500;
+    kv6->xpiv = 6.0F; kv6->ypiv = 12.0F; kv6->zpiv = 10.0F; /* a centred pivot */
     return 0;
 }
 static int render_calls;
@@ -598,6 +606,17 @@ void tracer_add(int type, float x, float y, float z, float dx, float dy, float d
     tracer_dx = dx; tracer_dy = dy; tracer_dz = dz;
 }
 
+/* The hidden-cell recorder: the pillar blocks the terrain mesh drops. */
+static int hide_calls;
+static int hide_x[32], hide_y[32], hide_z[32];
+static bool hide_on[32];
+void chunk_set_cell_hidden(int x, int y, int z, bool on) {
+    assert(hide_calls < 32);
+    hide_x[hide_calls] = x; hide_y[hide_calls] = y;
+    hide_z[hide_calls] = z; hide_on[hide_calls] = on;
+    hide_calls++;
+}
+
 int main(void) {
     uint8_t pkt[1024];
 
@@ -607,9 +626,10 @@ int main(void) {
     assert(render_calls == 0 && puffs == 0 && tracers == 0);
     smoke_ext_set_negotiated(true);
 
-    /* One gun, level 1, wire (2000, -1000, 40): the pillar's top face
-       sits at client y 65 - 40, the head one base height above it less
-       the manual seat (20 * 0.1 - 0.1 = 1.9). */
+    /* One gun, level 1, wire (2000, -1000, 40): the ground face under
+       the pillar sits at client y 63 - 40. The base's canvas bottom
+       lands there (zpiv * scale = 1.0 up) and the head rides one base
+       height above it less the manual seat (20 * 0.1 - 0.1 = 1.9). */
     size_t m = 0;
     pkt[m++] = SMOKE_SUB_TURRETS;
     pkt[m++] = 1;
@@ -625,12 +645,18 @@ int main(void) {
     smoke_ext_turrets_update(1.0F);    /* the head settles on the wire's aim */
     smoke_ext_turrets_render();
     assert(render_calls == 2);         /* the base, then the head */
-    assert(render_x[0] == 2000.5F && render_y[0] == 25.0F && render_z[0] == -999.5F);
+    assert(render_x[0] == 2000.5F && render_y[0] == 23.0F + 10.0F * 0.1F && render_z[0] == -999.5F);
     assert(render_model[0] != render_model[1]);
     assert(render_x[1] == 2000.5F && render_z[1] == -999.5F);
-    assert(render_y[1] == 25.0F + (20.0F * 0.1F - 0.1F));
+    assert(render_y[1] == 23.0F + (20.0F * 0.1F - 0.1F));
     assert(pushes == pops);
     assert(reloads == 5);              /* tried once, never again */
+
+    /* The pillar's two cells drop out of the terrain mesh: wire cells
+       z and z-1 are client cells 63-z and 64-z. */
+    assert(hide_calls == 2 && hide_on[0] && hide_on[1]);
+    assert(hide_x[0] == 2000 && hide_y[0] == 23 && hide_z[0] == -1000);
+    assert(hide_x[1] == 2000 && hide_y[1] == 24 && hide_z[1] == -1000);
 
     /* The head's aim: the wire's packs decoded and turned into client
        axes (client y = 63 - wire z, so a positive pitch looks down). */
@@ -644,15 +670,15 @@ int main(void) {
     assert(last_rot == 90.0F);          /* the player head's own model fix */
 
     /* The shot: a puff and a tracer from the muzzle, along the wire's
-       own aim - reach 0.78 for level 1, range 48, the SMG tracer. */
+       own aim - reach 0.78 plus the 0.3 seat for level 1, range 48, the SMG tracer. */
     pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 7;
     assert(smoke_ext_receive(pkt, 2));
     smoke_ext_turrets_update(1.0F);
     assert(puffs == 6 && puff_amount == 6);
     assert(puff_color == rgb(255, 200, 130) && puff_radius == 0.3F);
-    assert(puff_x == 2000.5F + ex * 0.78F);
-    assert(puff_y == 25.0F + (20.0F * 0.1F - 0.1F) + ey * 0.78F);
-    assert(puff_z == -999.5F + ez * 0.78F);
+    assert(puff_x == 2000.5F + ex * (0.78F + 0.3F));
+    assert(puff_y == 23.0F + (20.0F * 0.1F - 0.1F) + ey * (0.78F + 0.3F));
+    assert(puff_z == -999.5F + ez * (0.78F + 0.3F));
     assert(tracers == 1 && tracer_type == 1);
     assert(tracer_x == puff_x && tracer_y == puff_y && tracer_z == puff_z);
     assert(tracer_dx == ex * 48.0F && tracer_dy == ey * 48.0F && tracer_dz == ez * 48.0F);
@@ -677,6 +703,7 @@ int main(void) {
     smoke_ext_turrets_render();
     assert(last_ax == sinf(yaw2) * cosf(pitch1)); /* arrived */
     assert(last_az == cosf(yaw2) * cosf(pitch1));
+    assert(hide_calls == 2); /* the same gun: nothing hides twice */
 
     /* A level-3 gun draws three models: the base, the head and the
        spinning barrels, each in its own matrix push. */
@@ -695,6 +722,14 @@ int main(void) {
     assert(render_model[1] != render_model[2]);
     assert(render_model[0] != render_model[2]);
 
+    /* The level-3 gun replaced the old one: its cells come back, the
+       new pillar's hide (wire z 30 -> client 33 and 34). */
+    assert(hide_calls == 6);
+    assert(!hide_on[2] && hide_x[2] == 2000 && hide_y[2] == 23);
+    assert(!hide_on[3] && hide_x[3] == 2000 && hide_y[3] == 24);
+    assert(hide_on[4] && hide_x[4] == 0 && hide_y[4] == 33 && hide_z[4] == 0);
+    assert(hide_on[5] && hide_x[5] == 0 && hide_y[5] == 34 && hide_z[5] == 0);
+
     /* An empty list takes every gun down. */
     m = 0;
     pkt[m++] = SMOKE_SUB_TURRETS;
@@ -704,6 +739,8 @@ int main(void) {
     smoke_ext_turrets_update(1.0F);
     smoke_ext_turrets_render();
     assert(render_calls == 0);
+    assert(hide_calls == 8 && !hide_on[6] && !hide_on[7]);
+    assert(hide_x[6] == 0 && hide_y[6] == 33 && hide_z[6] == 0);
 
     /* A shot for a gun the state never named: the queue drains, the
        show stays dark. */
@@ -732,6 +769,7 @@ int main(void) {
                     '-include', str(stub / 'matrix.h'),
                     '-include', str(stub / 'model.h'),
                     '-include', str(stub / 'tracer.h'),
+                    '-include', str(stub / 'chunk.h'),
                     str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_turrets.c'),
                     '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
@@ -749,5 +787,10 @@ assert main_c2.index('static void apply_smoke_core(void)') < main_c2.index('stat
 turrets_src = (root / 'src/smoke_ext_turrets.c').read_text()
 assert 'kv6/turrets/TurretBaseMG.kv6' in turrets_src
 assert 'kv6/turrets/TurretMG3Barrels.kv6' in turrets_src
+assert 'chunk_set_cell_hidden' in turrets_src
+chunk_c = (root / 'src/chunk.c').read_text()
+assert 'void chunk_set_cell_hidden' in chunk_c
+assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c
+assert 'chunk_cell_hidden((int)(x % map_size_x), y, (int)(z % map_size_z))' in chunk_c
 dev = (root / 'dev.sh').read_text()
 assert 'TurretBaseMG.kv6' in dev
