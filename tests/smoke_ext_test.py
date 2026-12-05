@@ -234,6 +234,7 @@ with tempfile.TemporaryDirectory() as d:
     (stub / 'particle.h').write_text(
         '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
         'void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);\n'
+        'void particle_create_crumb(unsigned int color, float x, float y, float z, float size);\n'
         '#endif\n')
     (stub / 'common.h').write_text(
         '#ifndef COMMON_H\n#define COMMON_H\n'
@@ -259,6 +260,22 @@ void particle_create_smoke(unsigned int color, float x, float y, float z, float 
     last_color = color; last_x = x; last_y = y; last_z = z;
     last_radius = radius; last_amount = amount;
     assert(!(x == dead_x && y == dead_y && z == dead_z));
+}
+
+/* The crumb recorder: the trail's knots, their places in order. */
+static int crumbs_total;
+static int crumb_n;
+static float crumb_x[64], crumb_y[64], crumb_z[64];
+static unsigned last_crumb_color;
+static float last_crumb_x, last_crumb_y, last_crumb_z, last_crumb_size;
+
+void particle_create_crumb(unsigned int color, float x, float y, float z, float size) {
+    crumbs_total++;
+    if(crumb_n < 64) {
+        crumb_x[crumb_n] = x; crumb_y[crumb_n] = y; crumb_z[crumb_n] = z; crumb_n++;
+    }
+    last_crumb_color = color; last_crumb_x = x; last_crumb_y = y;
+    last_crumb_z = z; last_crumb_size = size;
 }
 
 static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
@@ -349,13 +366,15 @@ int main(void) {
     pkt[m++] = 2; pkt[m++] = (uint8_t)-1; pkt[m++] = 0;
     pkt[m++] = (uint8_t)-3; pkt[m++] = 4; pkt[m++] = 1;
     assert(smoke_ext_receive(pkt, m));
-    smoke_ext_render(1.0F); /* 1.875 crumbs/s: one crumb, point 0 */
-    assert(total == 1 && last_amount == 1 && last_radius == 0.25F);
-    assert(last_color == rgb(255, 128, 64));
-    assert(last_x == 1000.0F && last_y == 3.5F && last_z == -2000.0F);
-    smoke_ext_render(1.0F); /* two crumbs: points 1 then 2 */
-    assert(total == 3);
-    assert(last_x == 999.0F && last_y == 2.5F && last_z == -1997.0F);
+    smoke_ext_render(1.0F); /* 6.25 crumbs/s: six crumbs, the line walked twice */
+    assert(crumbs_total == 6 && total == 0); /* crumbs, never puffs */
+    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 3.2F && crumb_z[0] == -2000.0F);
+    assert(crumb_x[1] == 1002.0F && crumb_z[1] == -2001.0F); /* the walk keeps its order */
+    assert(last_crumb_color == rgb(255, 128, 64) && last_crumb_size == 0.35F);
+    assert(last_crumb_x == 999.0F && last_crumb_y == 2.2F && last_crumb_z == -1997.0F);
+    smoke_ext_render(1.0F); /* six more: the walk starts over at point 0 */
+    assert(crumbs_total == 12);
+    assert(crumb_x[6] == 1000.0F && crumb_z[6] == -2000.0F);
 
     /* An empty path stops the crumbs. */
     m = 0;
@@ -363,9 +382,9 @@ int main(void) {
     pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
     pkt[m++] = 0;
     assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 0);
-    total = 0;
+    crumbs_total = 0;
     smoke_ext_render(1.0F);
-    assert(total == 0);
+    assert(crumbs_total == 0);
 
     puts("Smoke render emission tests passed");
     return 0;
@@ -391,4 +410,8 @@ particle_h = (root / 'src/particle.h').read_text()
 assert 'particle_create_smoke' in particle_h
 particle_c = (root / 'src/particle.c').read_text()
 assert particle_c.count('type == 252') == 4
+assert particle_c.count('type == 251') == 4
+render_src = (root / 'src/smoke_ext_render.c').read_text()
+assert 'particle_create_crumb' in render_src
+assert '0.35f' in render_src
 assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
