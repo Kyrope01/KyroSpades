@@ -131,13 +131,25 @@ static bool particle_update_single(void* obj, void* user) {
                 return false;
         }
 
-        // Determine fade time based on particle type (snow fades slower than rain)
-        float fade_time = (p->type == 254) ? 16.0F : 2.6F;
+        // Determine fade time based on particle type (snow fades slower than
+        // rain, extension smoke puffs fade slowest of all)
+        float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F : 2.6F;
         float size = p->size * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F) {
                 return true;
         } else {
+                // Extension smoke puffs (type 252): no gravity, no block hits,
+                // only a slow capped rise - the server owns the smoke's shape.
+                if(p->type == 252) {
+                        p->vy += 0.6F * dt;
+                        if(p->vy > 0.8F)
+                                p->vy = 0.8F;
+                        p->x += p->vx * dt;
+                        p->y += p->vy * dt;
+                        p->z += p->vz * dt;
+                        return false;
+                }
                 float acc_y = -32.0F * dt;
 
                 // Apply gravity to all particles
@@ -278,14 +290,41 @@ static bool particle_render_single(void* obj, void* user) {
                 return false;
         }
 
-        // Determine fade time based on particle type (snow fades slower than rain)
-        float fade_time = (p->type == 254) ? 16.0F : 2.6F;
+        // Determine fade time based on particle type (snow fades slower than
+        // rain, extension smoke puffs fade slowest of all)
+        float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F : 2.6F;
         float size = p->size / 2.0F * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F)
                 return false;
 
         tesselator_set_color(tess, p->color);
+
+        // Extension smoke puffs (type 252): one camera-facing square, no
+        // texture, no alpha - the puff thins as its fade eats its size.
+        if(p->type == 252) {
+                float dx = camera_x - p->x;
+                float dz = camera_z - p->z;
+                float len = sqrtf(dx * dx + dz * dz);
+                if(len < 0.0001F) {
+                        dx = 1.0F;
+                        dz = 0.0F;
+                } else {
+                        dx /= len;
+                        dz /= len;
+                }
+                float rx = -dz * size;
+                float rz = dx * size;
+                float coords[12] = {
+                        p->x - rx, p->y - size, p->z - rz,
+                        p->x + rx, p->y - size, p->z + rz,
+                        p->x + rx, p->y + size, p->z + rz,
+                        p->x - rx, p->y + size, p->z - rz,
+                };
+                tesselator_addf_simple(tess, coords);
+                particle_stats_vertices += 4;
+                return false;
+        }
 
         if(p->type == 255 && p->block && ctx->anim_tess) {
                 // Animated block debris: camera-facing sprite playing the sprite
@@ -560,6 +599,37 @@ void particle_create_block(unsigned int color, float x, float y, float z, float 
                                                   .type = 255,
                                                   .block = 1,
                                                   .anim_phase = (float)(rand() % 64),
+                                          });
+                particle_stats_total_created++;
+        }
+}
+
+// Extension smoke puffs (type 252): amount puffs seeded anywhere in a
+// ball of the given radius, near still, rising slowly. Colour is the
+// smoke packet's own.
+void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount) {
+        if(radius < 0.1F)
+                radius = 0.1F;
+        for(int k = 0; k < amount; k++) {
+                float a = ((float)rand() / (float)RAND_MAX) * 6.2831853F;
+                float u = ((float)rand() / (float)RAND_MAX) * 2.0F - 1.0F;
+                float r = ((float)rand() / (float)RAND_MAX) * radius;
+                float s = sqrtf(1.0F - u * u);
+                float dx = cosf(a) * s * r;
+                float dy = u * r;
+                float dz = sinf(a) * s * r;
+                entitysys_add(&particles,
+                                          &(struct Particle) {
+                                                  .size = radius * (0.4F + 0.4F * ((float)rand() / (float)RAND_MAX)),
+                                                  .x = x + dx,
+                                                  .y = y + dy,
+                                                  .z = z + dz,
+                                                  .vx = dx * 0.05F,
+                                                  .vy = 0.1F + 0.2F * ((float)rand() / (float)RAND_MAX),
+                                                  .vz = dz * 0.05F,
+                                                  .fade = window_time(),
+                                                  .color = color,
+                                                  .type = 252,
                                           });
                 particle_stats_total_created++;
         }
