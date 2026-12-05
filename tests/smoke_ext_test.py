@@ -244,6 +244,7 @@ with tempfile.TemporaryDirectory() as d:
 #include <stdio.h>
 #include <string.h>
 #include "smoke_ext.h"
+#include "common.h"
 
 /* The recorder stands in for particle.c: it counts the puffs and keeps the
    last spawn's parameters. */
