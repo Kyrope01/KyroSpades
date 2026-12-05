@@ -113,6 +113,7 @@ extern struct RENDER_OPTIONS {
 	int blood_marks;
 	int damage_numbers;
 	int client_key_login;
+	int smoke_extension;
 	int killfeed_distance;
 	int player_stats;
         int player_technical_stats;
