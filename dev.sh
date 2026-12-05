@@ -10,14 +10,25 @@ mode="${1:-build}"
 echo "==> pull"
 git pull --ff-only --autostash
 
-# Binary assets - the turret models, and later the sounds - do not ride
-# the tool that pushes the code. Copy them by hand from the local XRSpades
-# checkout, git push them once; this script only warns when they are gone.
+# Binary assets never ride git: the tool that pushes the code mangles
+# bytes, and pushing by hand asks for credentials that pull does not.
+# The turret models come straight from the local XRSpades checkout
+# every run, into the git-ignored resources folder. TURRET_ASSETS
+# overrides the default checkout path.
 echo "==> turret models"
-if [ ! -f "resources/kv6/turrets/TurretBaseMG.kv6" ]; then
-        echo "!! resources/kv6/turrets lacks its models; copy them from the XRSpades checkout and push" >&2
-        echo "!! the turrets stay invisible until then" >&2
+models_src="${TURRET_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Models/Turrets}"
+models_dir="resources/kv6/turrets"
+if [ -f "$models_src/TurretBaseMG.kv6" ]; then
+        mkdir -p "$models_dir"
+        for f in TurretBaseMG.kv6 TurretHeadMG1.kv6 TurretHeadMG2.kv6 TurretHeadMG3.kv6 TurretMG3Barrels.kv6 Casing.kv6; do
+                cp -f "$models_src/$f" "$models_dir/$f"
+        done
+        echo "models copied from $models_src"
+else
+        echo "!! no turret models under $models_src" >&2
+        echo "!! set TURRET_ASSETS or the turrets stay invisible" >&2
 fi
+
 
 
 if [ "$mode" = "test" ]; then
