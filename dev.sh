@@ -16,21 +16,28 @@ git pull --ff-only --autostash
 # the game down.
 echo "==> turret models"
 models_dir="resources/kv6/turrets"
-if [ ! -f "$models_dir/TurretBaseMG.kv6" ] || git status --porcelain -- "$models_dir" 2>/dev/null | grep -q .; then
+if [ ! -f "$models_dir/TurretBaseMG.kv6" ]; then
         src=$(find /c/Ace_of_Spades "$HOME" -name TurretBaseMG.kv6 -print 2>/dev/null | head -n 1)
         if [ -n "$src" ]; then
                 mkdir -p "$models_dir"
                 for f in TurretBaseMG.kv6 TurretHeadMG1.kv6 TurretHeadMG2.kv6 TurretHeadMG3.kv6 TurretMG3Barrels.kv6 Casing.kv6; do
                         cp "$(dirname "$src")/$f" "$models_dir/$f"
                 done
-                if git add "$models_dir" && git commit -m "Add the turret models from the XRSpades checkout" && git push; then
-                        echo "models copied from $src and pushed"
-                else
-                        echo "!! models copied from $src but not pushed; commit them by hand" >&2
-                fi
+                echo "models copied from $src"
         else
                 echo "!! TurretBaseMG.kv6 not found under /c/Ace_of_Spades or $HOME" >&2
                 echo "!! the turrets stay invisible until the models land in $models_dir" >&2
+        fi
+fi
+
+
+# Whatever put the models there - this run or an earlier one without a
+# git identity - they ride the repo or the next checkout draws no turrets.
+if git status --porcelain -- "$models_dir" 2>/dev/null | grep -q .; then
+        if git add "$models_dir" && git commit -m "Add the turret models from the XRSpades checkout" && git push; then
+                echo "models committed and pushed"
+        else
+                echo "!! models present but not committed; set user.name and user.email, then rerun" >&2
         fi
 fi
 
