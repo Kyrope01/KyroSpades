@@ -40,7 +40,17 @@ static bool core_valid = false;
 static int16_t core_x, core_y;
 static uint8_t core_z;
 
+/* Counts the connections: the renderer keys its per-connection state
+   on this, so a renegotiation without a frame in between still starts
+   its accumulators from zero. */
+static unsigned connection_generation = 0;
+
+unsigned smoke_ext_generation(void) {
+    return connection_generation;
+}
+
 void smoke_ext_reset_connection(void) {
+    connection_generation++;
     memset(smokes, 0, sizeof smokes);
     memset(paths, 0, sizeof paths);
     memset(turrets, 0, sizeof turrets);

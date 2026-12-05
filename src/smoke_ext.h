@@ -79,6 +79,7 @@ struct smoke_turret {
 };
 
 void smoke_ext_reset_connection(void);
+unsigned smoke_ext_generation(void); /* counts resets: renderers key per-connection state on it */
 void smoke_ext_set_negotiated(bool enabled);
 bool smoke_ext_negotiated(void);
 

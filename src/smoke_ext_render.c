@@ -17,7 +17,7 @@
 static float smoke_accum[SMOKE_MAX];
 static float path_accum[SMOKE_MAX];
 static int path_cursor[SMOKE_MAX];
-static bool was_negotiated;
+static unsigned seen_generation;
 
 /* A smoke's fade tail: full rate until the fade starts, then linearly
    down to nothing. */
@@ -32,14 +32,13 @@ static float fade_weight(const struct smoke* s) {
 void smoke_ext_render(float dt) {
     smoke_ext_update(dt);
 
-    const bool on = smoke_ext_negotiated();
-    if(on != was_negotiated) {
-        was_negotiated = on;
+    if(seen_generation != smoke_ext_generation()) {
+        seen_generation = smoke_ext_generation();
         memset(smoke_accum, 0, sizeof smoke_accum);
         memset(path_accum, 0, sizeof path_accum);
         memset(path_cursor, 0, sizeof path_cursor);
     }
-    if(!on)
+    if(!smoke_ext_negotiated())
         return;
 
     for(int i = 0; i < smoke_ext_count(); ++i) {
