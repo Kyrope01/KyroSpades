@@ -863,5 +863,7 @@ assert 'void chunk_set_cell_hidden' in chunk_c
 assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c
 assert 'chunk_cell_hidden((int)(x % map_size_x), y, (int)(z % map_size_z))' in chunk_c
 assert 'void chunk_refile_cell' in chunk_c
+assert 'static struct chunk_result_packet chunk_result_stash;' in chunk_c
+assert chunk_c.count('chunk_result_deferred') == 4
 dev = (root / 'dev.sh').read_text()
 assert 'TurretBaseMG.kv6' in dev

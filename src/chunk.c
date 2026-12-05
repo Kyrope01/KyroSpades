@@ -1347,6 +1347,12 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
         (*max_height)++;
 }
 
+/* A result the frame budget could not spend is stashed for the next
+   frame, never dropped on the floor: a dropped result is a lost
+   rebuild and a leaked tesselator. */
+static struct chunk_result_packet chunk_result_stash;
+static bool chunk_result_deferred;
+
 void chunk_update_all() {
         float start = window_time();
         float budget = (chunk_bulk_pending > 0) ? 0.050F : 0.006F;
@@ -1362,15 +1368,24 @@ void chunk_update_all() {
         int quads_processed = 0;
         float elapsed = 0.0F;
 
-        while(channel_try_await(&chunk_result_queue, &result)) {
+        while(1) {
+                if(chunk_result_deferred) {
+                        result = chunk_result_stash;
+                        chunk_result_deferred = false;
+                } else if(!channel_try_await(&chunk_result_queue, &result))
+                        break;
+        
                 /* Estimate cost before starting work on this result. A single
                    large textured chunk can exceed the whole 6 ms budget alone;
                    defer it rather than stalling the frame. */
                 if(quads_processed > 0 && ms_per_quad > 0.0F) {
                         float remaining = budget - elapsed;
                         float est_ms = result.tesselator.quad_count * ms_per_quad * 0.001F;
-                        if(est_ms > remaining)
+                        if(est_ms > remaining) {
+                                chunk_result_stash = result;
+                                chunk_result_deferred = true;
                                 break;
+                        }
                 }
 
                 float chunk_start = window_time();
