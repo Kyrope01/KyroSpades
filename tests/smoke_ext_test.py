@@ -536,7 +536,9 @@ with tempfile.TemporaryDirectory() as d:
         '#endif\n')
     (stub / 'map.h').write_text(
         '#ifndef MAP_H\n#define MAP_H\n'
+        '#include <stdbool.h>\n'
         'int map_object_visible(float x, float y, float z);\n'
+        'bool map_isair(int x, int y, int z);\n'
         '#endif\n')
     (stub / 'matrix.h').write_text(
         '#ifndef MATRIX_H\n#define MATRIX_H\n'
@@ -548,6 +550,7 @@ with tempfile.TemporaryDirectory() as d:
         'void matrix_rotate(mat4 m, float angle, float x, float y, float z);\n'
         'void matrix_pointAt(mat4 m, float dx, float dy, float dz);\n'
         'void matrix_upload(void);\n'
+        'void matrix_scale3(mat4 m, float s);\n'
         '#endif\n')
     (stub / 'model.h').write_text(
         '#ifndef MODEL_H\n#define MODEL_H\n'
@@ -592,7 +595,9 @@ void matrix_translate(mat4 m, float x, float y, float z) { (void)m; last_tx = x;
 void matrix_rotate(mat4 m, float angle, float x, float y, float z) { (void)m; (void)x; (void)y; (void)z; last_rot = angle; }
 void matrix_pointAt(mat4 m, float x, float y, float z) { (void)m; last_ax = x; last_ay = y; last_az = z; }
 void matrix_upload(void) {}
+void matrix_scale3(mat4 m, float s) { (void)m; (void)s; }
 int map_object_visible(float x, float y, float z) { (void)x; (void)y; (void)z; return 1; }
+bool map_isair(int x, int y, int z) { (void)x; (void)y; (void)z; return true; }
 
 /* The sound recorders: the loads counted with the last name, the
    plays' seats, and the tick's volume. */
@@ -690,9 +695,10 @@ int main(void) {
     smoke_ext_turrets_render();
     assert(render_calls == 0 && flashes == 0 && tracers == 0);
     /* The sounds load once, before any gun is even named: the twelve
-       fire samples then the tick, whose name lands last. */
-    assert(sound_load_calls == 13);
-    assert(strcmp(sound_load_last, "wav/SpinTick.wav") == 0);
+       fire samples, the tick, then the two shell drops, whose second
+       name lands last. */
+    assert(sound_load_calls == 15);
+    assert(strcmp(sound_load_last, "wav/ShellDrop2.wav") == 0);
     smoke_ext_set_negotiated(true);
 
     /* One gun, level 1, wire (2000, -1000, 40): the ground face under
@@ -719,7 +725,7 @@ int main(void) {
     assert(render_x[1] == 2000.5F && render_z[1] == -999.5F);
     assert(render_y[1] == 23.0F + (20.0F * 0.1F - 0.1F));
     assert(pushes == pops);
-    assert(reloads == 5);              /* tried once, never again */
+    assert(reloads == 6);              /* tried once, never again */
 
     /* The pillar's two cells drop out of the terrain mesh: wire cells
        z and z-1 are client cells 63-z and 64-z. */
@@ -755,6 +761,24 @@ int main(void) {
        four samples (the pick itself is the engine's dice). */
     assert(sound_create_calls == 1 && sound_create_last != NULL);
     assert(snd_x == flash_x[0] && snd_y == flash_y[0] && snd_z == flash_z[0]);
+    /* The ejected casing: thrown left and behind off the head pivot,
+       XRSpades' own recipe, waiting for the next step to fly. */
+    render_calls = 0;
+    smoke_ext_turrets_render();
+    assert(render_calls == 4);         /* the falling shell, then base, head, barrels */
+    assert(render_model[0] != render_model[1] && render_model[0] != render_model[2]);
+    assert(render_x[0] == 2000.5F && render_y[0] == 23.0F + (20.0F * 0.1F - 0.1F)
+        && render_z[0] == -999.5F);
+    /* half a second of flight: the aim's own throw, gravity's first pull */
+    const float cvx = (ex * -0.5F + ez) * 10.0F;
+    const float cvy = (-0.5F * ey + 0.2F) * 10.0F;
+    const float cvz = (-0.5F * ez - ex) * 10.0F;
+    smoke_ext_turrets_update(0.5F);
+    render_calls = 0;
+    smoke_ext_turrets_render();
+    assert(render_x[0] == 2000.5F + cvx * 0.5F);
+    assert(render_y[0] == 23.0F + (20.0F * 0.1F - 0.1F) + (cvy - 16.0F) * 0.5F);
+    assert(render_z[0] == -999.5F + cvz * 0.5F);
 
     /* The head turns at 4 rad/s: a pi/2 turn (yaw_pack 96) needs both
        half-second steps of this update to close. */
@@ -794,6 +818,7 @@ int main(void) {
     assert(render_model[0] != render_model[1]);
     assert(render_model[1] != render_model[2]);
     assert(render_model[0] != render_model[2]);
+    assert(render_model[0] != render_model[3]);
 
     /* The level-3 gun replaced the old one: its cells come back, the
        new pillar's hide (wire z 30 -> client 33 and 34). */
@@ -807,8 +832,8 @@ int main(void) {
        roll's axis sits half a model from the kv6 pivot (scale
        0.065), the seat itself rides the source's own literal. */
     const float yaw8 = 0.0F * (TAU / 128.0F) - TAU * 0.5F;
-    assert(render_x[2] == 0.5F * 0.065F && render_y[2] == 0.0F
-        && render_z[2] == 0.5F * 0.065F);
+    assert(render_x[3] == 0.5F * 0.065F && render_y[3] == 0.0F
+        && render_z[3] == 0.5F * 0.065F);
 
     /* The minigun's shot: four fast winks at the muzzle, each a
        breath ahead of the last, along the wire's own aim. */
@@ -917,6 +942,11 @@ assert 'wav/FireTurretMG%d%d.wav' in turrets_src
 assert 'wav/SpinTick.wav' in turrets_src
 assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
 assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
+assert 'kv6/turrets/Casing.kv6' in turrets_src
+assert 'TURRET_CASINGS_MAX' in turrets_src
+assert 'wav/ShellDrop1.wav' in turrets_src
+assert 'wav/ShellDrop2.wav' in turrets_src
+assert 'matrix_scale3' in turrets_src
 sound_h = (root / 'src/sound.h').read_text()
 assert 'void sound_create_volume(' in sound_h
 sound_c = (root / 'src/sound.c').read_text()

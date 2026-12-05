@@ -81,15 +81,17 @@ static void turret_muzzle_seat(uint8_t level, float* reach, float* up) {
     }
 }
 
-/* The models: the shared tripod, the tier's own head and the level-3
-   minigun's barrels. Loaded once per run; a missing file keeps its
-   model empty and the render skips it. The level-3 body and barrels
-   ride XRSpades' own scale multipliers. */
+/* The models: the shared tripod, the tier's own head, the level-3
+   minigun's barrels and the flying shells' own casing. Loaded once
+   per run; a missing file keeps its model empty and the render skips
+   it. The level-3 body and barrels ride XRSpades' own scale
+   multipliers. */
 static struct kv6_t turret_base;
 static struct kv6_t turret_head1;
 static struct kv6_t turret_head2;
 static struct kv6_t turret_head3;
 static struct kv6_t turret_barrels;
+static struct kv6_t turret_casing;
 static bool turret_models_tried = false;
 
 static void turret_models_load(void) {
@@ -100,6 +102,7 @@ static void turret_models_load(void) {
     kv6_reload(&turret_head2, "kv6/turrets/TurretHeadMG2.kv6", 0.1F);
     kv6_reload(&turret_head3, "kv6/turrets/TurretHeadMG3.kv6", 0.075F);
     kv6_reload(&turret_barrels, "kv6/turrets/TurretMG3Barrels.kv6", 0.065F);
+    kv6_reload(&turret_casing, "kv6/turrets/Casing.kv6", 0.0125F);
 }
 
 /* Where the head pivots: on top of the base, the manual seat of
@@ -108,6 +111,41 @@ static float turret_head_height(void) {
     if(turret_base.voxel_count > 0 && turret_base.zsiz > 0)
         return (float)turret_base.zsiz * turret_base.scale - 0.1F;
     return 0.5F; /* no base model: keep the head near the ground */
+}
+
+/* The flying shells: XRSpades' SentryCasing kept simple - a seat,
+   a throw, gravity, a bounce off the map, one shell drop, five
+   seconds of flight. The short guns flip their shell left and
+   behind; the minigun spits it right and forward from half a unit
+   back. */
+struct turret_casing {
+    bool live;
+    float x, y, z;    /* seat, client blocks */
+    float vx, vy, vz; /* flight, blocks per second */
+    float ax, ay, az; /* the aim frozen at the ejection */
+    float age;        /* seconds in the air */
+    uint8_t level;    /* the throw's own tier */
+    uint8_t rot;      /* the tumble's random signs */
+    bool bounced;     /* the shell drop has played */
+};
+
+#define TURRET_CASINGS_MAX 64
+static struct turret_casing casings[TURRET_CASINGS_MAX];
+static int casings_next;
+
+static const float TURRET_CASING_LIFE = 5.0f;   /* XRSpades' five seconds */
+static const float TURRET_CASING_BACK = -0.5f;  /* XRSpades' kSentryCasingFwd */
+static const float TURRET_CASING_UP = 0.2f;
+static const float TURRET_CASING_SPEED = 10.0f; /* XRSpades' flyDir * 10 */
+static const float TURRET_CASING_GRAVITY = 32.0f;
+
+/* The render scale per tier, XRSpades' own frozen sizes. */
+static float turret_casing_scale(uint8_t level) {
+    switch(level) {
+        case 2: return 1.5f;
+        case 3: return 2.0f;
+        default: return 1.0f;
+    }
 }
 
 /* The head's live pose, lerped toward the wire's aim while it keeps
@@ -141,6 +179,8 @@ static const float TURRET_TICK_VOLUME = 0.08f;    /* XRSpades' SpinTickVolume */
    sample stays silent, never a crash. */
 static struct Sound_wav fire_sounds[3][4];
 static struct Sound_wav spin_tick;
+static struct Sound_wav shell_drop1;
+static struct Sound_wav shell_drop2;
 static bool sounds_loaded = false;
 
 static void turret_sounds_load(void) {
@@ -154,6 +194,8 @@ static void turret_sounds_load(void) {
             sound_load(&fire_sounds[level - 1][i], path, 5.0f, 96.0f);
         }
     sound_load(&spin_tick, "wav/SpinTick.wav", 1.0f, 32.0f);
+    sound_load(&shell_drop1, "wav/ShellDrop1.wav", 0.6f, 32.0f);
+    sound_load(&shell_drop2, "wav/ShellDrop2.wav", 0.6f, 32.0f);
 }
 
 static float wrap_angle(float a) {
@@ -311,6 +353,50 @@ void smoke_ext_turrets_update(float dt) {
        aim - not the lerped head, which may still be catching up - so
        the show goes where the damage went. A shot for a gun the state
        never named waits for the five-second refresh. */
+    /* The shells fly on their own, gun or no gun: gravity, a bounce
+       off the map, one shell drop, then gone at XRSpades' own five
+       seconds. The loop runs before the shots, so a fresh shell
+       waits for the next step to fly, like the skin. */
+    for(int k = 0; k < TURRET_CASINGS_MAX; ++k) {
+        struct turret_casing* c = &casings[k];
+        if(!c->live)
+            continue;
+        c->age += dt;
+        if(c->age >= TURRET_CASING_LIFE) {
+            c->live = false;
+            continue;
+        }
+        c->vy -= TURRET_CASING_GRAVITY * dt;
+        float mvx = c->vx * dt;
+        float mvy = c->vy * dt;
+        float mvz = c->vz * dt;
+        bool hit = false;
+        if(mvx != 0.0f && !map_isair(c->x + mvx, c->y, c->z)) {
+            mvx = 0.0f;
+            c->vx = -c->vx * 0.6f;
+            hit = true;
+        }
+        if(mvy != 0.0f && !map_isair(c->x, c->y + mvy, c->z)) {
+            mvy = 0.0f;
+            c->vy = -c->vy * 0.6f;
+            hit = true;
+        }
+        if(mvz != 0.0f && !map_isair(c->x, c->y, c->z + mvz)) {
+            mvz = 0.0f;
+            c->vz = -c->vz * 0.6f;
+            hit = true;
+        }
+        if(hit && !c->bounced) {
+            c->bounced = true;
+            sound_create(SOUND_WORLD,
+                         rand() % 2 ? &shell_drop1 : &shell_drop2,
+                         c->x, c->y, c->z);
+        }
+        c->x += mvx;
+        c->y += mvy;
+        c->z += mvz;
+    }
+
     uint8_t id = 0;
     while(smoke_ext_shot_pop(&id)) {
         const struct smoke_turret* t = turret_by_id(id);
@@ -349,12 +435,65 @@ void smoke_ext_turrets_update(float dt) {
         /* The shot's own sound at the muzzle: a random pick of the
            tier's four samples, XRSpades' own reach and volume. */
         sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);
+        /* The ejected casing: the short guns flip their shell left and
+           behind off the head pivot, the minigun spits it right and
+           forward from half a unit back. XRSpades' own throws. */
+        struct turret_casing* c = &casings[casings_next];
+        casings_next = (casings_next + 1) % TURRET_CASINGS_MAX;
+        c->live = true;
+        c->level = t->level;
+        c->age = 0.0f;
+        c->bounced = false;
+        c->rot = (uint8_t)(rand() & 3);
+        c->ax = fx;
+        c->ay = fy;
+        c->az = fz;
+        c->x = px;
+        c->y = hy;
+        c->z = pz;
+        if(t->level == 3) {
+            c->x -= fx * 0.5f;
+            c->y -= fy * 0.5f;
+            c->z -= fz * 0.5f;
+            c->vx = (fx * 0.5f - fz) * TURRET_CASING_SPEED;
+            c->vy = (fy * 0.5f + TURRET_CASING_UP) * TURRET_CASING_SPEED;
+            c->vz = (fz * 0.5f + fx) * TURRET_CASING_SPEED;
+        } else {
+            c->vx = (fx * TURRET_CASING_BACK + fz) * TURRET_CASING_SPEED;
+            c->vy = (fy * TURRET_CASING_BACK + TURRET_CASING_UP) * TURRET_CASING_SPEED;
+            c->vz = (fz * TURRET_CASING_BACK - fx) * TURRET_CASING_SPEED;
+        }
+    }
+}
+
+/* The shells draw before the guns: their own seats, the frozen aim
+   for the frame, the tumble XRSpades spins them with, and the
+   tier's own size. */
+static void turret_casings_render(void) {
+    if(turret_casing.voxel_count == 0) return;
+    for(int k = 0; k < TURRET_CASINGS_MAX; ++k) {
+        struct turret_casing* c = &casings[k];
+        if(!c->live) continue;
+        const float s = turret_casing_scale(c->level);
+        const float tumble = c->age * 5.0f * TURRET_RAD2DEG;
+        matrix_push(matrix_model);
+        matrix_translate(matrix_model, c->x, c->y, c->z);
+        matrix_pointAt(matrix_model, c->ax, c->ay, c->az);
+        matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+        matrix_rotate(matrix_model, (c->rot & 1) ? tumble : -tumble, 1.0F, 0.0F, 0.0F);
+        matrix_rotate(matrix_model, (c->rot & 2) ? tumble : -tumble, 0.0F, 1.0F, 0.0F);
+        matrix_scale3(matrix_model, s);
+        kv6_calclight((int)c->x, (int)c->y, (int)c->z);
+        matrix_upload();
+        kv6_render(&turret_casing, 0);
+        matrix_pop(matrix_model);
     }
 }
 
 void smoke_ext_turrets_render(void) {
     if(smoke_ext_turret_count() == 0) return;
     turret_models_load();
+    turret_casings_render();
 
     for(int k = 0; k < smoke_ext_turret_count(); ++k) {
         const struct smoke_turret* t = smoke_ext_turret_get(k);
