@@ -489,8 +489,8 @@ assert particle_c.count('type == 251') == 4
 render_src = (root / 'src/smoke_ext_render.c').read_text()
 assert 'particle_create_crumb' in render_src
 assert '0.35f' in render_src
-    assert '64.0f - s->z' in render_src
-    assert '64.0f - (float)p->z[j]' in render_src
+assert '64.0f - s->z' in render_src
+assert '64.0f - (float)p->z[j]' in render_src
 assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
 
 
