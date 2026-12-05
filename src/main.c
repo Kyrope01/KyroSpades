@@ -66,6 +66,7 @@
 #include "lighting.h"
 #include "flashlight_ext.h"
 #include "glowing_blocks.h"
+#include "smoke_ext.h"
 #include "shadow.h"
 #include "water.h"
 #include "postprocess.h"
@@ -2842,6 +2843,7 @@ int main(int argc, char** argv) {
                                         if(hud_active == &hud_ingame)
                                                 aimtrainer_tick(PHYSICS_STEP_TIME);
                                         grenade_update(PHYSICS_STEP_TIME);
+                                        smoke_ext_render(PHYSICS_STEP_TIME);
                                 }
                         }
 
