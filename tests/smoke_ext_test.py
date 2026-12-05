@@ -484,7 +484,7 @@ assert 'smoke_ext_render(PHYSICS_STEP_TIME);' in main_c
 particle_h = (root / 'src/particle.h').read_text()
 assert 'particle_create_smoke' in particle_h
 particle_c = (root / 'src/particle.c').read_text()
-assert particle_c.count('type == 252') == 4
+assert particle_c.count('type == 252') == 5
 assert particle_c.count('type == 251') == 4
 render_src = (root / 'src/smoke_ext_render.c').read_text()
 assert 'particle_create_crumb' in render_src
