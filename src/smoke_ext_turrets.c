@@ -148,9 +148,22 @@ static bool hidden_live[SMOKE_MAX][2];
 
 static void turret_hidden_sync(void) {
     bool named[SMOKE_MAX] = {false};
+    for(int k = 0; k < smoke_ext_turret_count(); ++k)
+        named[smoke_ext_turret_get(k)->id] = true;
+    /* A gun the list stopped naming gives its blocks back first: a
+       replaced list releases before it claims. */
+    for(int id = 0; id < SMOKE_MAX; ++id) {
+        if(named[id]) continue;
+        for(int j = 0; j < 2; ++j) {
+            if(!hidden_live[id][j]) continue;
+            chunk_set_cell_hidden(hidden_cells[id][j][0],
+                                  hidden_cells[id][j][1],
+                                  hidden_cells[id][j][2], false);
+            hidden_live[id][j] = false;
+        }
+    }
     for(int k = 0; k < smoke_ext_turret_count(); ++k) {
         const struct smoke_turret* t = smoke_ext_turret_get(k);
-        named[t->id] = true;
         const int cell[2][3] = {
             { t->x, 63 - (int)t->z, t->y },
             { t->x, 64 - (int)t->z, t->y },
@@ -168,16 +181,6 @@ static void turret_hidden_sync(void) {
             for(int c = 0; c < 3; ++c)
                 hidden_cells[t->id][j][c] = cell[j][c];
             hidden_live[t->id][j] = true;
-        }
-    }
-    for(int id = 0; id < SMOKE_MAX; ++id) {
-        if(named[id]) continue;
-        for(int j = 0; j < 2; ++j) {
-            if(!hidden_live[id][j]) continue;
-            chunk_set_cell_hidden(hidden_cells[id][j][0],
-                                  hidden_cells[id][j][1],
-                                  hidden_cells[id][j][2], false);
-            hidden_live[id][j] = false;
         }
     }
 }
