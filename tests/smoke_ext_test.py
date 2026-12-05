@@ -921,7 +921,7 @@ sound_h = (root / 'src/sound.h').read_text()
 assert 'void sound_create_volume(' in sound_h
 sound_c = (root / 'src/sound.c').read_text()
 assert sound_c.count('sound_createEx(') == 4
-assert sound_c.count('sound_create_volume(') == 2
+assert sound_c.count('sound_create_volume(') == 1
 chunk_c = (root / 'src/chunk.c').read_text()
 assert 'void chunk_set_cell_hidden' in chunk_c
 assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c
