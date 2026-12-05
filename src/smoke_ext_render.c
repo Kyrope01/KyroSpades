@@ -6,6 +6,7 @@
  * emission rate: a faint smoke emits fewer puffs.
  */
 
+#include <math.h>
 #include <string.h>
 
 #include "common.h"
@@ -55,12 +56,15 @@ static bool path_marks_differ(const struct path_marks* a, const struct path_mark
            a->xN != b->xN || a->yN != b->yN || a->zN != b->zN || a->sum != b->sum;
 }
 
-/* One line of knots: every other point and both ends. Each way's own
-   breadth keeps crossing ways off each other's planes, XRSpades' own
-   girth trick - two colours laid over one ground never fight. */
+/* One line of knots: the wire sends only the waypoints, so the way
+   is walked at a 2-block spacing and a knot dropped along it, both
+   ends anchored. Each way's own breadth keeps crossing ways off each
+   other's planes, XRSpades' own girth trick - two colours laid over
+   one ground never fight. */
 static void path_marks_draw(void) {
     particle_clear_crumbs();
     memset(path_seen, 0, sizeof path_seen);
+    const float spacing = 2.0f;
     for(int i = 0; i < smoke_ext_path_count(); ++i) {
         const struct smoke_path* p = smoke_ext_path_get(i);
         if(!p || p->point_count <= 0)
@@ -68,14 +72,38 @@ static void path_marks_draw(void) {
         path_marks_read(p, &path_seen[p->id]);
         const float girth = 1.0f + (((p->id * 7) % 13) - 6) * (1.0f / 60.0f);
         const float size = 0.4f * girth;
-        for(int j = 0; j < p->point_count; j += 2)
-            particle_create_crumb(path_seen[p->id].color, (float)p->x[j],
-                                  64.0f - (float)p->z[j], (float)p->y[j], size);
-        if(p->point_count > 1 && (p->point_count - 1) % 2 != 0)
-            particle_create_crumb(path_seen[p->id].color,
-                                  (float)p->x[p->point_count - 1],
-                                  64.0f - (float)p->z[p->point_count - 1],
-                                  (float)p->y[p->point_count - 1], size);
+        const unsigned color = path_seen[p->id].color;
+        float cx = (float)p->x[0];
+        float cy = 64.0f - (float)p->z[0];
+        float cz = (float)p->y[0];
+        particle_create_crumb(color, cx, cy, cz, size);
+        float lx = cx, ly = cy, lz = cz; /* the last knot drawn */
+        float since = 0.0f;
+        for(int j = 1; j < p->point_count; ++j) {
+            const float nx = (float)p->x[j];
+            const float ny = 64.0f - (float)p->z[j];
+            const float nz = (float)p->y[j];
+            float dx = nx - cx, dy = ny - cy, dz = nz - cz;
+            float len = sqrtf(dx * dx + dy * dy + dz * dz);
+            while(len + since >= spacing && len > 1.0e-6f) {
+                const float t = (spacing - since) / len;
+                cx += dx * t; cy += dy * t; cz += dz * t;
+                particle_create_crumb(color, cx, cy, cz, size);
+                lx = cx; ly = cy; lz = cz;
+                dx = nx - cx; dy = ny - cy; dz = nz - cz;
+                len = sqrtf(dx * dx + dy * dy + dz * dz);
+                since = 0.0f;
+            }
+            cx = nx; cy = ny; cz = nz;
+            since += len;
+        }
+        /* the wave's own head: the far end stands marked however the
+           stride fell, unless a knot already sits on it */
+        if(p->point_count > 1) {
+            const float ex = cx - lx, ey = cy - ly, ez = cz - lz;
+            if(ex * ex + ey * ey + ez * ez > 0.25f)
+                particle_create_crumb(color, cx, cy, cz, size);
+        }
     }
 }
 
