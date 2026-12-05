@@ -10,6 +10,8 @@
  */
 
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "chunk.h"
@@ -19,6 +21,7 @@
 #include "model.h"
 #include "particle.h"
 #include "smoke_ext.h"
+#include "sound.h"
 #include "tracer.h"
 
 static const float TURRET_TAU = 6.28318530718f;
@@ -115,6 +118,7 @@ struct turret_anim {
     float flash;     /* seconds of muzzle flash left */
     float spin;      /* the level-3 barrels' roll speed, rad/s */
     float roll;      /* the level-3 barrels' roll angle, rad */
+    float tick;      /* the spin tick's countdown, seconds */
 };
 
 static struct turret_anim anims[SMOKE_MAX];
@@ -126,6 +130,31 @@ static const float TURRET_SPIN_MAX = 25.0f;   /* XRSpades' BarrelSpinMax */
 static const float TURRET_SPIN_DOWN = 8.0f;   /* rad/s^2 of wind-down */
 static const float TURRET_ROLL_WRAP = 100.0f; /* turns before the roll wraps */
 static const float TURRET_RAD2DEG = 57.29578f;
+static const float TURRET_TICK_MIN = 1.0f;        /* XRSpades' SpinTickMinSpeed, rad/s */
+static const float TURRET_TICKS_PER_TURN = 2.0f;  /* XRSpades' SpinTicksPerRevolution */
+static const float TURRET_TICK_VOLUME = 0.08f;    /* XRSpades' SpinTickVolume */
+
+/* The guns' sounds: four samples a tier like XRSpades' fireChunks,
+   played at the muzzle, plus the level-3 spin tick at the turret.
+   sound_load warns and leaves the buffer empty when a file is
+   missing, and sound_create no-ops on an empty buffer: a missing
+   sample stays silent, never a crash. */
+static struct Sound_wav fire_sounds[3][4];
+static struct Sound_wav spin_tick;
+static bool sounds_loaded = false;
+
+static void turret_sounds_load(void) {
+    if(sounds_loaded)
+        return;
+    sounds_loaded = true;
+    for(int level = 1; level <= 3; ++level)
+        for(int i = 0; i < 4; ++i) {
+            char path[64];
+            snprintf(path, sizeof(path), "wav/FireTurretMG%d%d.wav", level, i + 1);
+            sound_load(&fire_sounds[level - 1][i], path, 5.0f, 96.0f);
+        }
+    sound_load(&spin_tick, "wav/SpinTick.wav", 1.0f, 32.0f);
+}
 
 static float wrap_angle(float a) {
     while(a > TURRET_TAU * 0.5f) a -= TURRET_TAU;
@@ -195,6 +224,7 @@ static void turret_hidden_sync(void) {
 void smoke_ext_turrets_update(float dt) {
     if(dt <= 0.0f) return;
 
+    turret_sounds_load();
     turret_hidden_sync();
 
     /* The join can eat a rebuild: the map loads and remeshes while the
@@ -227,6 +257,7 @@ void smoke_ext_turrets_update(float dt) {
             a->flash = 0.0f;
             a->spin = 0.0f;
             a->roll = 0.0f;
+            a->tick = 0.0f;
         } else {
             /* The turn lands on the wire's own angle, never a rounded
                neighbour of it: the last step inside reach snaps exact. */
@@ -254,6 +285,22 @@ void smoke_ext_turrets_update(float dt) {
             a->roll += a->spin * dt;
             if(a->roll > TURRET_TAU * TURRET_ROLL_WRAP)
                 a->roll -= TURRET_TAU * TURRET_ROLL_WRAP;
+            /* The spin's tick: two clicks a revolution while the
+               barrels actually turn, re-armed to zero when they stop
+               so a fresh burst's first click is instant. A quiet
+               close click at the turret, XRSpades' own recipe. */
+            if(a->spin > TURRET_TICK_MIN) {
+                a->tick -= dt;
+                if(a->tick <= 0.0f) {
+                    float tx, ty, tz;
+                    turret_pos(t, &tx, &ty, &tz);
+                    sound_create_volume(SOUND_WORLD, &spin_tick, tx, ty, tz,
+                                        TURRET_TICK_VOLUME);
+                    a->tick += TURRET_TAU / (a->spin * TURRET_TICKS_PER_TURN);
+                }
+            } else {
+                a->tick = 0.0f;
+            }
         }
     }
     for(int id = 0; id < SMOKE_MAX; ++id)
@@ -299,6 +346,9 @@ void smoke_ext_turrets_update(float dt) {
             particle_create_flash(rgb(255, 200, 130), mx, my, mz, 0.5F, 1);
         }
         tracer_add(1, mx, my, mz, fx * 48.0F, fy * 48.0F, fz * 48.0F);
+        /* The shot's own sound at the muzzle: a random pick of the
+           tier's four samples, XRSpades' own reach and volume. */
+        sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);
     }
 }
 

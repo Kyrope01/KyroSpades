@@ -570,11 +570,13 @@ with tempfile.TemporaryDirectory() as d:
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include "smoke_ext.h"
 #include "common.h"
 #include "map.h"
 #include "matrix.h"
 #include "model.h"
+#include "sound.h"
 #include "tracer.h"
 
 /* The recorders stand in for the engine: the transforms remember their
@@ -591,6 +593,33 @@ void matrix_rotate(mat4 m, float angle, float x, float y, float z) { (void)m; (v
 void matrix_pointAt(mat4 m, float x, float y, float z) { (void)m; last_ax = x; last_ay = y; last_az = z; }
 void matrix_upload(void) {}
 int map_object_visible(float x, float y, float z) { (void)x; (void)y; (void)z; return 1; }
+
+/* The sound recorders: the loads counted with the last name, the
+   plays' seats, and the tick's volume. */
+static int sound_load_calls;
+static char sound_load_last[64];
+static int sound_create_calls;
+static struct Sound_wav* sound_create_last;
+static float snd_x, snd_y, snd_z;
+static int tick_calls;
+static float tick_vol, tick_x, tick_y, tick_z;
+void sound_load(struct Sound_wav* w, char* name, float min, float max) {
+    (void)w; (void)min; (void)max;
+    sound_load_calls++;
+    snprintf(sound_load_last, sizeof(sound_load_last), "%s", name);
+}
+void sound_create(enum sound_space option, struct Sound_wav* w, float x, float y, float z) {
+    (void)option;
+    sound_create_calls++;
+    sound_create_last = w;
+    snd_x = x; snd_y = y; snd_z = z;
+}
+void sound_create_volume(enum sound_space option, struct Sound_wav* w, float x, float y, float z, float vol) {
+    (void)option; (void)w;
+    tick_calls++;
+    tick_vol = vol;
+    tick_x = x; tick_y = y; tick_z = z;
+}
 
 static int reloads;
 int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
@@ -660,6 +689,10 @@ int main(void) {
     smoke_ext_turrets_update(0.5F);
     smoke_ext_turrets_render();
     assert(render_calls == 0 && flashes == 0 && tracers == 0);
+    /* The sounds load once, before any gun is even named: the twelve
+       fire samples then the tick, whose name lands last. */
+    assert(sound_load_calls == 13);
+    assert(strcmp(sound_load_last, "wav/SpinTick.wav") == 0);
     smoke_ext_set_negotiated(true);
 
     /* One gun, level 1, wire (2000, -1000, 40): the ground face under
@@ -718,6 +751,10 @@ int main(void) {
     assert(tracers == 1 && tracer_type == 1);
     assert(tracer_x == flash_x[0] && tracer_y == flash_y[0] && tracer_z == flash_z[0]);
     assert(tracer_dx == ex * 48.0F && tracer_dy == ey * 48.0F && tracer_dz == ez * 48.0F);
+    /* The shot's own sound: at the muzzle, a random one of the tier's
+       four samples (the pick itself is the engine's dice). */
+    assert(sound_create_calls == 1 && sound_create_last != NULL);
+    assert(snd_x == flash_x[0] && snd_y == flash_y[0] && snd_z == flash_z[0]);
 
     /* The head turns at 4 rad/s: a pi/2 turn (yaw_pack 96) needs both
        half-second steps of this update to close. */
@@ -801,6 +838,10 @@ int main(void) {
     smoke_ext_turrets_update(0.5F); /* 6 - 4 = 2 rad/s, roll 1 rad */
     smoke_ext_turrets_render();
     assert(last_rot == 57.29578F);
+    /* The spin's own tick: one click this half second, a quiet one
+       (XRSpades' 0.08) at the turret's own seat. */
+    assert(tick_calls == 1 && tick_vol == 0.08F);
+    assert(tick_x == 0.5F && tick_y == 33.0F && tick_z == 0.5F);
     smoke_ext_turrets_update(0.5F); /* the spin is dead, the roll frozen */
     smoke_ext_turrets_render();
     assert(last_rot == 57.29578F);
@@ -872,6 +913,15 @@ assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 assert 'chunk_refile_cell' in turrets_src
 assert 'TURRET_SPIN_KICK' in turrets_src
 assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 1.0F, 0.0F)' in turrets_src
+assert 'wav/FireTurretMG%d%d.wav' in turrets_src
+assert 'wav/SpinTick.wav' in turrets_src
+assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
+assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
+sound_h = (root / 'src/sound.h').read_text()
+assert 'void sound_create_volume(' in sound_h
+sound_c = (root / 'src/sound.c').read_text()
+assert sound_c.count('sound_createEx(') == 4
+assert sound_c.count('sound_create_volume(') == 2
 chunk_c = (root / 'src/chunk.c').read_text()
 assert 'void chunk_set_cell_hidden' in chunk_c
 assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c

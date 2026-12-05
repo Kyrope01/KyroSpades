@@ -477,7 +477,7 @@ static void sound_room_apply(void) {
 #endif /* USE_SOUND */
 
 static void sound_createEx(enum sound_space option, struct Sound_wav* w, float x, float y, float z, float vx, float vy,
-                                                   float vz, int player) {
+                                                   float vz, int player, float gain) {
 #ifdef USE_SOUND
         if(!sound_enabled || !w || !w->openal_buffer)
                 return;
@@ -515,7 +515,6 @@ static void sound_createEx(enum sound_space option, struct Sound_wav* w, float x
         }
 
         float pitch = 1.0F;
-        float gain = 1.0F;
 
         if(w == &sound_rifle_shoot || w == &sound_smg_shoot || w == &sound_shotgun_shoot) {
                 pitch = 0.9F + randf() * 0.2F;
@@ -576,11 +575,16 @@ static void sound_createEx(enum sound_space option, struct Sound_wav* w, float x
 
 void sound_create_sticky(struct Sound_wav* w, struct Player* player, int player_id) {
         if(!player || player_id < 0 || player_id >= PLAYERS_MAX) return;
-        sound_createEx(SOUND_WORLD, w, player->pos.x, player->pos.y, player->pos.z, 0.0F, 0.0F, 0.0F, player_id);
+        sound_createEx(SOUND_WORLD, w, player->pos.x, player->pos.y, player->pos.z, 0.0F, 0.0F, 0.0F, player_id, 1.0F);
 }
 
 void sound_create(enum sound_space option, struct Sound_wav* w, float x, float y, float z) {
-        sound_createEx(option, w, x, y, z, 0.0F, 0.0F, 0.0F, -1);
+        sound_createEx(option, w, x, y, z, 0.0F, 0.0F, 0.0F, -1, 1.0F);
+}
+
+/* The gain-carrying play: same seat, same distances, a quieter voice. */
+void sound_create_volume(enum sound_space option, struct Sound_wav* w, float x, float y, float z, float vol) {
+        sound_createEx(option, w, x, y, z, 0.0F, 0.0F, 0.0F, -1, vol);
 }
 
 void sound_velocity(struct Sound_source* s, float vx, float vy, float vz) {
