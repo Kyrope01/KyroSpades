@@ -1586,7 +1586,7 @@ assert 'smoke_ext_outfits.c' in cmake4
 dev2 = (root / 'dev.sh').read_text()
 assert 'SKIN_ASSETS' in dev2 and 'TowerDefense/kv6/Player' in dev2 and 'ZombieGrunt1' in dev2
 gitignore = (root / '.gitignore').read_text()
-assert 'resources/TowerDefense/' in gitignore
+assert 'resources/TowerDefense/' not in gitignore
 
 # The store phase: the sixth sub lights the HUD, and the pak's own words
 # ride the /tips command off the wire.
@@ -1616,7 +1616,7 @@ assert 'smoke_ext_intro.c' in cmake5
 dev3 = (root / 'dev.sh').read_text()
 assert 'STORE_ASSETS' in dev3 and 'resources/TowerDefense/store' in dev3 and 'intro.txt' in dev3
 gitignore2 = (root / '.gitignore').read_text()
-assert 'resources/TowerDefense/' in gitignore2
+assert 'resources/TowerDefense/' not in gitignore2
 
 # The page stands upright in the GL's own coordinates and the cards
 # carry their heads.
@@ -1672,5 +1672,10 @@ assert 'resources/TowerDefense/kv6/Player' in dev4
 assert 'resources/TowerDefense/store' in dev4
 assert 'cp -rf "resources/TowerDefense" "build/KyroSpades/"' in dev4
 gitignore3 = (root / '.gitignore').read_text()
-assert 'resources/TowerDefense/' in gitignore3
+assert 'resources/TowerDefense/' not in gitignore3
 assert 'resources/kv6/TowerDefense/' not in gitignore3
+
+# The mode's whole asset tree rides git: every folder stands as a skeleton
+# so the assets have a home on every clone, web upload or not.
+for sub in ('kv6/Turrets', 'kv6/Player', 'kv6/WeaponMods', 'store', 'wav'):
+    assert (root / 'resources' / 'TowerDefense' / sub / '.gitkeep').exists(), sub
