@@ -43,6 +43,7 @@
 #include "network.h"
 #include "teamplay.h"
 #include "flashlight_ext.h"
+#include "vr_presence_ext.h"
 #include "pie_menu_ext.h"
 #include "particle.h"
 #include "texture.h"
@@ -666,6 +667,7 @@ void read_PacketCreatePlayer(void* data, int len) {
                 if(!players[p->player_id].connected)
                         printJoinMsg(p->team, p->name);
                 flashlight_ext_reset_player(p->player_id, false);
+                vr_presence_ext_reset_player(p->player_id);
                 player_save_corpse(p->player_id);
                 log_debug("Player created: id=%i name=%s team=%i", p->player_id, p->name, p->team);
                 player_reset(&players[p->player_id]);
@@ -736,6 +738,7 @@ void read_PacketPlayerLeft(void* data, int len) {
                 player_save_corpse(p->player_id);
                 teamplay_player_left(p->player_id);
                 flashlight_ext_reset_player(p->player_id, true);
+                vr_presence_ext_reset_player(p->player_id);
                 players[p->player_id].connected = 0;
                 players[p->player_id].alive = 0;
                 players[p->player_id].score = 0;
@@ -756,6 +759,7 @@ void read_PacketMapStart(void* data, int len) {
         }
         /* Seeking skips map decompression, not the extension's state reset. */
         flashlight_ext_reset_map();
+        vr_presence_ext_reset_map();
         player_outfit_ext_reset_map();
         if(demo_is_seeking()) return;
         teamplay_reset_map();
@@ -1010,6 +1014,7 @@ void read_PacketKillAction(void* data, int len) {
                 }
                 players[p->player_id].alive = 0;
                 flashlight_ext_reset_player(p->player_id, false);
+                vr_presence_ext_reset_player(p->player_id);
                 players[p->player_id].input.keys.packed = 0;
                 players[p->player_id].input.buttons.packed = 0;
                 player_save_corpse(p->player_id);
@@ -1643,6 +1648,13 @@ void read_PacketExtInfo(void* data, int len) {
                         if(p->entries[k].id == FLASHLIGHT_EXT_ID && p->entries[k].version >= 1)
                                 supports_flashlight = true;
                 flashlight_ext_set_negotiated(supports_flashlight);
+                /* VR Presence: the server relays VR players' tracked head and hands;
+                   this client only draws them and never sends a pose. */
+                bool supports_vr_presence = false;
+                for(int k = 0; k < p->length; k++)
+                        if(p->entries[k].id == VR_PRESENCE_EXT_ID && p->entries[k].version >= 1)
+                                supports_vr_presence = true;
+                vr_presence_ext_set_negotiated(supports_vr_presence);
                 bool supports_player_outfit = false;
                 for(int k = 0; k < p->length; k++)
                         if(p->entries[k].id == EXT_PLAYER_OUTFIT && p->entries[k].version >= 1)
@@ -1677,7 +1689,7 @@ void read_PacketExtInfo(void* data, int len) {
                 reply.length = 4 + (supports_teamplay ? 1 : 0) + (supports_flashlight ? 1 : 0)
                         + (supports_player_outfit ? 1 : 0) + (supports_pie_menu ? 1 : 0)
                         + (supports_damage_markers ? 1 : 0) + (supports_client_key ? 1 : 0)
-                        + (supports_daytime_weather ? 1 : 0);
+                        + (supports_daytime_weather ? 1 : 0) + (supports_vr_presence ? 1 : 0);
                 reply.entries[0] = (struct PacketExtInfoEntry) {
                         .id = EXT_PLAYER_PROPERTIES,
                         .version = 1,
@@ -1712,6 +1724,8 @@ void read_PacketExtInfo(void* data, int len) {
                 if(supports_daytime_weather)
                         reply.entries[next_entry++] =
                                 (struct PacketExtInfoEntry){ EXT_DAYTIME_WEATHER, DAYTIME_WEATHER_VERSION };
+                if(supports_vr_presence)
+                        reply.entries[next_entry++] = (struct PacketExtInfoEntry){ VR_PRESENCE_EXT_ID, 1 };
                 network_send(PACKET_EXTINFO_ID, &reply, reply.length * sizeof(struct PacketExtInfoEntry) + 1);
         }
 }
@@ -1866,6 +1880,7 @@ void network_disconnect() {
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
+        vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
@@ -1959,6 +1974,7 @@ int network_connect(char* ip, int port) {
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
+        vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
@@ -2088,6 +2104,7 @@ void network_service(void) {
                                 teamplay_reset_connection();
                                 daytime_weather_reset_connection();
                                 flashlight_ext_reset_connection();
+                                vr_presence_ext_reset_connection();
                                 pie_menu_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
                                 player_outfit_ext_set_negotiated(false);
@@ -2229,6 +2246,13 @@ static void read_PacketFlashlight(void* data, int len) {
         if(len > 0 && data) flashlight_ext_receive(data, (size_t)len);
 }
 
+/* VR Presence v1: server to client only. A demo started after the handshake
+   has no ExtInfo in it, so playback takes the poses regardless. */
+static void read_PacketVRPresence(void* data, int len) {
+        if(len > 0 && data)
+                vr_presence_ext_receive(data, (size_t)len, game_time(), demo_is_playing());
+}
+
 /* Pie Menu v1: server to client only, so this client never sends one. */
 static void read_PacketPieMenu(void* data, int len) {
         if(len > 0 && data) pie_menu_ext_receive((const uint8_t*)data, (size_t)len);
@@ -2286,6 +2310,7 @@ void network_init() {
         packets[TEAMPLAY_PACKET_ID] = read_PacketTeamplay;
         packets[FLASHLIGHT_PACKET_ID] = read_PacketFlashlight;
         packets[PIE_MENU_PACKET_ID] = read_PacketPieMenu;
+        packets[VR_PRESENCE_PACKET_ID] = read_PacketVRPresence;
         packets[PACKET_EXT_BASE + EXT_PLAYER_PROPERTIES] = read_PacketPlayerProperties;
         packets[PACKET_EXT_BASE + EXT_PLAYER_OUTFIT] = read_PacketPlayerOutfit;
         packets[PACKET_CLIENT_KEY_ID] = read_PacketClientKey;

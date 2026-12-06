@@ -43,6 +43,10 @@ struct kv6_t model_playerhead;
 struct kv6_t model_playertorso;
 struct kv6_t model_playertorsoc;
 struct kv6_t model_playerarms;
+/* A VR player's arms, in parts (vr_presence_ext). */
+struct kv6_t model_playerupperarm;
+struct kv6_t model_playerforearm;
+struct kv6_t model_playerhand;
 struct kv6_t model_playerleg;
 struct kv6_t model_playerlegc;
 
@@ -91,6 +95,9 @@ int model_loaded_count(void) {
 	if(model_playertorso.voxels) count++;
 	if(model_playertorsoc.voxels) count++;
 	if(model_playerarms.voxels) count++;
+	if(model_playerupperarm.voxels) count++;
+	if(model_playerforearm.voxels) count++;
+	if(model_playerhand.voxels) count++;
 	if(model_playerleg.voxels) count++;
 	if(model_playerlegc.voxels) count++;
 	if(model_zombie_dead.voxels) count++;
@@ -122,7 +129,8 @@ int model_loaded_count(void) {
 int model_total_voxels(void) {
 	return model_playerdead.voxel_count + model_playerhead.voxel_count
 		+ model_playertorso.voxel_count + model_playertorsoc.voxel_count
-		+ model_playerarms.voxel_count + model_playerleg.voxel_count
+		+ model_playerarms.voxel_count + model_playerupperarm.voxel_count
+		+ model_playerforearm.voxel_count + model_playerhand.voxel_count + model_playerleg.voxel_count
 		+ model_playerlegc.voxel_count + model_zombie_dead.voxel_count
 		+ model_zombie_head.voxel_count + model_zombie_torso.voxel_count
 		+ model_zombie_torsoc.voxel_count + model_zombie_arms.voxel_count
@@ -154,6 +162,9 @@ void kv6_init() {
 	kv6_load_file(&model_playertorso, "kv6/playertorso.kv6", 0.1F);
 	kv6_load_file(&model_playertorsoc, "kv6/playertorsoc.kv6", 0.1F);
 	kv6_load_file(&model_playerarms, "kv6/playerarms.kv6", 0.1F);
+	kv6_load_file(&model_playerupperarm, "kv6/playerupperarm.kv6", 0.1F);
+	kv6_load_file(&model_playerforearm, "kv6/playerforearm.kv6", 0.1F);
+	kv6_load_file(&model_playerhand, "kv6/playerhand.kv6", 0.1F);
 	kv6_load_file(&model_playerleg, "kv6/playerleg.kv6", 0.1F);
 	kv6_load_file(&model_playerlegc, "kv6/playerlegc.kv6", 0.1F);
 
@@ -210,6 +221,9 @@ void kv6_rebuild_complete() {
 	kv6_rebuild(&model_playertorso);
 	kv6_rebuild(&model_playertorsoc);
 	kv6_rebuild(&model_playerarms);
+	kv6_rebuild(&model_playerupperarm);
+	kv6_rebuild(&model_playerforearm);
+	kv6_rebuild(&model_playerhand);
 	kv6_rebuild(&model_playerleg);
 	kv6_rebuild(&model_playerlegc);
 	kv6_rebuild(&model_zombie_dead);

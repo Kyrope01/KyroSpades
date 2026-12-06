@@ -18,7 +18,7 @@ int enet_host_service(ENetHost* x,ENetEvent* e,int t){(void)x;(void)t;if(!event_
 void enet_packet_destroy(void* x){(void)x;}
 int network_connected,network_logged_in,network_map_transfer_end;
 #define NOOP(name) void name(void){}
-NOOP(player_cancel_pending_block) NOOP(teamplay_reset_connection) NOOP(daytime_weather_reset_connection) NOOP(flashlight_ext_reset_connection)
+NOOP(player_cancel_pending_block) NOOP(teamplay_reset_connection) NOOP(daytime_weather_reset_connection) NOOP(flashlight_ext_reset_connection) NOOP(vr_presence_ext_reset_connection)
 NOOP(pie_menu_ext_reset_connection) NOOP(player_outfit_ext_reset_map) NOOP(client_key_reset_connection) NOOP(lighting_flashlight_reset)
 NOOP(glowing_blocks_clear) NOOP(demo_playback_close) NOOP(player_stats_reset) NOOP(player_clear_corpses) NOOP(bloodmarks_clear) NOOP(damagenumbers_clear)
 void damagenumbers_set_server_authoritative(int x){(void)x;} void player_outfit_ext_set_negotiated(int x){(void)x;} void chat_clear(int x){(void)x;}

@@ -39,6 +39,7 @@ Code Page 437, which is decoded to the UTF-8 the font takes
 | `0x32` | [Flashlight](https://github.com/zerospades/aosprotocol/blob/master/extensions/flashlight.md) | Light, Light State and Light Config including Flicker; see `docs/flashlight-v1-test.md` |
 | `0x33` | [Daytime and Weather](https://github.com/zerospades/aosprotocol/blob/master/extensions/daytime-weather.md) | The `Sky` sub-packet's day/night flag; night is full darkness. See below |
 | `0x35` | [Player Outfit](https://github.com/zerospades/aosprotocol/pull/14) (open PR) | Set Outfit with its Colour byte, and Team Outfits |
+| `0x3A` | [VR Presence](https://github.com/Detank2002/xrspades/blob/xrspades/Sources/Client/VRNetProtocol.h) (XRSpades) | Receive only: a VR player's tracked head, hands and held tool are drawn on their body, eased between poses; back to the usual animation a second after the last pose. `src/vr_presence_ext.c` |
 | 192 | Player Limit | Advertised; 255 players |
 | 193 | Message Types | Advertised; chat types 3-6 are drawn |
 | 194 | Kick Reason | Advertised; the reason is taken from a CHAT_SYSTEM line from player 255 |
@@ -120,10 +121,10 @@ Nothing here at the moment. Every extension in the table above is parsed.
 
 `make -C tools/bench check` type-checks `network.c`, `player.c`, `lighting.c`,
 `damagenumbers.c`, `pie_menu*.c`, `teamplay*.c`, `flashlight_ext.c`,
-`daytime_weather.c`, `charset.c` and `client_key.c` with `-Wall -Wextra`, so a wire
+`daytime_weather.c`, `vr_presence_ext.c`, `charset.c` and `client_key.c` with `-Wall -Wextra`, so a wire
 change that does not compile is caught without a server. The behavioural tests are `tests/chat_utf8_test.py`,
 `tests/teamplay_negotiation_test.py`, `tests/teamplay_protocol_test.py`,
 `tests/pie_menu_ext_test.py`, `tests/flashlight_protocol_test.py`,
 `tests/player_outfit_extension_test.py`, `tests/player_outfit_state_test.py`,
-`tests/client_key_test.py` and `tests/daytime_weather_test.py` (which compiles the
+`tests/client_key_test.py`, `tests/vr_presence_ext_test.py` and `tests/daytime_weather_test.py` (which compiles the
 module against stubs and drives the state machine, not just the strings).

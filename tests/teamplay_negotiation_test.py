@@ -30,6 +30,7 @@ stub = r'''
 #define EXT_CLIENT_KEY 0x02
 #define EXT_DAYTIME_WEATHER 0x33
 #define DAYTIME_WEATHER_VERSION 1
+#define VR_PRESENCE_EXT_ID 0x3A
 #pragma pack(push,1)
 struct PacketExtInfoEntry {uint8_t id,version;};
 struct PacketExtInfo {uint8_t length;struct PacketExtInfoEntry entries[256];};
@@ -37,7 +38,7 @@ struct PacketExtInfo {uint8_t length;struct PacketExtInfoEntry entries[256];};
 static bool negotiated, flashlight_negotiated, outfit_negotiated, pie_menu_negotiated;
 static bool damage_markers_negotiated;
 static bool client_key_negotiated, client_key_allowed = true;
-static bool daytime_weather_negotiated;
+static bool daytime_weather_negotiated, vr_presence_negotiated;
 static int sends, sent_id, sent_len;
 static struct PacketExtInfo reply;
 static void teamplay_set_negotiated(bool yes) {negotiated=yes;}
@@ -47,6 +48,7 @@ static void pie_menu_ext_set_negotiated(bool yes) {pie_menu_negotiated=yes;}
 static void damagenumbers_set_server_authoritative(bool yes) {damage_markers_negotiated=yes;}
 static void client_key_set_negotiated(bool yes) {client_key_negotiated=yes;}
 static void daytime_weather_set_negotiated(bool yes) {daytime_weather_negotiated=yes;}
+static void vr_presence_ext_set_negotiated(bool yes) {vr_presence_negotiated=yes;}
 static bool client_key_enabled(void) {return client_key_allowed;}
 static void network_send(int id,void* data,int len) {
     sent_id=id;sent_len=len;sends++;memcpy(&reply,data,(size_t)len);
@@ -162,7 +164,15 @@ int main(void) {
     read_PacketExtInfo(&pkt,5);
     assert(negotiated && daytime_weather_negotiated && reply.length==6 && sent_len==13);
     assert(reply.entries[5].id==EXT_DAYTIME_WEATHER);
-    puts("Teamplay, Flashlight, Player Outfit, Pie Menu, Damage Markers, Client Key and Daytime handshake tests passed");
+    /* VR Presence v1: receive-only, answered with v1 when offered. */
+    pkt.length=1;pkt.entries[0]=(struct PacketExtInfoEntry){VR_PRESENCE_EXT_ID,1};
+    read_PacketExtInfo(&pkt,3);
+    assert(vr_presence_negotiated && reply.length==5 && sent_len==11);
+    assert(reply.entries[4].id==VR_PRESENCE_EXT_ID && reply.entries[4].version==1);
+    pkt.entries[0].version=0;
+    read_PacketExtInfo(&pkt,3);
+    assert(!vr_presence_negotiated && reply.length==4);
+    puts("Teamplay, Flashlight, Player Outfit, Pie Menu, Damage Markers, Client Key, Daytime and VR Presence handshake tests passed");
 }
 '''
 with tempfile.TemporaryDirectory() as d:
