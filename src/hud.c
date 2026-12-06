@@ -76,6 +76,7 @@ extern float tactical_sprint_amount;
 #include "smoke_ext.h"
 #include "smoke_ext_intro.h"
 #include "smoke_ext_outfits.h"
+#include "smoke_ext_store.h"
 
 struct hud* hud_active;
 struct window_instance* hud_window;
@@ -2249,6 +2250,239 @@ static void hud_td_render(float scalef) {
         font_centered(page_w * 0.5F, 26.0F, 16.0F,
                       "Any key closes. The wheel turns the page.");
 }
+
+/* The store's own window: the wire's purse, the pak's cards, the
+   server's prices. A middle click by the core stands it up, a Buy
+   asks the server with /buy, and any key closes it. */
+static bool td_store_open = false;
+static int td_store_tab = SMOKE_STORE_GUNS;
+static float td_store_scroll = 0.0F;
+
+/* The window's own memory of where it drew its parts, in the mouse's
+   own coordinates, y down from the screen's top. */
+static float td_store_win[4];
+static float td_store_tab_rects[SMOKE_STORE_CATEGORIES][4];
+static float td_store_buy_rects[SMOKE_STORE_CATALOG][4];
+static int td_store_buy_item[SMOKE_STORE_CATALOG];
+static int td_store_buy_count = 0;
+
+static void td_store_close(void) {
+        if(!td_store_open)
+                return;
+        td_store_open = false;
+        td_store_scroll = 0.0F;
+        /* Give the look back and release anything held. */
+        button_map[0] = button_map[1] = button_map[2] = 0;
+        window_mousemode(WINDOW_CURSOR_DISABLED);
+        mouse_seed_pending = 1; /* no camera jump from the cursor travel */
+}
+
+/* The server's own word of a card's price, the pak's as fallback. */
+static int td_store_price(const struct smoke_store* store, int index) {
+        for(int k = 0; k < store->price_count; ++k)
+                if(store->priced[k].index == (unsigned char)index)
+                        return store->priced[k].price;
+        const struct smoke_store_item* it = smoke_ext_store_item(index);
+        return it ? it->price : 0;
+}
+
+/* The times a card was bought, the wire's own count. */
+static int td_store_level(const struct smoke_store* store, int index) {
+        for(int k = 0; k < store->owned_count; ++k)
+                if(store->owned[k].index == (unsigned char)index)
+                        return store->owned[k].level;
+        return 0;
+}
+
+/* XRspades' own reading of the middle click: the defender stands by
+   the core and looks at its heart. */
+static bool td_store_near_core(const struct smoke_store* store) {
+        if(store->core_ground_z == 0)
+                return false; /* no core to stand by */
+        struct Player* p = &players[local_player_id];
+        float core_z = ((float)store->core_top_z
+                        + (float)store->core_ground_z) * 0.5F;
+        float dx = (float)store->core_x - p->pos.x;
+        float dy = (63.0F - core_z) - p->pos.y;
+        float dz = (float)store->core_y - p->pos.z;
+        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if(dist > 6.0F)
+                return false;
+        if(dist < 0.01F)
+                return true;
+        float lx = p->orientation.x, ly = p->orientation.y,
+              lz = p->orientation.z;
+        float ll = sqrtf(lx * lx + ly * ly + lz * lz);
+        if(ll < 0.01F)
+                return false;
+        float look = (dx * lx + dy * ly + dz * lz) / (dist * ll);
+        return look > 0.7F; /* the eye rests on the core's heart */
+}
+
+/* A click in the mouse's own coordinates: a tab stands, a Buy asks
+   the server, a click outside closes. */
+static void td_store_click(float x, float y) {
+        if(x < td_store_win[0] || y < td_store_win[1]
+           || x > td_store_win[0] + td_store_win[2]
+           || y > td_store_win[1] + td_store_win[3]) {
+                td_store_close();
+                return;
+        }
+        for(int tab = 0; tab < SMOKE_STORE_CATEGORIES; ++tab) {
+                if(x >= td_store_tab_rects[tab][0]
+                   && y >= td_store_tab_rects[tab][1]
+                   && x <= td_store_tab_rects[tab][0] + td_store_tab_rects[tab][2]
+                   && y <= td_store_tab_rects[tab][1] + td_store_tab_rects[tab][3]) {
+                        td_store_tab = tab;
+                        td_store_scroll = 0.0F;
+                        return;
+                }
+        }
+        for(int k = 0; k < td_store_buy_count; ++k) {
+                if(x >= td_store_buy_rects[k][0]
+                   && y >= td_store_buy_rects[k][1]
+                   && x <= td_store_buy_rects[k][0] + td_store_buy_rects[k][2]
+                   && y <= td_store_buy_rects[k][1] + td_store_buy_rects[k][3]) {
+                        const struct smoke_store_item* it =
+                                smoke_ext_store_item(td_store_buy_item[k]);
+                        if(it) {
+                                char cmd[48];
+                                snprintf(cmd, sizeof(cmd), "/buy %s", it->sku);
+                                network_send_chat(CHAT_ALL, cmd);
+                        }
+                        return;
+                }
+        }
+}
+
+/* The shelf itself: a veil, the purse, tabs and cards. The cards are
+   the catalogue's own shape, the wire's prices and owned levels are
+   the server's word. */
+static void td_store_render(float scalef) {
+        if(!td_store_open)
+                return;
+        if(!network_connected || !network_logged_in || network_map_transfer
+           || demo_is_playing()) {
+                td_store_close();
+                return;
+        }
+        const struct smoke_store* td_store = smoke_ext_store();
+        if(!td_store) {
+                td_store_close();
+                return;
+        }
+        float page_h = (float)settings.window_height;
+        float page_w = (float)settings.window_width;
+        /* The veil, the page's own. */
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.0F, 0.0F, 0.0F, 0.8F);
+        texture_draw_empty(0.0F, page_h, page_w, page_h);
+        glDisable(GL_BLEND);
+        glColor3ub(255, 255, 255);
+        font_select(FONT_FIXEDSYS);
+        int ar, ag, ab;
+        hud_accent_rgb(&ar, &ag, &ab);
+        font_centered(page_w * 0.5F, page_h - 16.0F * scalef, 16.0F,
+                      "Store");
+        /* The window, in the mouse's own coordinates. */
+        float w = fminf(page_w - 64.0F, 720.0F);
+        float h = fmaxf(220.0F, page_h - 110.0F);
+        float wx = (page_w - w) * 0.5F;
+        float wy = (page_h - h) * 0.5F;
+        td_store_win[0] = wx;
+        td_store_win[1] = wy;
+        td_store_win[2] = w;
+        td_store_win[3] = h;
+        char purse[32];
+        snprintf(purse, sizeof(purse), "ZC %d", (int)td_store->zedcred);
+        font_centered(wx + w - 56.0F, page_h - (wy + 6.0F), 16.0F, purse);
+        /* The tabs, one shelf a tab. */
+        float tab_y = wy + 30.0F;
+        for(int tab = 0; tab < SMOKE_STORE_CATEGORIES; ++tab) {
+                float tx = wx + 16.0F + tab * 150.0F;
+                const char* tab_name = tab == 0 ? "Weapons" :
+                        tab == 1 ? "Perks" : "Core";
+                td_store_tab_rects[tab][0] = tx;
+                td_store_tab_rects[tab][1] = tab_y;
+                td_store_tab_rects[tab][2] = 138.0F;
+                td_store_tab_rects[tab][3] = 24.0F;
+                if(tab == td_store_tab)
+                        glColor3ub(ar, ag, ab);
+                font_centered(tx + 69.0F, page_h - (tab_y + 4.0F), 16.0F,
+                              (char*)tab_name);
+                glColor3ub(255, 255, 255);
+        }
+        /* The cards of the standing shelf. */
+        td_store_buy_count = 0;
+        float cards_top = wy + 64.0F;
+        float cards_bottom = wy + h - 34.0F;
+        float cards_gl_top = page_h - cards_top;
+        float cards_gl_bottom = page_h - cards_bottom;
+        float row_h = 50.0F;
+        float y_row = cards_top - td_store_scroll;
+        float used = 0.0F;
+        for(int i = 0; i < smoke_ext_store_count(); ++i) {
+                const struct smoke_store_item* it = smoke_ext_store_item(i);
+                if(!it || it->category != td_store_tab)
+                        continue;
+                bool visible = y_row + row_h >= cards_top && y_row <= cards_bottom;
+                if(visible) {
+                        int level = td_store_level(td_store, i);
+                        int price = td_store_price(td_store, i);
+                        char price_text[24];
+                        char own_text[24];
+                        if(price == 0)
+                                snprintf(price_text, sizeof(price_text), "Free");
+                        else
+                                snprintf(price_text, sizeof(price_text), "%d ZC", price);
+                        if(level == 1)
+                                snprintf(own_text, sizeof(own_text), "Owned");
+                        else if(level > 1)
+                                snprintf(own_text, sizeof(own_text), "Owned x%d", level);
+                        else
+                                own_text[0] = '\0';
+                        if(level > 0)
+                                glColor3ub(ar, ag, ab);
+                        font_render(wx + 16.0F, page_h - (y_row + 4.0F), 16.0F,
+                                    it->name);
+                        glColor3ub(255, 255, 255);
+                        font_render(wx + w - 170.0F, page_h - (y_row + 4.0F),
+                                    16.0F, price_text);
+                        if(own_text[0])
+                                font_render(wx + w - 170.0F,
+                                            page_h - (y_row + 22.0F), 16.0F,
+                                            own_text);
+                        /* The description wraps like the page's own words. */
+                        float desc_y = page_h - (y_row + 22.0F);
+                        td_page_line(it->desc, strlen(it->desc), wx + 16.0F,
+                                     w - 210.0F, &desc_y, cards_gl_top,
+                                     cards_gl_bottom);
+                        /* The Buy button of a card not owned yet. */
+                        if(level == 0 && td_store_buy_count < SMOKE_STORE_CATALOG) {
+                                td_store_buy_item[td_store_buy_count] = i;
+                                td_store_buy_rects[td_store_buy_count][0] = wx + w - 74.0F;
+                                td_store_buy_rects[td_store_buy_count][1] = y_row + 13.0F;
+                                td_store_buy_rects[td_store_buy_count][2] = 58.0F;
+                                td_store_buy_rects[td_store_buy_count][3] = 24.0F;
+                                td_store_buy_count++;
+                                font_centered(wx + w - 45.0F,
+                                               page_h - (y_row + 17.0F), 16.0F,
+                                               "[ Buy ]");
+                        }
+                }
+                y_row += row_h;
+                used += row_h;
+        }
+        /* The wheel's scroll clamps to the cards the shelf holds. */
+        float shelf_h = cards_bottom - cards_top;
+        if(used < shelf_h)
+                td_store_scroll = 0.0F;
+        else if(td_store_scroll > used - shelf_h)
+                td_store_scroll = used - shelf_h;
+        font_centered(page_w * 0.5F, 26.0F, 16.0F,
+                      "Any key closes. The wheel turns the shelf.");
+}
 static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         if(local_player_id < 0 || local_player_id >= PLAYERS_MAX)
                 return; /* no valid local player to render a HUD for */
@@ -2275,7 +2509,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         /* A server's menu may be open on a context the client's own has no pies
            for, so only the built-in menu is dropped on death or spectating. */
         if(pie_menu_opened() && (!network_connected || !network_logged_in || network_map_transfer
-           || show_exit || cp_open || td_intro_open || chat_input_mode != CHAT_NO_INPUT || screen_current != SCREEN_NONE
+           || show_exit || cp_open || td_intro_open || td_store_open || chat_input_mode != CHAT_NO_INPUT || screen_current != SCREEN_NONE
            || demo_is_playing()
            || (!pie_menu_server_menu()
                && (players[local_player_id].team == TEAM_SPECTATOR || camera_mode == CAMERAMODE_SPECTATOR
@@ -3762,6 +3996,7 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
         demo_playback_render_overlay(scalef);
         pie_menu_draw();
         hud_td_render(scalef);
+        td_store_render(scalef);
 }
 
 static void hud_ingame_scroll(double yoffset) {
@@ -3771,6 +4006,13 @@ static void hud_ingame_scroll(double yoffset) {
         if(td_intro_open) {
                 td_intro_scroll -= (float)yoffset * 20.0F;
                 if(td_intro_scroll < 0.0F) td_intro_scroll = 0.0F;
+                return;
+        }
+        /* The store shelf borrows the wheel the same way. */
+        if(td_store_open) {
+                td_store_scroll -= (float)yoffset * 30.0F;
+                if(td_store_scroll < 0.0F)
+                        td_store_scroll = 0.0F;
                 return;
         }
         /* While the chat input is open, the scroll wheel pages through the
@@ -3915,6 +4157,12 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                 if(action == WINDOW_PRESS) td_intro_close();
                 return;
         }
+        /* The store window owns the mouse: its tabs, its cards, the close. */
+        if(td_store_open) {
+                if(action == WINDOW_PRESS)
+                        td_store_click((float)x, (float)y);
+                return;
+        }
         if(pie_menu_opened() && (chat_input_mode != CHAT_NO_INPUT || show_exit || cp_open
            || screen_current != SCREEN_NONE)) pie_menu_close(false);
         /* The menu owns attack buttons: click to use a slice, right-click to
@@ -4024,6 +4272,23 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
         }
         if(button == WINDOW_MOUSE_MMB) {
                 button_map[2] = (action == WINDOW_PRESS);
+                /* XRspades' own reading of the middle click: near the
+                   core the wheel opens the store instead. */
+                if(action == WINDOW_PRESS && !td_store_open
+                   && camera_mode == CAMERAMODE_FPS && screen_current == SCREEN_NONE
+                   && !show_exit && !cp_open && chat_input_mode == CHAT_NO_INPUT
+                   && !demo_is_playing() && local_player_id >= 0
+                   && local_player_id < PLAYERS_MAX && players[local_player_id].alive) {
+                        const struct smoke_store* td_store = smoke_ext_store();
+                        if(td_store && td_store_near_core(td_store)) {
+                                td_store_open = true;
+                                td_store_tab = SMOKE_STORE_GUNS;
+                                td_store_scroll = 0.0F;
+                                button_map[0] = button_map[1] = button_map[2] = 0;
+                                window_mousemode(WINDOW_CURSOR_ENABLED);
+                                return;
+                        }
+                }
         }
         if(camera_mode == CAMERAMODE_BODYVIEW && button == WINDOW_MOUSE_MMB && action == WINDOW_PRESS) {
                 hud_switch_next_player();
@@ -4194,6 +4459,12 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
         /* The mode's page owns the keyboard: any key closes it. */
         if(td_intro_open) {
                 if(action == WINDOW_PRESS) td_intro_close();
+                return;
+        }
+        /* The store window owns the keyboard: any key closes it. */
+        if(td_store_open) {
+                if(action == WINDOW_PRESS)
+                        td_store_close();
                 return;
         }
         if(key == WINDOW_KEY_TEAM_OVERLAY) {

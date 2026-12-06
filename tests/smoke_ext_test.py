@@ -1398,6 +1398,158 @@ int main(void) {
                     '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
+    # The store's cards: the catalogue stands, the pak's words override,
+    # a line the catalogue does not know is passed over.
+    harness = r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common.h"
+#include "log.h"
+#include "file.h"
+#include "smoke_ext_store.h"
+
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+int main(void) {
+    stub_file = "# a comment the shelf passes over\r\n"
+        "smg | SMG | Fast and light. | 20\r\n"
+        "unknown | Nothing | The catalogue does not know it. | 1\r\n"
+        "hp1 | Tough skin I | +25 max health. | 15\r\n"
+        "rifle_dmg1 | Rifle: heavy round | +1 damage band, rifle.\r\n";
+    assert(smoke_ext_store_count() == 38);
+    const struct smoke_store_item* it = smoke_ext_store_item(0);
+    assert(it && strcmp(it->sku, "rifle") == 0);
+    assert(strcmp(it->name, "Rifle") == 0);
+    assert(it->desc[0] == '\0');
+    assert(it->category == SMOKE_STORE_GUNS);
+    assert(it->price == 0);
+    it = smoke_ext_store_item(1);
+    assert(it && strcmp(it->sku, "smg") == 0);
+    assert(strcmp(it->name, "SMG") == 0);
+    assert(strcmp(it->desc, "Fast and light.") == 0);
+    assert(it->price == 20);
+    it = smoke_ext_store_item(11);
+    assert(it && strcmp(it->sku, "hp1") == 0);
+    assert(strcmp(it->desc, "+25 max health.") == 0);
+    assert(it->category == SMOKE_STORE_PERKS);
+    it = smoke_ext_store_item(3);
+    assert(it && strcmp(it->name, "Rifle: heavy round") == 0);
+    assert(it->price == 25); /* the price field left out stands */
+    it = smoke_ext_store_item(18);
+    assert(it && strcmp(it->sku, "repair") == 0);
+    assert(it->category == SMOKE_STORE_CORE);
+    it = smoke_ext_store_item(22);
+    assert(it && strcmp(it->sku, "turret1") == 0);
+    assert(it->category == SMOKE_STORE_CORE);
+    it = smoke_ext_store_item(25);
+    assert(it && strcmp(it->sku, "rifle_lvl1") == 0);
+    assert(it->category == SMOKE_STORE_GUNS);
+    it = smoke_ext_store_item(37);
+    assert(it && strcmp(it->sku, "smg_lvl4") == 0);
+    assert(it->category == SMOKE_STORE_GUNS);
+    assert(smoke_ext_store_item(38) == NULL && smoke_ext_store_item(-1) == NULL);
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode store: 3 cards read from store/items.txt") == 0);
+    puts("Mode store cards tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_cards_test.c'
+    exe = Path(d) / 'store_cards_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_store.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # Without a pak the catalogue stands on its own.
+    harness = r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common.h"
+#include "log.h"
+#include "file.h"
+#include "smoke_ext_store.h"
+
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+int main(void) {
+    assert(smoke_ext_store_count() == 38);
+    const struct smoke_store_item* it = smoke_ext_store_item(0);
+    assert(it && strcmp(it->sku, "rifle") == 0);
+    assert(strcmp(it->name, "Rifle") == 0);
+    assert(it->desc[0] == '\0');
+    assert(it->price == 0);
+    it = smoke_ext_store_item(35);
+    assert(it && strcmp(it->sku, "rpg") == 0);
+    assert(strcmp(it->name, "RPG-7") == 0);
+    assert(it->price == 120);
+    assert(smoke_ext_store_item(-1) == NULL);
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode store: no store/items.txt, the catalogue stands") == 0);
+    puts("Mode store without a pak tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_cards_missing_test.c'
+    exe = Path(d) / 'store_cards_missing_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_store.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
 # The outfit phase wires into the player chain like the phases before it:
 # the picks go through the helper, the corpse keeps the outfit it died
 # in, the handlers store raw ids, and the boss kick lands on the local
@@ -1485,3 +1637,25 @@ assert 'smoke_ext_outfits_intro_head(const char* name);' in outfits_h3
 assert 'glx_use_default_shader();' in hud_c3
 assert 'glx_batch2d_flush();' in hud_c3
 assert 'kv6_render(head, 0);' in hud_c3
+
+
+# The store's window: the pak's cards, the wire's prices, /buy to the server.
+store_h2 = (root / 'src/smoke_ext_store.h').read_text()
+assert '#define SMOKE_STORE_CATALOG 38' in store_h2
+assert 'SMOKE_STORE_GUNS = 0' in store_h2
+store_c2 = (root / 'src/smoke_ext_store.c').read_text()
+assert 'store/items.txt' in store_c2
+assert 'Mode store: %d cards read from store/items.txt' in store_c2
+assert 'Mode store: no store/items.txt, the catalogue stands' in store_c2
+hud_c4 = (root / 'src/hud.c').read_text()
+assert '#include "smoke_ext_store.h"' in hud_c4
+assert 'td_store_render(scalef);' in hud_c4
+assert 'static bool td_store_near_core(' in hud_c4
+assert 'td_store_near_core(td_store)' in hud_c4
+assert '"/buy %s"' in hud_c4
+assert 'network_send_chat(CHAT_ALL, cmd);' in hud_c4
+assert 'td_store_open || chat_input_mode != CHAT_NO_INPUT' in hud_c4
+assert 'td_store_click((float)x, (float)y);' in hud_c4
+assert 'td_store_close();' in hud_c4
+cmake6 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_store.c' in cmake6
