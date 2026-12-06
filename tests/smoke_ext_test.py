@@ -1085,6 +1085,12 @@ struct kv6_t {
     int voxel_count;
     float scale;
 };
+/* The stock guns the dresses take their scale from. */
+extern struct kv6_t model_semi;
+extern struct kv6_t model_smg;
+extern struct kv6_t model_shotgun;
+extern struct kv6_t model_spade;
+extern struct kv6_t model_grenade;
 int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);
 #endif
 ''')
@@ -1565,7 +1571,8 @@ static size_t put_store(uint8_t* p, const uint8_t* owned, int owned_count) {
     p[n++] = (uint8_t)owned_count;
     for(int k = 0; k < owned_count; ++k) { p[n++] = owned[2 * k]; p[n++] = owned[2 * k + 1]; }
     p[n++] = 0; /* no prices */
-    p[n++] = 0; p[n++] = 0; p[n++] = 0; p[n++] = 0; /* the core's cell */
+    p[n++] = 0; p[n++] = 0; p[n++] = 0; p[n++] = 0; /* the core's x and y */
+    p[n++] = 0; p[n++] = 0; /* the core's top and ground */
     return n;
 }
 
@@ -1675,6 +1682,7 @@ int main(void) {
                     '-include', str(stub / 'common.h'),
                     '-include', str(stub / 'file.h'),
                     '-include', str(stub / 'log.h'),
+                    '-include', str(stub / 'model.h'),
                     str(c), str(root / 'src/smoke_ext_store.c'),
                     str(root / 'src/smoke_ext.c'),
                     '-o', str(exe)], check=True)
@@ -1758,6 +1766,7 @@ int main(void) {
                     '-include', str(stub / 'common.h'),
                     '-include', str(stub / 'file.h'),
                     '-include', str(stub / 'log.h'),
+                    '-include', str(stub / 'model.h'),
                     str(c), str(root / 'src/smoke_ext_store.c'),
                     str(root / 'src/smoke_ext.c'),
                     '-o', str(exe)], check=True)
