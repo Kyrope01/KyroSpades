@@ -1509,6 +1509,7 @@ int main(void) {
 #include "log.h"
 #include "file.h"
 #include "smoke_ext.h"
+#include "model.h"
 #include "smoke_ext_store.h"
 
 static char log_last[160];
@@ -1691,6 +1692,7 @@ int main(void) {
 #include "common.h"
 #include "log.h"
 #include "file.h"
+#include "model.h"
 #include "smoke_ext_store.h"
 
 static char log_last[160];
