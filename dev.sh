@@ -82,7 +82,8 @@ if [ -f "$store_src/intro.txt" ]; then
         echo "store texts copied from $store_src"
 else
         echo "!! no store texts under $store_src" >&2
-        echo "!! set STORE_ASSETS or the mode intro stays hidden" fi
+        echo "!! set STORE_ASSETS or the mode intro stays hidden" >&2
+fi
 
 # The shelf's dresses: the weapon models the cards stand for, copied
 # from the local XRspades checkout every run, never git. MODS_ASSETS
