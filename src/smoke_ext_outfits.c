@@ -56,6 +56,7 @@ static const int stand_in[SMOKE_OUTFIT_PARTS] = {
 struct outfit_set {
     bool tried;
     struct kv6_t parts[SMOKE_OUTFIT_PARTS];
+    struct kv6_t spade, pickaxe; /* the set's own held tools */
 };
 
 static struct outfit_set sets[sizeof(set_folders) / sizeof(*set_folders)];
@@ -72,6 +73,13 @@ static void outfit_set_load(int idx) {
         snprintf(path, sizeof(path), "TowerDefense/kv6/Player/%s/%s", set_folders[idx], part_files[i]);
         kv6_reload(&set->parts[i], path, 0.1F);
     }
+    /* The held tools ride the folder too, at the stock tool's scale:
+       the spade the set digs with, the pickaxe its bash. */
+    char tool[96];
+    snprintf(tool, sizeof(tool), "TowerDefense/kv6/Player/%s/Spade.kv6", set_folders[idx]);
+    kv6_reload(&set->spade, tool, 0.05F);
+    snprintf(tool, sizeof(tool), "TowerDefense/kv6/Player/%s/Pickaxe.kv6", set_folders[idx]);
+    kv6_reload(&set->pickaxe, tool, 0.05F);
     /* One line in the log names what the folder gave: a set that loaded
        nothing falls back part by part. */
     int parts = 0;
@@ -111,6 +119,21 @@ struct kv6_t* smoke_ext_outfits_part(unsigned char outfit, int player_id, int pa
     if(outfit == 1 && undead->voxels)
         return undead;
     return usual;
+}
+
+/* The outfit's own held spade: the set's file first, its pickaxe in
+   the file's place, then nothing, and the caller stands the usual
+   tool in. */
+struct kv6_t* smoke_ext_outfits_tool(unsigned char outfit, int player_id) {
+    struct outfit_set* set = outfit_set_for(outfit, player_id);
+    if(!set)
+        return NULL;
+    outfit_set_load((int)(set - sets));
+    if(set->spade.voxels)
+        return &set->spade;
+    if(set->pickaxe.voxels)
+        return &set->pickaxe;
+    return NULL;
 }
 
 /* One special's head for the mode's own page: the skin folder its

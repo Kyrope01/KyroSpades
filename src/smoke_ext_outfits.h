@@ -28,6 +28,11 @@ enum smoke_outfit_part {
 struct kv6_t* smoke_ext_outfits_part(unsigned char outfit, int player_id, int part,
                                      struct kv6_t* undead, struct kv6_t* usual);
 
+/* The outfit's own held spade: the set's Spade.kv6, then its
+   Pickaxe.kv6, then NULL for the usual tool. The zombies dig with
+   their own tools, whatever the store dressed. */
+struct kv6_t* smoke_ext_outfits_tool(unsigned char outfit, int player_id);
+
 /* One special's head for the mode's own page: the skin folder its
    name points at, or NULL when the pak gives it none. */
 struct kv6_t* smoke_ext_outfits_intro_head(const char* name);

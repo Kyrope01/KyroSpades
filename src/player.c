@@ -50,6 +50,7 @@
 #include "lighting.h"
 #include "flashlight_ext.h"
 #include "smoke_ext_outfits.h"
+#include "smoke_ext_store.h"
 #include <math.h>
 #include "cameracontroller.h"
 bool player_team_is_zombie(unsigned char team) {
@@ -2079,7 +2080,16 @@ void player_render(struct Player* p, int id) {
 		glDisable(GL_DEPTH_TEST);
 	}
 	switch(p->held_item) {
-		case TOOL_SPADE: kv6_render(&model_spade, p->team); break;
+		/* The zombie outfits dig with their own tools, whatever the
+		   store dressed; the tiers the wire says the local player
+		   owns dress the guns in their hands, the stock shape until
+		   then. */
+		case TOOL_SPADE: {
+			struct kv6_t* tool = smoke_ext_outfits_tool(p->outfit, id);
+			if(!tool && id == local_player_id)
+				tool = smoke_ext_store_dress(3);
+			kv6_render(tool ? tool : &model_spade, p->team);
+		} break;
 		case TOOL_BLOCK:
 			model_block.red = p->block.red / 255.0F;
 			model_block.green = p->block.green / 255.0F;
@@ -2089,13 +2099,29 @@ void player_render(struct Player* p, int id) {
 		case TOOL_GUN:
 			if(!hide_ads_viewmodel) {
 				switch(p->weapon) {
-					case WEAPON_RIFLE: kv6_render(&model_semi, p->team); break;
-					case WEAPON_SMG: kv6_render(&model_smg, p->team); break;
-					case WEAPON_SHOTGUN: kv6_render(&model_shotgun, p->team); break;
+					case WEAPON_RIFLE: {
+						struct kv6_t* dress = id == local_player_id
+							? smoke_ext_store_dress(0) : NULL;
+						kv6_render(dress ? dress : &model_semi, p->team);
+					} break;
+					case WEAPON_SMG: {
+						struct kv6_t* dress = id == local_player_id
+							? smoke_ext_store_dress(1) : NULL;
+						kv6_render(dress ? dress : &model_smg, p->team);
+					} break;
+					case WEAPON_SHOTGUN: {
+						struct kv6_t* dress = id == local_player_id
+							? smoke_ext_store_dress(2) : NULL;
+						kv6_render(dress ? dress : &model_shotgun, p->team);
+					} break;
 				}
 			}
 			break;
-		case TOOL_GRENADE: kv6_render(&model_grenade, p->team); break;
+		case TOOL_GRENADE: {
+			struct kv6_t* dress = id == local_player_id
+				? smoke_ext_store_dress(4) : NULL;
+			kv6_render(dress ? dress : &model_grenade, p->team);
+		} break;
 	}
 	if(esp_active && render_fpv) {
 		glEnable(GL_DEPTH_TEST);

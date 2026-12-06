@@ -2255,13 +2255,11 @@ static void hud_td_render(float scalef) {
    server's prices. A middle click by the core stands it up, a Buy
    asks the server with /buy, and any key closes it. */
 static bool td_store_open = false;
-static int td_store_tab = SMOKE_STORE_GUNS;
 static float td_store_scroll = 0.0F;
 
 /* The window's own memory of where it drew its parts, in the mouse's
    own coordinates, y down from the screen's top. */
 static float td_store_win[4];
-static float td_store_tab_rects[SMOKE_STORE_CATEGORIES][4];
 static float td_store_buy_rects[SMOKE_STORE_CATALOG][4];
 static int td_store_buy_item[SMOKE_STORE_CATALOG];
 static int td_store_buy_count = 0;
@@ -2328,16 +2326,6 @@ static void td_store_click(float x, float y) {
                 td_store_close();
                 return;
         }
-        for(int tab = 0; tab < SMOKE_STORE_CATEGORIES; ++tab) {
-                if(x >= td_store_tab_rects[tab][0]
-                   && y >= td_store_tab_rects[tab][1]
-                   && x <= td_store_tab_rects[tab][0] + td_store_tab_rects[tab][2]
-                   && y <= td_store_tab_rects[tab][1] + td_store_tab_rects[tab][3]) {
-                        td_store_tab = tab;
-                        td_store_scroll = 0.0F;
-                        return;
-                }
-        }
         for(int k = 0; k < td_store_buy_count; ++k) {
                 if(x >= td_store_buy_rects[k][0]
                    && y >= td_store_buy_rects[k][1]
@@ -2397,25 +2385,11 @@ static void td_store_render(float scalef) {
         char purse[32];
         snprintf(purse, sizeof(purse), "ZC %d", (int)td_store->zedcred);
         font_centered(wx + w - 56.0F, page_h - (wy + 6.0F), 16.0F, purse);
-        /* The tabs, one shelf a tab. */
-        float tab_y = wy + 30.0F;
-        for(int tab = 0; tab < SMOKE_STORE_CATEGORIES; ++tab) {
-                float tx = wx + 16.0F + tab * 150.0F;
-                const char* tab_name = tab == 0 ? "Weapons" :
-                        tab == 1 ? "Perks" : "Core";
-                td_store_tab_rects[tab][0] = tx;
-                td_store_tab_rects[tab][1] = tab_y;
-                td_store_tab_rects[tab][2] = 138.0F;
-                td_store_tab_rects[tab][3] = 24.0F;
-                if(tab == td_store_tab)
-                        glColor3ub(ar, ag, ab);
-                font_centered(tx + 69.0F, page_h - (tab_y + 4.0F), 16.0F,
-                              (char*)tab_name);
-                glColor3ub(255, 255, 255);
-        }
-        /* The cards of the standing shelf. */
+        /* The cards of the standing shelf: the weapon tiers alone, one
+           shelf, no tabs - the perks and the core keep their wire
+           places without a card. */
         td_store_buy_count = 0;
-        float cards_top = wy + 64.0F;
+        float cards_top = wy + 30.0F;
         float cards_bottom = wy + h - 34.0F;
         float cards_gl_top = page_h - cards_top;
         float cards_gl_bottom = page_h - cards_bottom;
@@ -2424,7 +2398,7 @@ static void td_store_render(float scalef) {
         float used = 0.0F;
         for(int i = 0; i < smoke_ext_store_count(); ++i) {
                 const struct smoke_store_item* it = smoke_ext_store_item(i);
-                if(!it || it->category != td_store_tab)
+                if(!it || !it->shown)
                         continue;
                 bool visible = y_row + row_h >= cards_top && y_row <= cards_bottom;
                 if(visible) {
@@ -2442,9 +2416,16 @@ static void td_store_render(float scalef) {
                                 snprintf(own_text, sizeof(own_text), "Owned x%d", level);
                         else
                                 own_text[0] = '\0';
+                        /* The card's square: the tier's own model, the
+                           head's recipe borrowed for the shelf. */
+                        struct kv6_t* thumb = smoke_ext_store_thumb(i);
+                        if(thumb)
+                                td_head_render(thumb, wx + 12.0F,
+                                               page_h - y_row - 3.0F, 44.0F);
+                        float text_x = thumb ? wx + 68.0F : wx + 16.0F;
                         if(level > 0)
                                 glColor3ub(ar, ag, ab);
-                        font_render(wx + 16.0F, page_h - (y_row + 4.0F), 16.0F,
+                        font_render(text_x, page_h - (y_row + 4.0F), 16.0F,
                                     it->name);
                         glColor3ub(255, 255, 255);
                         font_render(wx + w - 170.0F, page_h - (y_row + 4.0F),
@@ -2455,9 +2436,9 @@ static void td_store_render(float scalef) {
                                             own_text);
                         /* The description wraps like the page's own words. */
                         float desc_y = page_h - (y_row + 22.0F);
-                        td_page_line(it->desc, strlen(it->desc), wx + 16.0F,
-                                     w - 210.0F, &desc_y, cards_gl_top,
-                                     cards_gl_bottom);
+                        td_page_line(it->desc, strlen(it->desc), text_x,
+                                     w - 210.0F - (text_x - wx), &desc_y,
+                                     cards_gl_top, cards_gl_bottom);
                         /* The Buy button of a card not owned yet. */
                         if(level == 0 && td_store_buy_count < SMOKE_STORE_CATALOG) {
                                 td_store_buy_item[td_store_buy_count] = i;
@@ -4282,7 +4263,6 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                         const struct smoke_store* td_store = smoke_ext_store();
                         if(td_store && td_store_near_core(td_store)) {
                                 td_store_open = true;
-                                td_store_tab = SMOKE_STORE_GUNS;
                                 td_store_scroll = 0.0F;
                                 button_map[0] = button_map[1] = button_map[2] = 0;
                                 window_mousemode(WINDOW_CURSOR_ENABLED);
@@ -4493,7 +4473,6 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                                 const struct smoke_store* td_store = smoke_ext_store();
                                 if(td_store && td_store_near_core(td_store)) {
                                         td_store_open = true;
-                                        td_store_tab = SMOKE_STORE_GUNS;
                                         td_store_scroll = 0.0F;
                                         button_map[0] = button_map[1] = button_map[2] = 0;
                                         local_player_drag_active = 0;

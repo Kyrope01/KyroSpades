@@ -2,7 +2,9 @@
    TowerDefense/store/items.txt may reword it. A line reads "sku | name |
    description | price", a line whose sku the catalogue does not
    know is passed over, a field a line leaves out falls back to the
-   catalogue's default.
+   catalogue's default. The shelf puts up the weapon tiers alone, but
+   every wire index keeps its place; the dresses a class wears and the
+   squares the cards stand in come from the same table.
  */
 
 #include <stdbool.h>
@@ -13,59 +15,71 @@
 #include "common.h"
 #include "log.h"
 #include "file.h"
+#include "model.h"
+#include "smoke_ext.h"
 #include "smoke_ext_store.h"
 
 struct store_card {
     const char* sku;
     const char* label;
+    const char* desc;
     unsigned char category;
+    unsigned char shown;
     short price;
+    const char* model; /* under TowerDefense/kv6/WeaponMods/, or NULL */
 };
 
-/* The catalogue, the wire's own indices: StoreCatalog.h's shape. */
+/* The catalogue, the wire's own indices: StoreCatalog.h's shape. The
+   shown flag marks the weapon tiers the window puts up; the rest keep
+   their wire places, bought and priced, without a card. */
 static const struct store_card store_cards[SMOKE_STORE_CATALOG] = {
-{"rifle", "Rifle", SMOKE_STORE_GUNS, 0},
-{"smg", "SMG", SMOKE_STORE_GUNS, 20},
-{"shotgun", "Shotgun", SMOKE_STORE_GUNS, 30},
-{"rifle_dmg1", "Rifle: heavy round", SMOKE_STORE_PERKS, 25},
-{"rifle_dmg2", "Rifle: heaviest", SMOKE_STORE_PERKS, 40},
-{"smg_dmg1", "SMG: heavy round", SMOKE_STORE_PERKS, 30},
-{"smg_dmg2", "SMG: heaviest", SMOKE_STORE_PERKS, 45},
-{"shotgun_dmg1", "Shotgun: buck shot", SMOKE_STORE_PERKS, 35},
-{"shotgun_dmg2", "Shotgun: slug", SMOKE_STORE_PERKS, 50},
-{"ammo", "Ammo refill", SMOKE_STORE_PERKS, 5},
-{"grenades", "Grenade", SMOKE_STORE_PERKS, 6},
-{"hp1", "Tough skin I", SMOKE_STORE_PERKS, 15},
-{"hp2", "Tough skin II", SMOKE_STORE_PERKS, 25},
-{"hp3", "Tough skin III", SMOKE_STORE_PERKS, 40},
-{"speed1", "Light feet I", SMOKE_STORE_PERKS, 20},
-{"speed2", "Light feet II", SMOKE_STORE_PERKS, 35},
-{"health", "Field dressing", SMOKE_STORE_PERKS, 8},
-{"blocks", "Block bundle", SMOKE_STORE_PERKS, 4},
-{"repair", "Patch the core", SMOKE_STORE_CORE, 12},
-{"core_hp1", "Core plating I", SMOKE_STORE_CORE, 18},
-{"core_hp2", "Core plating II", SMOKE_STORE_CORE, 30},
-{"core_hp3", "Core plating III", SMOKE_STORE_CORE, 50},
-{"turret1", "Sentry: SMG", SMOKE_STORE_CORE, 5},
-{"turret2", "Sentry: MG", SMOKE_STORE_CORE, 10},
-{"turret3", "Sentry: Minigun", SMOKE_STORE_CORE, 30},
-{"rifle_lvl1", "M14 Battle Rifle", SMOKE_STORE_GUNS, 0},
-{"rifle_lvl2", "Ballista", SMOKE_STORE_GUNS, 100},
-{"rifle_lvl3", "Rifolver", SMOKE_STORE_GUNS, 150},
-{"smg_lvl1", "MP5K", SMOKE_STORE_GUNS, 0},
-{"smg_lvl2", "AK-47", SMOKE_STORE_GUNS, 100},
-{"smg_lvl3", "M4 Magpul", SMOKE_STORE_GUNS, 150},
-{"shotgun_lvl2", "SPAS-12", SMOKE_STORE_GUNS, 60},
-{"shotgun_lvl3", "Remington", SMOKE_STORE_GUNS, 120},
-{"spade_lvl2", "Bastard Sword", SMOKE_STORE_GUNS, 30},
-{"spade_lvl3", "Lightsaber", SMOKE_STORE_GUNS, 60},
-{"rpg", "RPG-7", SMOKE_STORE_GUNS, 120},
-{"rifle_lvl4", "SV99 Forest Camo", SMOKE_STORE_GUNS, 200},
-{"smg_lvl4", "M134 Minigun", SMOKE_STORE_GUNS, 200}
+{"rifle", "Rifle", "", SMOKE_STORE_GUNS, 0, 0, NULL},
+{"smg", "SMG", "", SMOKE_STORE_GUNS, 0, 20, NULL},
+{"shotgun", "Shotgun", "", SMOKE_STORE_GUNS, 0, 30, NULL},
+{"rifle_dmg1", "Rifle: heavy round", "", SMOKE_STORE_PERKS, 0, 25, NULL},
+{"rifle_dmg2", "Rifle: heaviest", "", SMOKE_STORE_PERKS, 0, 40, NULL},
+{"smg_dmg1", "SMG: heavy round", "", SMOKE_STORE_PERKS, 0, 30, NULL},
+{"smg_dmg2", "SMG: heaviest", "", SMOKE_STORE_PERKS, 0, 45, NULL},
+{"shotgun_dmg1", "Shotgun: buck shot", "", SMOKE_STORE_PERKS, 0, 35, NULL},
+{"shotgun_dmg2", "Shotgun: slug", "", SMOKE_STORE_PERKS, 0, 50, NULL},
+{"ammo", "Ammo refill", "", SMOKE_STORE_PERKS, 0, 5, NULL},
+{"grenades", "Grenade", "", SMOKE_STORE_PERKS, 0, 6, NULL},
+{"hp1", "Tough skin I", "", SMOKE_STORE_PERKS, 0, 15, NULL},
+{"hp2", "Tough skin II", "", SMOKE_STORE_PERKS, 0, 25, NULL},
+{"hp3", "Tough skin III", "", SMOKE_STORE_PERKS, 0, 40, NULL},
+{"speed1", "Light feet I", "", SMOKE_STORE_PERKS, 0, 20, NULL},
+{"speed2", "Light feet II", "", SMOKE_STORE_PERKS, 0, 35, NULL},
+{"health", "Field dressing", "", SMOKE_STORE_PERKS, 0, 8, NULL},
+{"blocks", "Block bundle", "", SMOKE_STORE_PERKS, 0, 4, NULL},
+{"repair", "Patch the core", "", SMOKE_STORE_CORE, 0, 12, NULL},
+{"core_hp1", "Core plating I", "", SMOKE_STORE_CORE, 0, 18, NULL},
+{"core_hp2", "Core plating II", "", SMOKE_STORE_CORE, 0, 30, NULL},
+{"core_hp3", "Core plating III", "", SMOKE_STORE_CORE, 0, 50, NULL},
+{"turret1", "Sentry: SMG", "", SMOKE_STORE_CORE, 0, 5, NULL},
+{"turret2", "Sentry: MG", "", SMOKE_STORE_CORE, 0, 10, NULL},
+{"turret3", "Sentry: Minigun", "", SMOKE_STORE_CORE, 0, 30, NULL},
+{"rifle_lvl1", "M14 Battle Rifle", "", SMOKE_STORE_GUNS, 0, 0, NULL},
+{"rifle_lvl2", "Ballista", "Rifle, tier 2 of 4.", SMOKE_STORE_GUNS, 1, 100, "RifleLvl2/Weapon.kv6"},
+{"rifle_lvl3", "Rifolver", "Rifle, tier 3 of 4.", SMOKE_STORE_GUNS, 1, 250, "RifleLvl3/Weapon.kv6"},
+{"smg_lvl1", "MP5K", "", SMOKE_STORE_GUNS, 0, 0, NULL},
+{"smg_lvl2", "AK-47", "SMG, tier 2 of 4.", SMOKE_STORE_GUNS, 1, 100, "SMGLvl2/Weapon.kv6"},
+{"smg_lvl3", "M4 Magpul", "SMG, tier 3 of 4.", SMOKE_STORE_GUNS, 1, 250, "SMGLvl3/Weapon.kv6"},
+{"shotgun_lvl2", "SPAS-12", "Shotgun, tier 2 of 3.", SMOKE_STORE_GUNS, 1, 100, "ShotgunLvl2/Weapon.kv6"},
+{"shotgun_lvl3", "Remington", "Shotgun, tier 3 of 3.", SMOKE_STORE_GUNS, 1, 300, "ShotgunLvl3/Weapon.kv6"},
+{"spade_lvl2", "Bastard Sword", "Spade, tier 2 of 3.", SMOKE_STORE_GUNS, 1, 300, "SpadeLvl2/Spade.kv6"},
+{"spade_lvl3", "Lightsaber", "Spade, tier 3 of 3.", SMOKE_STORE_GUNS, 1, 600, "SpadeLvl3/Spade.kv6"},
+{"rpg", "RPG-7", "The grenade's own tier.", SMOKE_STORE_GUNS, 1, 400, "GrenadeRPG/Weapon.kv6"},
+{"rifle_lvl4", "SV99 Forest Camo", "Rifle, tier 4 of 4.", SMOKE_STORE_GUNS, 1, 500, "RifleLvl4/Weapon.kv6"},
+{"smg_lvl4", "M134 Minigun", "SMG, tier 4 of 4.", SMOKE_STORE_GUNS, 1, 500, "SMGLvl4/Weapon.kv6"}
 };
 
 static struct smoke_store_item store_items[SMOKE_STORE_CATALOG];
 static bool store_tried = false;
+
+/* The card squares' own models, one a card, loaded the first time the
+   window asks for them. */
+static struct kv6_t store_thumbs[SMOKE_STORE_CATALOG];
+static bool thumb_tried[SMOKE_STORE_CATALOG];
 
 static int store_find(const char* sku, size_t len) {
     int i;
@@ -149,8 +163,11 @@ static void store_load(void) {
         it->sku = store_cards[i].sku;
         store_copy(it->name, sizeof(it->name), store_cards[i].label,
                    strlen(store_cards[i].label));
+        store_copy(it->desc, sizeof(it->desc), store_cards[i].desc,
+                   strlen(store_cards[i].desc));
         it->category = store_cards[i].category;
         it->price = store_cards[i].price;
+        it->shown = store_cards[i].shown;
     }
     bytes = file_load_sized("TowerDefense/store/items.txt", &size);
     if(!bytes) {
@@ -193,4 +210,96 @@ const struct smoke_store_item* smoke_ext_store_item(int index) {
     if(index < 0 || index >= SMOKE_STORE_CATALOG)
         return NULL;
     return &store_items[index];
+}
+
+/* The card's square: the tier's own model from the pak's WeaponMods
+   tree, tried once, NULL when the pak gives none. */
+struct kv6_t* smoke_ext_store_thumb(int index) {
+    if(index < 0 || index >= SMOKE_STORE_CATALOG)
+        return NULL;
+    if(!store_tried)
+        store_load();
+    if(!thumb_tried[index]) {
+        thumb_tried[index] = true;
+        if(store_cards[index].model) {
+            char path[96];
+            snprintf(path, sizeof(path), "TowerDefense/kv6/WeaponMods/%s",
+                     store_cards[index].model);
+            kv6_reload(&store_thumbs[index], path, 0.1F);
+        }
+    }
+    return store_thumbs[index].voxels ? &store_thumbs[index] : NULL;
+}
+
+/* The dresses, one ladder rung a row: the wire index that owns it, the
+   class it dresses, the rung it is and the pak folder that carries it.
+   The tier 1 rungs are granted at spawn, so a class wears its floor
+   from the first breath; the shotgun and the spade climb from their
+   stock shape and the grenade has the one rung. */
+struct store_dress {
+    int index;
+    int gun;
+    int tier;
+    const char* folder;
+    const char* file;
+};
+
+static const struct store_dress store_dresses[] = {
+{25, 0, 1, "RifleLvl1", "Weapon.kv6"},
+{26, 0, 2, "RifleLvl2", "Weapon.kv6"},
+{27, 0, 3, "RifleLvl3", "Weapon.kv6"},
+{36, 0, 4, "RifleLvl4", "Weapon.kv6"},
+{28, 1, 1, "SMGLvl1", "Weapon.kv6"},
+{29, 1, 2, "SMGLvl2", "Weapon.kv6"},
+{30, 1, 3, "SMGLvl3", "Weapon.kv6"},
+{37, 1, 4, "SMGLvl4", "Weapon.kv6"},
+{31, 2, 2, "ShotgunLvl2", "Weapon.kv6"},
+{32, 2, 3, "ShotgunLvl3", "Weapon.kv6"},
+{33, 3, 2, "SpadeLvl2", "Spade.kv6"},
+{34, 3, 3, "SpadeLvl3", "Spade.kv6"},
+{35, 4, 1, "GrenadeRPG", "Weapon.kv6"}
+};
+
+static struct kv6_t dress_models[sizeof(store_dresses) / sizeof(*store_dresses)];
+static bool dress_tried[sizeof(store_dresses) / sizeof(*store_dresses)];
+
+/* The stock model a class falls back to, whose scale the dress wears. */
+static const struct kv6_t* dress_stock(int gun) {
+    switch(gun) {
+        case 0: return &model_semi;
+        case 1: return &model_smg;
+        case 2: return &model_shotgun;
+        case 3: return &model_spade;
+        default: return &model_grenade;
+    }
+}
+
+struct kv6_t* smoke_ext_store_dress(int gun) {
+    const struct smoke_store* store = smoke_ext_store();
+    if(!store || !store->received)
+        return NULL;
+    int best = -1;
+    for(size_t k = 0; k < sizeof(store_dresses) / sizeof(*store_dresses); ++k) {
+        if(store_dresses[k].gun != gun)
+            continue;
+        int owned = 0;
+        for(int j = 0; j < store->owned_count; ++j)
+            if(store->owned[j].index == (uint8_t)store_dresses[k].index
+               && store->owned[j].level >= 1)
+                owned = 1;
+        if(!owned)
+            continue;
+        if(best < 0 || store_dresses[k].tier > store_dresses[best].tier)
+            best = (int)k;
+    }
+    if(best < 0)
+        return NULL;
+    if(!dress_tried[best]) {
+        char path[96];
+        dress_tried[best] = true;
+        snprintf(path, sizeof(path), "TowerDefense/kv6/WeaponMods/%s/%s",
+                 store_dresses[best].folder, store_dresses[best].file);
+        kv6_reload(&dress_models[best], path, dress_stock(gun)->scale);
+    }
+    return dress_models[best].voxels ? &dress_models[best] : NULL;
 }

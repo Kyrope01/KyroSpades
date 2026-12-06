@@ -50,6 +50,16 @@ if [ -f "$skins_src/ZombieGrunt1/Head.kv6" ]; then
                                 cp -f "$skins_src/$d/$f" "$skins_dir/$d/$f"
                         fi
                 done
+                # The held tools ride the set's Tool folder in the checkout
+                # and the set's own root here: the spade the zombie digs
+                # with and the pickaxe it bashes with.
+                for f in Spade.kv6 Pickaxe.kv6; do
+                        if [ -f "$skins_src/$d/Tool/$f" ]; then
+                                cp -f "$skins_src/$d/Tool/$f" "$skins_dir/$d/$f"
+                        elif [ -f "$skins_src/$d/$f" ]; then
+                                cp -f "$skins_src/$d/$f" "$skins_dir/$d/$f"
+                        fi
+                done
         done
         echo "outfit models copied from $skins_src"
 else
