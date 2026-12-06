@@ -1918,6 +1918,18 @@ assert 'td_store_near_core(td_store)' in hud_c4
 # The single shelf: the tiers alone, no tabs, their squares drawn.
 assert 'td_store_tab' not in hud_c4
 assert 'if(!it || !it->shown)' in hud_c4
+# The shelf reads XRspades' own order: the class the player stands in
+# first, its rungs in tier order, then the grenade's dress, then the
+# spade's, and the other classes' rungs veiled and grey. A rung owned
+# stays off it, and only the standing class wears a Buy.
+assert 'static const int td_store_rungs[5][4]' in hud_c4
+assert 'td_store->weapon <= 2' in hud_c4
+assert 'if(td_store_level(td_store, i) >= 1)' in hud_c4
+assert 'bool greyed = td_store_group[s][1] != 0;' in hud_c4
+assert 'glColor4f(0.0F, 0.0F, 0.0F, 0.55F);' in hud_c4
+assert 'float row_h = 108.0F;' in hud_c4
+assert 'float thumb_h = 92.0F;' in hud_c4
+assert 'if(!greyed && td_store_buy_count' in hud_c4
 assert 'smoke_ext_store_thumb(i)' in hud_c4
 assert 'td_head_render(thumb,' in hud_c4
 assert '"/buy %s"' in hud_c4
@@ -1930,6 +1942,17 @@ assert "the store stands up in the pie's place" in hud_c4
 assert 'td_store_close();' in hud_c4
 cmake6 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_store.c' in cmake6
+
+# The mode's own voice - the store's verdicts, the waves' telling -
+# rides the system chat the KickReason packet carries from the
+# server's pseudo-player: the word stands in the chat, and only the
+# last of it becomes the disconnect notice.
+network_c3 = (root / 'src/network.c').read_text()
+chat_sys = network_c3[network_c3.index('case CHAT_SYSTEM:'):]
+chat_sys = chat_sys[:chat_sys.index('case CHAT_ALL:')]
+assert '// dont add message to chat' not in network_c3
+assert 'network_custom_reason[msg_len] = 0;' in chat_sys
+assert 'return;' not in chat_sys
 
 # The boss phase: the wire's balls drawn as their parts. The parse rides
 # the main parser, the models sit in the TowerDefense tree, and the

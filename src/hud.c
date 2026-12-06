@@ -2385,75 +2385,150 @@ static void td_store_render(float scalef) {
         char purse[32];
         snprintf(purse, sizeof(purse), "ZC %d", (int)td_store->zedcred);
         font_centered(wx + w - 56.0F, page_h - (wy + 6.0F), 16.0F, purse);
-        /* The cards of the standing shelf: the weapon tiers alone, one
-           shelf, no tabs - the perks and the core keep their wire
-           places without a card. */
+        /* The cards of the standing shelf, in the order XRspades reads
+           them: the class the player stands in first, its rungs in
+           tier order, then the grenade's dress, then the spade's, and
+           the other classes' rungs veiled and grey, for a player buys
+           only the class they stand in. A rung owned stays off the
+           shelf: a rung no card needs to say again. */
         td_store_buy_count = 0;
         float cards_top = wy + 30.0F;
         float cards_bottom = wy + h - 34.0F;
         float cards_gl_top = page_h - cards_top;
         float cards_gl_bottom = page_h - cards_bottom;
-        float row_h = 50.0F;
+        /* The rungs off the dress ladder's own table: gun 0 rifle,
+           1 SMG, 2 shotgun, 3 spade, 4 grenade, the tiers ascending. */
+        static const int td_store_rungs[5][4] = {
+                {26, 27, 36, -1}, /* rifle: Ballista, Rifolver, SV99 */
+                {29, 30, 37, -1}, /* SMG: AK-47, M4 Magpul, M134 */
+                {31, 32, -1, -1}, /* shotgun: SPAS-12, Remington */
+                {33, 34, -1, -1}, /* spade: Bastard Sword, Lightsaber */
+                {35, -1, -1, -1}  /* grenade: RPG-7 */
+        };
+        int my_gun = td_store->weapon <= 2 ? (int)td_store->weapon : -1;
+        int groups = 0;
+        int td_store_group[5][2];
+        if(my_gun >= 0) {
+                td_store_group[groups][0] = my_gun;
+                td_store_group[groups][1] = 0;
+                groups++;
+        }
+        td_store_group[groups][0] = 4; /* the grenade's dress */
+        td_store_group[groups][1] = 0;
+        groups++;
+        td_store_group[groups][0] = 3; /* the spade's */
+        td_store_group[groups][1] = 0;
+        groups++;
+        for(int g = 0; g <= 2; ++g) {
+                if(g == my_gun)
+                        continue;
+                td_store_group[groups][0] = g;
+                td_store_group[groups][1] = 1; /* another class's */
+                groups++;
+        }
+        float row_h = 108.0F;
+        float thumb_h = 92.0F;
+        float group_gap = 16.0F;
         float y_row = cards_top - td_store_scroll;
         float used = 0.0F;
-        for(int i = 0; i < smoke_ext_store_count(); ++i) {
-                const struct smoke_store_item* it = smoke_ext_store_item(i);
-                if(!it || !it->shown)
-                        continue;
-                bool visible = y_row + row_h >= cards_top && y_row <= cards_bottom;
-                if(visible) {
-                        int level = td_store_level(td_store, i);
-                        int price = td_store_price(td_store, i);
-                        char price_text[24];
-                        char own_text[24];
-                        if(price == 0)
-                                snprintf(price_text, sizeof(price_text), "Free");
-                        else
-                                snprintf(price_text, sizeof(price_text), "%d ZC", price);
-                        if(level == 1)
-                                snprintf(own_text, sizeof(own_text), "Owned");
-                        else if(level > 1)
-                                snprintf(own_text, sizeof(own_text), "Owned x%d", level);
-                        else
-                                own_text[0] = '\0';
-                        /* The card's square: the tier's own model, the
-                           head's recipe borrowed for the shelf. */
-                        struct kv6_t* thumb = smoke_ext_store_thumb(i);
-                        if(thumb)
-                                td_head_render(thumb, wx + 12.0F,
-                                               page_h - y_row - 3.0F, 44.0F);
-                        float text_x = thumb ? wx + 68.0F : wx + 16.0F;
-                        if(level > 0)
-                                glColor3ub(ar, ag, ab);
-                        font_render(text_x, page_h - (y_row + 4.0F), 16.0F,
-                                    it->name);
-                        glColor3ub(255, 255, 255);
-                        font_render(wx + w - 170.0F, page_h - (y_row + 4.0F),
-                                    16.0F, price_text);
-                        if(own_text[0])
-                                font_render(wx + w - 170.0F,
-                                            page_h - (y_row + 22.0F), 16.0F,
-                                            own_text);
-                        /* The description wraps like the page's own words. */
-                        float desc_y = page_h - (y_row + 22.0F);
-                        td_page_line(it->desc, strlen(it->desc), text_x,
-                                     w - 210.0F - (text_x - wx), &desc_y,
-                                     cards_gl_top, cards_gl_bottom);
-                        /* The Buy button of a card not owned yet. */
-                        if(level == 0 && td_store_buy_count < SMOKE_STORE_CATALOG) {
-                                td_store_buy_item[td_store_buy_count] = i;
-                                td_store_buy_rects[td_store_buy_count][0] = wx + w - 74.0F;
-                                td_store_buy_rects[td_store_buy_count][1] = y_row + 13.0F;
-                                td_store_buy_rects[td_store_buy_count][2] = 58.0F;
-                                td_store_buy_rects[td_store_buy_count][3] = 24.0F;
-                                td_store_buy_count++;
-                                font_centered(wx + w - 45.0F,
-                                               page_h - (y_row + 17.0F), 16.0F,
-                                               "[ Buy ]");
+        bool any_card = false;
+        for(int s = 0; s < groups; ++s) {
+                int gun = td_store_group[s][0];
+                bool greyed = td_store_group[s][1] != 0;
+                bool group_open = false;
+                for(int r = 0; r < 4; ++r) {
+                        int i = td_store_rungs[gun][r];
+                        if(i < 0)
+                                break;
+                        const struct smoke_store_item* it =
+                                smoke_ext_store_item(i);
+                        if(!it || !it->shown)
+                                continue;
+                        if(td_store_level(td_store, i) >= 1)
+                                continue; /* owned: off the shelf */
+                        /* The band of air above a group, the shelf's
+                           first card excepted. */
+                        if(!group_open && any_card) {
+                                y_row += group_gap;
+                                used += group_gap;
                         }
+                        group_open = true;
+                        any_card = true;
+                        bool visible = y_row + row_h >= cards_top
+                                       && y_row <= cards_bottom;
+                        if(visible) {
+                                int price = td_store_price(td_store, i);
+                                char price_text[24];
+                                if(price == 0)
+                                        snprintf(price_text,
+                                                 sizeof(price_text), "Free");
+                                else
+                                        snprintf(price_text,
+                                                 sizeof(price_text), "%d ZC",
+                                                 price);
+                                /* The card's square: the tier's own model,
+                                   the head's recipe borrowed for the shelf. */
+                                struct kv6_t* thumb = smoke_ext_store_thumb(i);
+                                if(thumb)
+                                        td_head_render(thumb, wx + 16.0F,
+                                                       page_h - y_row - 8.0F,
+                                                       thumb_h);
+                                /* Another class's rung stands veiled: seen
+                                   and not bought, not this player's to
+                                   buy. */
+                                if(thumb && greyed) {
+                                        glEnable(GL_BLEND);
+                                        glBlendFunc(GL_SRC_ALPHA,
+                                                    GL_ONE_MINUS_SRC_ALPHA);
+                                        glColor4f(0.0F, 0.0F, 0.0F, 0.55F);
+                                        texture_draw_empty(wx + 16.0F,
+                                                           page_h - y_row
+                                                           - 8.0F,
+                                                           thumb_h, thumb_h);
+                                        glDisable(GL_BLEND);
+                                }
+                                float text_x = thumb ? wx + 124.0F
+                                                     : wx + 16.0F;
+                                if(greyed)
+                                        glColor3ub(120, 120, 120);
+                                else
+                                        glColor3ub(255, 255, 255);
+                                font_render(text_x,
+                                            page_h - (y_row + 10.0F), 16.0F,
+                                            it->name);
+                                font_render(wx + w - 170.0F,
+                                            page_h - (y_row + 10.0F), 16.0F,
+                                            price_text);
+                                /* The description wraps like the page's own
+                                   words, grey to the greyed card. */
+                                float desc_y = page_h - (y_row + 32.0F);
+                                td_page_line(it->desc, strlen(it->desc),
+                                             text_x,
+                                             w - 210.0F - (text_x - wx),
+                                             &desc_y, cards_gl_top,
+                                             cards_gl_bottom);
+                                glColor3ub(255, 255, 255);
+                                /* The Buy button of a card not owned yet,
+                                   the veiled cards excepted. */
+                                if(!greyed && td_store_buy_count
+                                   < SMOKE_STORE_CATALOG) {
+                                        int slot = td_store_buy_count;
+                                        float* rect =
+                                                td_store_buy_rects[slot];
+                                        td_store_buy_item[slot] = i;
+                                        rect[0] = wx + w - 74.0F;
+                                        rect[1] = y_row + 42.0F;
+                                        rect[2] = 58.0F;
+                                        rect[3] = 24.0F;
+                                        td_store_buy_count++;
+                                        font_centered(wx + w - 45.0F,
+                                                      page_h - (y_row + 54.0F),
+                                                      16.0F, "[ Buy ]");
+                                }
+                        }
+                        y_row += row_h;
+                        used += row_h;
                 }
-                y_row += row_h;
-                used += row_h;
         }
         /* The wheel's scroll clamps to the cards the shelf holds. */
         float shelf_h = cards_bottom - cards_top;

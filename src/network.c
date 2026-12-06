@@ -223,7 +223,11 @@ void read_PacketChatMessage(void* data, int len) {
                                 if(msg_len > NETWORK_CUSTOM_REASON_MAX) msg_len = NETWORK_CUSTOM_REASON_MAX;
                                 memcpy(network_custom_reason, p->message, msg_len);
                                 network_custom_reason[msg_len] = 0;
-                                return; // dont add message to chat
+                                /* The word also stands in the chat: the
+                                   mode's own voice - the store's
+                                   verdicts, the waves' own telling -
+                                   rides the same packet, and a kick's
+                                   reason is only the last of it. */
                         }
                         m[0] = 0;
                         break;
