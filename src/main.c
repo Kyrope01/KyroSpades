@@ -494,6 +494,7 @@ void drawScene() {
 
         render_objective_models();
         smoke_ext_turrets_render();
+        smoke_ext_boss_render();
 }
 
 /* SDL's on-screen framebuffer.
@@ -2861,6 +2862,7 @@ int main(int argc, char** argv) {
                                         grenade_update(PHYSICS_STEP_TIME);
                                         smoke_ext_render(PHYSICS_STEP_TIME);
                                         smoke_ext_turrets_update(PHYSICS_STEP_TIME);
+                                        smoke_ext_boss_update(PHYSICS_STEP_TIME);
                                         apply_smoke_core();
                                 }
                         }

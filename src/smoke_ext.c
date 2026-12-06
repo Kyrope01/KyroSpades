@@ -17,10 +17,18 @@
  *                 weapon grenades blocks owned_count ; (index level)* ;
  *                 price_count ; (index price u16)* ; core_x u16
  *                 core_y u16 core_top_z u8 core_ground_z u8
+ *   sub 7  BossFull count ; per ball: id x s16 y s16 z u8 yaw_pack
+ *                 roll_pack flags hp u16 hp_max u16 piece_count, then
+ *                 each piece as four bytes (spec theta phi orient).
+ *                 The set replaces the list; a count of 0 wipes it.
+ *   sub 8  BossMove count ; ten bytes per ball: id x s16 y s16 z u8
+ *                 yaw_pack roll_pack flags hp u16
+ *   sub 9  BossDamage id damage u16 x s16 y s16 z u8 ; the shooter's
+ *                 own number, shelved for the damage numbers
  *
- * The claim and the dispatch live in network.c. The turret models and
- * the core's seat in the gamemode live in smoke_ext_turrets.c and
- * main.c.
+ * The claim and the dispatch live in network.c. The turret models, the
+ * boss balls' flesh and the core's seat in the gamemode live in
+ * smoke_ext_turrets.c, smoke_ext_boss.c and main.c.
  */
 
 #include <string.h>
@@ -30,6 +38,8 @@
 static struct smoke smokes[SMOKE_MAX];
 static struct smoke_path paths[SMOKE_MAX];
 static struct smoke_turret turrets[SMOKE_MAX];
+static struct smoke_boss bosses[SMOKE_BOSS_MAX];
+static bool boss_live[SMOKE_BOSS_MAX];
 static bool negotiated;
 
 /* The shots the wire sent since the renderer last looked: a short
@@ -62,6 +72,8 @@ void smoke_ext_reset_connection(void) {
     memset(smokes, 0, sizeof smokes);
     memset(paths, 0, sizeof paths);
     memset(turrets, 0, sizeof turrets);
+    memset(bosses, 0, sizeof bosses);
+    memset(boss_live, 0, sizeof boss_live);
     shot_head = 0;
     shot_count = 0;
     core_valid = false;
@@ -278,6 +290,96 @@ static bool parse_store(const uint8_t* body, size_t len) {
     return true;
 }
 
+/* Sub 7, the boss module's whole truth: a count, then each ball whole
+   - id, place, heading, spin, life and every piece as four bytes. The
+   set replaces the list: what it does not name is not standing. */
+static bool parse_boss_full(const uint8_t* body, size_t len) {
+    if(len < 1) return false;
+    const int count = body[0];
+    if(count > SMOKE_BOSS_MAX) return false;
+    struct smoke_boss fresh[SMOKE_BOSS_MAX];
+    bool fresh_live[SMOKE_BOSS_MAX];
+    memset(fresh, 0, sizeof fresh);
+    memset(fresh_live, 0, sizeof fresh_live);
+    size_t used = 1;
+    for(int k = 0; k < count; ++k) {
+        if(len < used + 14) return false;
+        const uint8_t* q = body + used;
+        struct smoke_boss ball;
+        memset(&ball, 0, sizeof ball);
+        ball.id = q[0];
+        ball.x = (float)read_s16le(q + 1) / 8.0f;
+        ball.y = (float)read_s16le(q + 3) / 8.0f;
+        ball.z = (float)q[5] / 4.0f;
+        ball.yaw = (float)q[6] * 6.283185307f / 128.0f - 3.14159265f;
+        ball.omega = (float)q[7] / 32.0f;
+        ball.chase = (q[8] & 0x01) != 0;
+        ball.fury = (q[8] & 0x02) != 0;
+        ball.hp = read_u16le(q + 9);
+        ball.hp_max = read_u16le(q + 11);
+        const int pcount = q[13];
+        if(pcount > SMOKE_BOSS_PIECES_MAX) return false;
+        if(len < used + 14 + 4 * (size_t)pcount) return false;
+        ball.piece_count = (uint8_t)pcount;
+        for(int p = 0; p < pcount; ++p) {
+            const uint8_t* r = q + 14 + 4 * (size_t)p;
+            ball.pieces[p].variant = r[0] >> 4;
+            ball.pieces[p].part = (r[0] >> 1) & 0x07;
+            ball.pieces[p].alive = (r[0] & 0x01) != 0;
+            ball.pieces[p].theta = (float)r[1] * 6.283185307f / 256.0f;
+            ball.pieces[p].phi =
+                ((float)r[2] * 180.0f / 255.0f - 90.0f) * 3.14159265f / 180.0f;
+            ball.pieces[p].orient = (float)r[3] * 6.283185307f / 256.0f;
+        }
+        used += 14 + 4 * (size_t)pcount;
+        int slot = -1;
+        for(int s = 0; s < SMOKE_BOSS_MAX; ++s)
+            if(fresh_live[s] && fresh[s].id == ball.id) { slot = s; break; }
+        if(slot < 0)
+            for(int s = 0; s < SMOKE_BOSS_MAX; ++s)
+                if(!fresh_live[s]) { slot = s; break; }
+        if(slot < 0) return false; /* count guards it; unreachable */
+        fresh[slot] = ball;
+        fresh_live[slot] = true;
+    }
+    memcpy(bosses, fresh, sizeof bosses);
+    memcpy(boss_live, fresh_live, sizeof boss_live);
+    return true;
+}
+
+/* Sub 8, ten a second: the same balls moving. A move for a ball the
+   last full sub did not name waits for the refresh that will. */
+static bool parse_boss_move(const uint8_t* body, size_t len) {
+    if(len < 1) return false;
+    const int count = body[0];
+    if(len < 1 + 10 * (size_t)count) return false;
+    for(int k = 0; k < count; ++k) {
+        const uint8_t* q = body + 1 + 10 * (size_t)k;
+        const uint8_t id = q[0];
+        for(int s = 0; s < SMOKE_BOSS_MAX; ++s) {
+            if(!boss_live[s] || bosses[s].id != id) continue;
+            bosses[s].x = (float)read_s16le(q + 1) / 8.0f;
+            bosses[s].y = (float)read_s16le(q + 3) / 8.0f;
+            bosses[s].z = (float)q[5] / 4.0f;
+            bosses[s].yaw = (float)q[6] * 6.283185307f / 128.0f - 3.14159265f;
+            bosses[s].omega = (float)q[7] / 32.0f;
+            bosses[s].chase = (q[8] & 0x01) != 0;
+            bosses[s].fury = (q[8] & 0x02) != 0;
+            bosses[s].hp = read_u16le(q + 9);
+            break;
+        }
+    }
+    return true;
+}
+
+/* Sub 9, the shooter's own number: eight bytes naming the ball and
+   the wound. The damage numbers ride a later pass; the wire owes the
+   shooter, so the sub is accepted and shelved. */
+static bool parse_boss_damage(const uint8_t* body, size_t len) {
+    (void)body;
+    return len == 8;
+}
+
 bool smoke_ext_receive(const uint8_t* data, size_t len) {
     if(!negotiated || !data || len < 1) return false;
     switch(data[0]) {
@@ -288,8 +390,10 @@ bool smoke_ext_receive(const uint8_t* data, size_t len) {
         case SMOKE_SUB_TURRET_SHOT: return parse_shot(data + 1, len - 1);
         case SMOKE_SUB_CORE: return parse_core(data + 1, len - 1);
         case SMOKE_SUB_STORE: return parse_store(data + 1, len - 1);
-        /* The boss subs land in a later phase. An unknown sub is
-           dropped, as the spec asks. */
+        case SMOKE_SUB_BOSS_FULL: return parse_boss_full(data + 1, len - 1);
+        case SMOKE_SUB_BOSS_MOVE: return parse_boss_move(data + 1, len - 1);
+        case SMOKE_SUB_BOSS_DAMAGE: return parse_boss_damage(data + 1, len - 1);
+        /* An unknown sub is dropped, as the spec asks. */
         default: return false;
     }
 }
@@ -348,6 +452,22 @@ const struct smoke_turret* smoke_ext_turret_get(int index) {
     for(int id = 0; id < SMOKE_MAX; ++id) {
         if(!turrets[id].active) continue;
         if(seen++ == index) return &turrets[id];
+    }
+    return NULL;
+}
+
+int smoke_ext_boss_count(void) {
+    int count = 0;
+    for(int s = 0; s < SMOKE_BOSS_MAX; ++s)
+        if(boss_live[s]) count++;
+    return count;
+}
+
+const struct smoke_boss* smoke_ext_boss_get(int index) {
+    int seen = 0;
+    for(int s = 0; s < SMOKE_BOSS_MAX; ++s) {
+        if(!boss_live[s]) continue;
+        if(seen++ == index) return &bosses[s];
     }
     return NULL;
 }

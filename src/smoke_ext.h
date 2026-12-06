@@ -2,8 +2,9 @@
  * client): smokes, horde path trails, turrets, the core and the store
  * ride this channel. This module parses and stores sub packets 0
  * (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot), 5 (Core)
- * and 6 (Store); the boss subs are dropped until the phase that
- * renders them lands. KyroSpades is GPL-3.0-or-later. See LICENSE.
+ * and 6 (Store); sub 7 (BossFull) and 8 (BossMove) feed the boss
+ * balls, and 9 (BossDamage) is shelved for the damage numbers.
+ * KyroSpades is GPL-3.0-or-later. See LICENSE.
  */
 #ifndef SMOKE_EXT_H
 #define SMOKE_EXT_H
@@ -29,6 +30,9 @@
 #define SMOKE_SUB_TURRET_SHOT 4
 #define SMOKE_SUB_CORE 5
 #define SMOKE_SUB_STORE 6
+#define SMOKE_SUB_BOSS_FULL 7
+#define SMOKE_SUB_BOSS_MOVE 8
+#define SMOKE_SUB_BOSS_DAMAGE 9
 
 enum smoke_style {
     SMOKE_STYLE_CLOUD = 0,
@@ -145,6 +149,47 @@ struct smoke_store {
 
 /* The store, or NULL until the server's first Store sub. */
 const struct smoke_store* smoke_ext_store(void);
+
+/* The boss balls: tumbling masses of pieces cut from the player
+   zombies. A piece is four bytes on the wire: its variant, part and
+   life packed into one, then the three angles of its seat. */
+struct smoke_boss_piece {
+    uint8_t variant; /* the zombie it is cut from, 0..8, wire order */
+    uint8_t part;    /* 0 Torso, 1 Head, 2 Arm, 3 ArmRight, 4 Leg, 5 LegRight */
+    bool alive;
+    float theta;  /* the bearing's azimuth: pack * tau / 256 */
+    float phi;    /* the bearing's latitude: (pack*180/255 - 90) in radians */
+    float orient; /* the tilt about the bearing: pack * tau / 256 */
+};
+
+#define SMOKE_BOSS_MAX 8
+#define SMOKE_BOSS_PIECES_MAX 64
+
+struct smoke_boss {
+    uint8_t id;
+    float x, y;       /* wire blocks: the packed values are eighths */
+    float z;          /* wire blocks, pointing down: the packed value is quarters */
+    float yaw;        /* the heading: pack * tau / 128 - pi */
+    float omega;      /* the roll's speed, radians per second */
+    bool chase, fury; /* noted for the phases that will use them */
+    int hp, hp_max;
+    uint8_t piece_count;
+    struct smoke_boss_piece pieces[SMOKE_BOSS_PIECES_MAX];
+};
+
+/* The balls the last BossFull sub named, wire order; the set replaces
+   the whole list, and a count of 0 is a valid wipe. */
+int smoke_ext_boss_count(void);
+const struct smoke_boss* smoke_ext_boss_get(int index);
+
+/* Ages the boss balls: eases each centre onto the wire's word and
+   rolls its orientation by the heading. Call once per physics step. */
+void smoke_ext_boss_update(float dt);
+
+/* Draws the boss balls as their pieces: every part model stands out
+   from its centre along its bearing, tilted by its own angle. Call in
+   the world render pass, after the turrets. */
+void smoke_ext_boss_render(void);
 
 /* Ages the turret heads, drains their shots and fires their show: a
    puff and a tracer per shot. Call once per physics step. */
