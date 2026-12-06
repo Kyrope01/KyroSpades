@@ -1,5 +1,5 @@
 /* The outfit ids made flesh (extension 0x35): one folder of models per
-   outfit, loaded lazily from TowerDefense/Models/Player/ the first time the
+   outfit, loaded lazily from kv6/TowerDefense/Player/ the first time the
    outfit is drawn. A missing file leaves its part to the stand-in,
    then the undead model, then the usual part, never the game down.
    KyroSpades is GPL-3.0-or-later. See LICENSE.
@@ -69,7 +69,7 @@ static void outfit_set_load(int idx) {
     set->tried = true;
     for(int i = 0; i < SMOKE_OUTFIT_PARTS; i++) {
         char path[96];
-        snprintf(path, sizeof(path), "TowerDefense/Models/Player/%s/%s", set_folders[idx], part_files[i]);
+        snprintf(path, sizeof(path), "kv6/TowerDefense/Player/%s/%s", set_folders[idx], part_files[i]);
         kv6_reload(&set->parts[i], path, 0.1F);
     }
     /* One line in the log names what the folder gave: a set that loaded

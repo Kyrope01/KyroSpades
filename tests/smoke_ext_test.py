@@ -958,19 +958,19 @@ assert 'smoke_ext_turrets_render();' in main_c2
 assert 'apply_smoke_core();' in main_c2
 assert main_c2.index('static void apply_smoke_core(void)') < main_c2.index('static void render_objective_models(void)')
 turrets_src = (root / 'src/smoke_ext_turrets.c').read_text()
-assert 'TowerDefense/Models/Turrets/TurretBaseMG.kv6' in turrets_src
-assert 'TowerDefense/Models/Turrets/TurretMG3Barrels.kv6' in turrets_src
+assert 'kv6/TowerDefense/Turrets/TurretBaseMG.kv6' in turrets_src
+assert 'kv6/TowerDefense/Turrets/TurretMG3Barrels.kv6' in turrets_src
 assert 'chunk_set_cell_hidden' in turrets_src
 assert 'particle_create_flash' in turrets_src
 assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 assert 'chunk_refile_cell' in turrets_src
 assert 'TURRET_SPIN_KICK' in turrets_src
 assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 0.0F, 1.0F)' in turrets_src
-assert 'wav/FireTurretMG%d%d.wav' in turrets_src
-assert 'wav/SpinTick.wav' in turrets_src
+assert 'TowerDefense/Sounds/FireTurretMG%d%d.wav' in turrets_src
+assert 'TowerDefense/Sounds/SpinTick.wav' in turrets_src
 assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
 assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
-assert 'TowerDefense/Models/Turrets/Casing.kv6' in turrets_src
+assert 'kv6/TowerDefense/Turrets/Casing.kv6' in turrets_src
 assert 'TURRET_CASINGS_MAX' in turrets_src
 assert 'wav/ShellDrop1.wav' in turrets_src
 assert 'wav/ShellDrop2.wav' in turrets_src
@@ -1072,11 +1072,11 @@ int main(void) {
        parts once, on first use. */
     struct kv6_t* m = smoke_ext_outfits_part(64, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 502 && reload_calls == 9);
-    assert(strcmp(reload_paths[1], "TowerDefense/Models/Player/ZombieGrunt1/Head.kv6") == 0);
+    assert(strcmp(reload_paths[1], "kv6/TowerDefense/Player/ZombieGrunt1/Head.kv6") == 0);
     assert(log_calls == 1 && strcmp(log_last, "Outfit set ZombieGrunt1: 9/9 parts") == 0);
     m = smoke_ext_outfits_part(64, 1, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 511 && reload_calls == 18);
-    assert(strcmp(reload_paths[10], "TowerDefense/Models/Player/ZombieGrunt2/Head.kv6") == 0);
+    assert(strcmp(reload_paths[10], "kv6/TowerDefense/Player/ZombieGrunt2/Head.kv6") == 0);
     m = smoke_ext_outfits_part(64, 2, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 520 && reload_calls == 27);
     m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_HEAD, &undead, &usual);
@@ -1088,7 +1088,7 @@ int main(void) {
     /* The named outfits load their own sets, once. */
     m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
     assert(m && m->voxel_count == 530 && reload_calls == 36);
-    assert(strcmp(reload_paths[29], "TowerDefense/Models/Player/ZombieBoomer/Torso.kv6") == 0);
+    assert(strcmp(reload_paths[29], "kv6/TowerDefense/Player/ZombieBoomer/Torso.kv6") == 0);
     m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
     assert(m && m->voxel_count == 530 && reload_calls == 36);
     assert(log_calls == 4 && strcmp(log_last, "Outfit set ZombieBoomer: 9/9 parts") == 0);
@@ -1097,10 +1097,10 @@ int main(void) {
     missing_hint = "LegRight";
     m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHT, &undead, &usual);
     assert(m && m->voxel_count == 542 && reload_calls == 45);
-    assert(strcmp(reload_paths[41], "TowerDefense/Models/Player/ZombieSpitter/Leg.kv6") == 0);
+    assert(strcmp(reload_paths[41], "kv6/TowerDefense/Player/ZombieSpitter/Leg.kv6") == 0);
     m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
     assert(m && m->voxel_count == 543);
-    assert(strcmp(reload_paths[42], "TowerDefense/Models/Player/ZombieSpitter/LegCrouch.kv6") == 0);
+    assert(strcmp(reload_paths[42], "kv6/TowerDefense/Player/ZombieSpitter/LegCrouch.kv6") == 0);
     assert(log_calls == 5 && strcmp(log_last, "Outfit set ZombieSpitter: 7/9 parts") == 0);
 
     /* A part with no stand-in falls back to the usual model. */
@@ -1571,7 +1571,7 @@ corpse_entry = player_h[player_h.index('struct CorpseEntry'): ]
 corpse_entry = corpse_entry[: corpse_entry.index('};')]
 assert 'unsigned char outfit;' in corpse_entry
 outfits_c = (root / 'src/smoke_ext_outfits.c').read_text()
-assert 'TowerDefense/Models/Player/%s/%s' in outfits_c
+assert 'kv6/TowerDefense/Player/%s/%s' in outfits_c
 assert 'ZombieGrunt1' in outfits_c and 'ZombieBoomer' in outfits_c
 assert outfits_c.count('0.1F') == 1
 assert 'log_info("Outfit set %s: %d/%d parts"' in outfits_c
@@ -1584,7 +1584,7 @@ assert 'p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2]' in ne
 cmake4 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_outfits.c' in cmake4
 dev2 = (root / 'dev.sh').read_text()
-assert 'SKIN_ASSETS' in dev2 and 'TowerDefense/Models/Player' in dev2 and 'ZombieGrunt1' in dev2
+assert 'SKIN_ASSETS' in dev2 and 'kv6/TowerDefense/Player' in dev2 and 'ZombieGrunt1' in dev2
 gitignore = (root / '.gitignore').read_text()
 assert 'resources/TowerDefense/' in gitignore
 
@@ -1663,13 +1663,15 @@ assert 'td_store_close();' in hud_c4
 cmake6 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_store.c' in cmake6
 
-# The mode's assets stand under one TowerDefense folder.
+# The mode's assets stand in their own folders.
 dev4 = (root / 'dev.sh').read_text()
-assert 'MODS_ASSETS' in dev4 and 'resources/TowerDefense/WeaponMods' in dev4
-assert 'SOUNDS_ASSETS' in dev4 and 'resources/TowerDefense/Sounds' in dev4
-assert 'resources/TowerDefense/Models/Turrets' in dev4
-assert 'resources/TowerDefense/Models/Player' in dev4
+assert 'MODS_ASSETS' in dev4 and 'resources/kv6/TowerDefense/WeaponMods' in dev4
+assert 'resources/TowerDefense/Sounds' in dev4 and 'FireTurretMG*.wav' in dev4
+assert 'resources/kv6/TowerDefense/Turrets' in dev4
+assert 'resources/kv6/TowerDefense/Player' in dev4
 assert 'resources/TowerDefense/Store' in dev4
 assert 'cp -rf "resources/TowerDefense" "build/KyroSpades/"' in dev4
+assert 'cp -rf "resources/kv6/TowerDefense" "build/KyroSpades/kv6/"' in dev4
 gitignore3 = (root / '.gitignore').read_text()
 assert 'resources/TowerDefense/' in gitignore3
+assert 'resources/kv6/TowerDefense/' in gitignore3
