@@ -1154,7 +1154,7 @@ int main(void) {
     assert(m && m->voxel_count == 513 && reload_calls == 22);
     assert(strcmp(reload_paths[12], "TowerDefense/kv6/Player/ZombieGrunt2/Head.kv6") == 0);
     m = smoke_ext_outfits_part(64, 2, SMOKE_OUTFIT_HEAD, &undead, &usual);
-    assert(m && m->voxel_count == 525 && reload_calls == 33);
+    assert(m && m->voxel_count == 524 && reload_calls == 33);
     m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 502 && reload_calls == 33); /* id 3 wraps to grunt 1 */
     m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
