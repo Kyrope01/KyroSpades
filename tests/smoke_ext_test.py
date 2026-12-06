@@ -2573,3 +2573,15 @@ assert 'mu_layout_row(ctx, 2, (int[]) {code_w, -1}, 0);' in hud_c7
 assert '(int[]) {-1, -start_w}, 0);' not in hud_c7
 assert '(int[]) {-1, -play_w}, 0);' not in hud_c7
 assert 'if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {' in hud_c7
+
+
+# The picker reads the mode's maps where they live: the XRspades checkout
+# keeps them under Resources/TowerDefense/Maps (beside their .txt blurbs),
+# a runtime install keeps a plain Maps folder beside the server - the
+# resolved folder answers for the roster either way, while the record
+# book stays in the server folder itself.
+hud_c8 = (root / 'src/hud.c').read_text()
+assert 'Resources/TowerDefense/Maps' in hud_c8
+assert 'towerdefense_maps_dir' in hud_c8
+assert 'towerdefense_scan_dir' not in hud_c8
+assert 'else if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {' in hud_c8

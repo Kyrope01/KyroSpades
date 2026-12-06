@@ -6725,6 +6725,7 @@ static char towerdefense_roster_name[TOWERDEFENSE_MAX_MAPS][80];
 static int towerdefense_roster_count = 0;
 static int towerdefense_selected = 0;
 static char towerdefense_root[256] = "";
+static char towerdefense_maps_dir[512] = "";
 static char towerdefense_friend_code[24] = "";
 static char towerdefense_score_name[TOWERDEFENSE_MAX_SCORES][80];
 static int towerdefense_score_wave[TOWERDEFENSE_MAX_SCORES];
@@ -6753,30 +6754,36 @@ static void towerdefense_short_name(char* dst, size_t size, const char* path) {
                 *dot = '\0';
 }
 
-/* Where the training server lives: the one folder that holds its Maps
-   directory and its record book. An explicit towerdefense_dir setting
-   names it outright; otherwise the usual XRspades checkout - the folder
-   the training server runs from, beside its towerdefense.toml - and
-   only then the game folder itself, where a portable install keeps
-   things. The checkout comes first: on case-insensitive Windows the
-   game folder's stock bsresources "maps" also answers for "Maps", and
-   its shot0560.vxl would head the roster. */
+/* Where the training server lives: the folder that holds its record
+   book, towerdefense_scores.txt, and the mode's maps. An explicit
+   towerdefense_dir setting names it outright; otherwise the usual
+   XRspades checkout - the folder the training server runs from, beside
+   its towerdefense.toml - and only then the game folder itself. The
+   checkout comes first: on case-insensitive Windows the game folder's
+   stock bsresources "maps" also answers for "Maps", and its
+   shot0560.vxl would head the roster. The maps themselves live under
+   Resources/TowerDefense/Maps in the checkout; a runtime install keeps
+   a plain Maps folder beside the server. Either answers. */
 static void towerdefense_find_root(void) {
         towerdefense_root[0] = '\0';
+        towerdefense_maps_dir[0] = '\0';
         if(settings.towerdefense_dir[0] && file_dir_exists(settings.towerdefense_dir)) {
                 snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", settings.towerdefense_dir);
-                return;
-        }
-        if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {
+        } else if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {
                 snprintf(towerdefense_root, sizeof(towerdefense_root), "C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx");
-                return;
+        } else {
+                snprintf(towerdefense_root, sizeof(towerdefense_root), ".");
         }
-        snprintf(towerdefense_root, sizeof(towerdefense_root), ".");
+        static const char* maps_subdirs[] = {"Resources/TowerDefense/Maps", "Maps"};
+        for(size_t k = 0; k < sizeof(maps_subdirs) / sizeof(maps_subdirs[0]); k++) {
+                char dir[512];
+                snprintf(dir, sizeof(dir), "%s/%s", towerdefense_root, maps_subdirs[k]);
+                if(file_dir_exists(dir)) {
+                        snprintf(towerdefense_maps_dir, sizeof(towerdefense_maps_dir), "%s", dir);
+                        return;
+                }
+        }
 }
-
-/* The scan walks one folder at a time; the callback's only context beyond
-   its user pointer is the folder being walked, so it rides a static. */
-static const char* towerdefense_scan_dir;
 
 static void towerdefense_roster_cb(const char* name, void* user) {
         int* count = user;
@@ -6792,7 +6799,7 @@ static void towerdefense_roster_cb(const char* name, void* user) {
         if(!strcmp(lowered, "termina_fieldstd.vxl") || !strcmp(lowered, "title.vxl"))
                 return;
         snprintf(towerdefense_roster_path[*count], sizeof(towerdefense_roster_path[*count]),
-                 "%s/%s", towerdefense_scan_dir, name);
+                 "%s/%s", towerdefense_maps_dir, name);
         towerdefense_short_name(towerdefense_roster_name[*count],
                                 sizeof(towerdefense_roster_name[*count]), name);
         (*count)++;
@@ -6800,12 +6807,9 @@ static void towerdefense_roster_cb(const char* name, void* user) {
 
 static void towerdefense_scan_maps(void) {
         towerdefense_roster_count = 0;
-        if(!towerdefense_root[0])
+        if(!towerdefense_maps_dir[0])
                 return;
-        char maps[300];
-        snprintf(maps, sizeof(maps), "%s/Maps", towerdefense_root);
-        towerdefense_scan_dir = maps;
-        file_dir_list(maps, towerdefense_roster_cb, &towerdefense_roster_count);
+        file_dir_list(towerdefense_maps_dir, towerdefense_roster_cb, &towerdefense_roster_count);
         /* alphabetical, the order XRspades lists them in */
         for(int i = 1; i < towerdefense_roster_count; i++) {
                 char path[256];
