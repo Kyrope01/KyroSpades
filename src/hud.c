@@ -2076,18 +2076,18 @@ static void td_head_render(struct kv6_t* head, float x, float y, float size) {
         float hx = head->xsiz * head->scale * 0.5F;
         float hy = head->zsiz * head->scale * 0.5F;
         float hz = head->ysiz * head->scale * 0.5F;
-        float s = size * 0.5F;
+        float s = size * 1.0F;
         float horizontal = hypotf(hx, hz);
         if(horizontal > 0.0F)
-                s = fminf(s, size * 0.45F / horizontal);
+                s = fminf(s, size * 0.9F / horizontal);
         if(hy > 0.0F)
-                s = fminf(s, size * 0.45F / hy);
+                s = fminf(s, size * 0.9F / hy);
         matrix_identity(matrix_model);
         matrix_translate(matrix_model, x + size * 0.5F, y - size * 0.5F, 0.0F);
         matrix_scale(matrix_model, s, s, s);
-        /* The heads' own kv6 face away from the reader; half a turn
-           turns them round, a little sideways look besides. */
-        matrix_rotate(matrix_model, 28.6478898F + 180.0F, 0.0F, 1.0F, 0.0F);
+        /* Kyro reads the kv6 mirrored, so the heads already face the
+           reader; only the little sideways look is added. */
+        matrix_rotate(matrix_model, 28.6478898F, 0.0F, 1.0F, 0.0F);
         matrix_translate(matrix_model,
                          (head->xpiv - head->xsiz * 0.5F) * head->scale,
                          (head->zpiv - head->zsiz * 0.5F) * head->scale,
