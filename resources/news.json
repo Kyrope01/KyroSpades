@@ -4,5 +4,23 @@
                 "url": "",
                 "tilesize": 2.2,
                 "color": 7923320
+        },
+        {
+                "caption": "placeholder",
+                "url": "",
+                "tilesize": 1.2,
+                "color": 5217279
+        },
+        {
+                "caption": "placeholder",
+                "url": "",
+                "tilesize": 1.2,
+                "color": 16756815
+        },
+        {
+                "caption": "placeholder",
+                "url": "",
+                "tilesize": 1.2,
+                "color": 11554815
         }
 ]

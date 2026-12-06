@@ -2629,3 +2629,22 @@ assert 'PACKET_BLOCKLINE_ID' in td_c
 assert 'PACKET_CHANGETEAM_ID' in td_c
 assert 'PLAYER_ID_SERVER' in td_c
 assert 'request_news' not in td_c
+
+
+# The news tiles' coloured frame and its caption: the caption is drawn
+# INSIDE the tile's own frame now - the entry's colour paints the field
+# as a wash and the border at full strength, and the caption rides
+# centred over it in the same colour, through mu_draw_control_text on
+# the button's own cell (ctx->last_rect). The old flow drew the words
+# with mu_text below the image, where the eye never found them; an
+# entry without an image no longer samples an empty texture either - it
+# is a coloured card with nothing but its frame and its caption.
+hud_c10 = (root / 'src/hud.c').read_text()
+assert 'mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER)' in hud_c10
+assert 'mu_draw_box(ctx, tile, tile_color)' in hud_c10
+assert 'mu_draw_rect(ctx, tile, mu_color(red(current->color)' in hud_c10
+assert 'mu_text(ctx, current->caption)' not in hud_c10
+assert 'mu_layout_height(ctx, 0);' not in hud_c10
+assert '(current->image.texture_id || current->image.pixels) ? &current->image : NULL' in hud_c10
+news3 = (root / 'resources' / 'news.json').read_text()
+assert news3.count('"caption": "placeholder"') == 3

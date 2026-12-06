@@ -6030,8 +6030,12 @@ static struct texture* hud_serverlist_ui_images(int icon_id, bool* resize) {
                 struct serverlist_news_entry* current = &serverlist_news;
                 int index = 32;
                 while(current) {
-                        if(index == icon_id)
-                                return &current->image;
+                        if(index == icon_id) {
+                                /* an entry without an image draws no picture: an empty
+                                   texture is nothing to sample, and the tile's own
+                                   coloured frame carries the entry alone */
+                                return (current->image.texture_id || current->image.pixels) ? &current->image : NULL;
+                        }
 
                         index++;
                         current = current->next;
@@ -6343,10 +6347,20 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                                                 file_url(current->url);
                                         }
                                 }
-                                mu_layout_height(ctx, 0);
-                                mu_text_color(ctx, red(current->color), green(current->color), blue(current->color));
-                                mu_text(ctx, current->caption);
-                                mu_text_color_default(ctx);
+                                /* The tile's own coloured frame, and the caption inside
+                                   it: the entry's colour paints the field as a wash and
+                                   the border at full strength, and the caption rides
+                                   centred over it in the same colour. A tile without an
+                                   image is still the coloured card its entry asked for;
+                                   a tile with one keeps its caption over the picture. */
+                                mu_Rect tile = ctx->last_rect;
+                                mu_Color tile_color = mu_color(red(current->color), green(current->color), blue(current->color), 255);
+                                mu_draw_rect(ctx, tile, mu_color(red(current->color), green(current->color), blue(current->color), 48));
+                                mu_draw_box(ctx, tile, tile_color);
+                                mu_Color old_text = ctx->style->colors[MU_COLOR_TEXT];
+                                ctx->style->colors[MU_COLOR_TEXT] = tile_color;
+                                mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+                                ctx->style->colors[MU_COLOR_TEXT] = old_text;
                                 mu_layout_end_column(ctx);
                                 index++;
                                 current = current->next;
