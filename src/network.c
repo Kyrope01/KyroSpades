@@ -459,7 +459,23 @@ void read_PacketStateData(void* data, int len) {
         size_t expected_size;
         switch(p->gamemode) {
                 case GAMEMODE_CTF: expected_size = header_size + sizeof(struct GM_CTF); break;
-                case GAMEMODE_TC:  expected_size = header_size + sizeof(struct GM_TC);  break;
+                case GAMEMODE_TC:
+                        /* Territory Count, then only that many territories:
+                           a server with fewer than 16 (Expedition's capture
+                           bar has none) sends a shorter packet. */
+                        if(len < (int)header_size + 1) {
+                                log_warn("Short PacketStateData for gamemode %d: %d", p->gamemode, len);
+                                return;
+                        }
+                        if(p->gamemode_data.tc.territory_count
+                           > sizeof(p->gamemode_data.tc.territory) / sizeof(p->gamemode_data.tc.territory[0])) {
+                                log_warn("PacketStateData: invalid territory count %u",
+                                         p->gamemode_data.tc.territory_count);
+                                return;
+                        }
+                        expected_size = header_size + 1
+                                + p->gamemode_data.tc.territory_count * sizeof(p->gamemode_data.tc.territory[0]);
+                        break;
                 default:
                         log_warn("PacketStateData: unknown gamemode %d", p->gamemode);
                         return;
@@ -499,7 +515,11 @@ void read_PacketStateData(void* data, int len) {
         /* Unknown modes were rejected before copying any team/fog/state fields. */
         switch(p->gamemode) {
                 case GAMEMODE_CTF: memcpy(&gamestate.gamemode, &p->gamemode_data, sizeof(struct GM_CTF)); break;
-                case GAMEMODE_TC: memcpy(&gamestate.gamemode, &p->gamemode_data, sizeof(struct GM_TC)); break;
+                case GAMEMODE_TC:
+                        /* Only the bytes that came: the rest of the territories stay empty. */
+                        memset(&gamestate.gamemode, 0, sizeof(struct GM_TC));
+                        memcpy(&gamestate.gamemode, &p->gamemode_data, expected_size - header_size);
+                        break;
                 default: return; /* Guarded by the validation above. */
         }
 
