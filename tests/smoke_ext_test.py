@@ -1656,7 +1656,7 @@ assert '"/buy %s"' in hud_c4
 assert 'network_send_chat(CHAT_ALL, cmd);' in hud_c4
 assert 'td_store_open || chat_input_mode != CHAT_NO_INPUT' in hud_c4
 assert 'td_store_click((float)x, (float)y);' in hud_c4
-/* The menu key stands the store up in the pie's place near the core. */
+# The menu key stands the store up in the pie's place near the core.
 assert hud_c4.count('td_store_near_core(td_store)') == 2
 assert "the store stands up in the pie's place" in hud_c4
 assert 'td_store_close();' in hud_c4

@@ -99,13 +99,14 @@ else
         echo "!! no weapon mods under $mods_src, the cards stand without them" >&2
 fi
 
-# The turret voices: the wav copies sat loose in the stock wav folder.
+# The turret voices: the wav copies sat loose in the stock wav folders.
 # Move them into the mode's own folder; the stock shells stay put.
 echo "==> mode sounds"
 sounds_dir="resources/TowerDefense/wav"
 mkdir -p "$sounds_dir"
 moved=0
 for f in resources/wav/FireTurretMG*.wav resources/wav/SpinTick.wav \
+         build/KyroSpades/wav/FireTurretMG*.wav build/KyroSpades/wav/SpinTick.wav \
          resources/TowerDefense/Sounds/*.wav; do
         [ -f "$f" ] || continue
         mv -f "$f" "$sounds_dir/"
@@ -114,9 +115,8 @@ done
 if [ "$moved" = 1 ]; then
         echo "mode sounds moved into TowerDefense/wav"
 else
-        echo "!! no turret wavs found to move" >&2
+        echo "!! no turret wavs found to move, the turrets stay mute" >&2
 fi
-rm -f build/KyroSpades/wav/FireTurretMG*.wav build/KyroSpades/wav/SpinTick.wav
 rm -rf resources/TowerDefense/Sounds build/KyroSpades/TowerDefense/Sounds
 
 # The build's post-build copy only runs on a relink, so an asset-only
