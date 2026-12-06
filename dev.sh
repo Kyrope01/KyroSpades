@@ -45,7 +45,7 @@ skins_dir="resources/TowerDefense/kv6/Player"
 if [ -f "$skins_src/ZombieGrunt1/Head.kv6" ]; then
         for d in ZombieGrunt1 ZombieGrunt2 ZombieGrunt3 ZombieSpitter ZombieLeaper ZombiePurple ZombieYellow ZombieTank ZombieBoomer; do
                 mkdir -p "$skins_dir/$d"
-                for f in Dead.kv6 Head.kv6 Torso.kv6 TorsoCrouch.kv6 Arms.kv6 Leg.kv6 LegCrouch.kv6 LegRight.kv6 LegRightCrouch.kv6; do
+                for f in Dead.kv6 Head.kv6 Torso.kv6 TorsoCrouch.kv6 Arms.kv6 Leg.kv6 LegCrouch.kv6 LegRight.kv6 LegRightCrouch.kv6 Grenade.kv6; do
                         if [ -f "$skins_src/$d/$f" ]; then
                                 cp -f "$skins_src/$d/$f" "$skins_dir/$d/$f"
                         fi
@@ -108,27 +108,25 @@ else
         echo "!! no weapon mods under $mods_src, the cards stand without them" >&2
 fi
 
-# The turret voices: the wav copies sat loose in the stock wav folders.
-# Move them into the mode's own turret folder; the stock shells stay put.
+# The mode's own sounds: every wav the mode ships lives in the one
+# common folder, boss samples and turret voices alike; the stock
+# shells stay put.
 echo "==> mode sounds"
-sounds_dir="resources/TowerDefense/wav/Turrets"
+sounds_dir="resources/TowerDefense/wav"
 mkdir -p "$sounds_dir"
 moved=0
 for f in resources/wav/FireTurretMG*.wav resources/wav/SpinTick.wav \
          build/KyroSpades/wav/FireTurretMG*.wav build/KyroSpades/wav/SpinTick.wav \
          resources/TowerDefense/Sounds/*.wav \
-         resources/TowerDefense/wav/FireTurretMG*.wav resources/TowerDefense/wav/SpinTick.wav; do
+         resources/TowerDefense/wav/Turrets/*.wav; do
         [ -f "$f" ] || continue
         mv -f "$f" "$sounds_dir/"
         moved=1
 done
 if [ "$moved" = 1 ]; then
-        echo "mode sounds moved into TowerDefense/wav/Turrets"
-elif ls "$sounds_dir"/FireTurretMG*.wav >/dev/null 2>&1; then
-        echo "turret wavs already in TowerDefense/wav/Turrets"
-else
-        echo "!! no turret wavs found to move, the turrets stay mute" >&2
+        echo "mode sounds moved into TowerDefense/wav"
 fi
+rm -rf resources/TowerDefense/wav/Turrets build/KyroSpades/TowerDefense/wav/Turrets
 rm -rf resources/TowerDefense/Sounds build/KyroSpades/TowerDefense/Sounds
 
 # The build's post-build copy only runs on a relink, so an asset-only

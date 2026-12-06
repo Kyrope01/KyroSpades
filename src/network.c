@@ -1138,7 +1138,7 @@ void read_PacketGrenade(void* data, int len) {
            fabsf(p->vx) > 10000.0F || fabsf(p->vy) > 10000.0F || fabsf(p->vz) > 10000.0F)
                 return;
 
-        grenade_add(&(struct Grenade) {
+        struct Grenade grenade = {
                 .team = players[p->player_id].team,
                 .owner_id = p->player_id,
                 .fuse_length = p->fuse_length,
@@ -1148,7 +1148,22 @@ void read_PacketGrenade(void* data, int len) {
                 .velocity.x = p->vx,
                 .velocity.y = -p->vz,
                 .velocity.z = p->vy,
-        });
+        };
+        /* The Tower Defense projectiles read their kind off the thrower:
+           the boss's own bolt (an id no slot holds) flies the spitter's
+           spitball, its fury's head throw flies a boomer's head, and a
+           zombie-team thrower's breath is the spitter's bile - all acid,
+           a pool on the landing and never a crater. */
+        if(p->player_id == GRENADE_THROWER_BOSS_BOLT) {
+                grenade.acid = 1;
+                grenade.team = TEAM_2;
+        } else if(p->player_id == GRENADE_THROWER_BOSS_HEAD) {
+                grenade.head = 1;
+                grenade.team = TEAM_2;
+        } else if(player_team_is_zombie(grenade.team)) {
+                grenade.acid = 1;
+        }
+        grenade_add(&grenade);
 }
 
 void read_PacketSetHP(void* data, int len) {

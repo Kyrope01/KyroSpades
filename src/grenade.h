@@ -21,9 +21,18 @@
 #ifndef GRENADE_H
 #define GRENADE_H
 
+/* The Tower Defense faces no player slot holds: the server names its
+   boss's projectiles by them, so the client reads the kind by the
+   thrower's id. The bolt flies the spitter's spitball and lands a
+   pool; the head flies a boomer's head and bursts as a grenade. */
+#define GRENADE_THROWER_BOSS_BOLT 254
+#define GRENADE_THROWER_BOSS_HEAD 255
+
 struct Grenade {
 	unsigned char team;
 	unsigned char owner_id; /* player who threw it; used for grenade damage-number attribution */
+	unsigned char acid; /* a spitter's or the boss's bolt: a pool, not a crater */
+	unsigned char head; /* the boss's fury throw: a boomer's head that bursts */
 	float fuse_length;
 	float created;
 	struct Position pos;

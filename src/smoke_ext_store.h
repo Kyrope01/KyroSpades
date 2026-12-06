@@ -41,4 +41,10 @@ struct kv6_t* smoke_ext_store_thumb(int index);
    NULL when the wire has said nothing or the pak gives no model. */
 struct kv6_t* smoke_ext_store_dress(int gun);
 
+/* The highest tier the local player owns for the gun, the dress ladder's
+   own rung: 0 when the wire names none, -1 when no store has been
+   heard. The weapon's numbers (the clip, the reserve) climb the same
+   ladder the server fights by. */
+int smoke_ext_store_tier(int gun);
+
 #endif

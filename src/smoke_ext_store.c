@@ -274,6 +274,30 @@ static const struct kv6_t* dress_stock(int gun) {
     }
 }
 
+/* The rung the store's word has the class climb to: the highest tier
+   owned for the gun, 0 when the wire names none. -1 when no store has
+   been heard at all, so a world the store never stood in keeps the
+   stock table. The weapon's own numbers (the clip, the reserve) read
+   the same ladder the server fights by, rung by rung. */
+int smoke_ext_store_tier(int gun) {
+    const struct smoke_store* store = smoke_ext_store();
+    if(!store || !store->received)
+        return -1;
+    int best = 0;
+    for(size_t k = 0; k < sizeof(store_dresses) / sizeof(*store_dresses); ++k) {
+        if(store_dresses[k].gun != gun)
+            continue;
+        int owned = 0;
+        for(int j = 0; j < store->owned_count; ++j)
+            if(store->owned[j].index == (uint8_t)store_dresses[k].index
+               && store->owned[j].level >= 1)
+                owned = 1;
+        if(owned && store_dresses[k].tier > best)
+            best = store_dresses[k].tier;
+    }
+    return best;
+}
+
 struct kv6_t* smoke_ext_store_dress(int gun) {
     const struct smoke_store* store = smoke_ext_store();
     if(!store || !store->received)

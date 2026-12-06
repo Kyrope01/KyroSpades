@@ -190,10 +190,10 @@ static void turret_sounds_load(void) {
     for(int level = 1; level <= 3; ++level)
         for(int i = 0; i < 4; ++i) {
             char path[64];
-            snprintf(path, sizeof(path), "TowerDefense/wav/Turrets/FireTurretMG%d%d.wav", level, i + 1);
+            snprintf(path, sizeof(path), "TowerDefense/wav/FireTurretMG%d%d.wav", level, i + 1);
             sound_load(&fire_sounds[level - 1][i], path, 5.0f, 96.0f);
         }
-    sound_load(&spin_tick, "TowerDefense/wav/Turrets/SpinTick.wav", 1.0f, 32.0f);
+    sound_load(&spin_tick, "TowerDefense/wav/SpinTick.wav", 1.0f, 32.0f);
     sound_load(&shell_drop1, "wav/ShellDrop1.wav", 0.6f, 32.0f);
     sound_load(&shell_drop2, "wav/ShellDrop2.wav", 0.6f, 32.0f);
 }

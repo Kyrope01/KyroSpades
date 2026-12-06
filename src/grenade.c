@@ -38,6 +38,26 @@
 
 struct entity_system grenades;
 
+/* The acid's and the fury's own faces: the spitter's spitball and the
+   boss's thrown head, loaded once from the mode's tree at the scale
+   the player parts wear. A face the folder does not ship falls back
+   to the stock grenade's own shape. */
+static struct kv6_t grenade_acid_model, grenade_head_model;
+static bool grenade_models_tried = false;
+
+static struct kv6_t* grenade_face(const struct Grenade* g) {
+	if(!grenade_models_tried) {
+		grenade_models_tried = true;
+		kv6_reload(&grenade_acid_model, "TowerDefense/kv6/Player/ZombieSpitter/Grenade.kv6", 0.1F);
+		kv6_reload(&grenade_head_model, "TowerDefense/kv6/Boss/Head.kv6", 0.1F);
+	}
+	if(g->head && grenade_head_model.voxels)
+		return &grenade_head_model;
+	if(g->acid && grenade_acid_model.voxels)
+		return &grenade_acid_model;
+	return &model_grenade;
+}
+
 void grenade_deinit(void) {
 	entitysys_destroy(&grenades);
 }
@@ -152,16 +172,17 @@ bool grenade_render_single(void* obj, void* user) {
 	float rz = g->prev_pos.z + (g->pos.z - g->prev_pos.z) * alpha;
 
 	// TODO: position grenade on ground properly
+	struct kv6_t* face = grenade_face(g);
 	matrix_push(matrix_model);
 	matrix_translate(matrix_model, rx,
-					 ry + (model_grenade.zpiv + model_grenade.zsiz * 2) * model_grenade.scale, rz);
+					 ry + (face->zpiv + face->zsiz * 2) * face->scale, rz);
 	if(fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F || fabs(g->velocity.z) > 0.05F)
 		matrix_rotate(matrix_model, -window_time() * 720.0F, -g->velocity.z, 0.0F, g->velocity.x);
 	matrix_upload();
 
 	kv6_calclight(rx, ry, rz);
 
-	kv6_render(&model_grenade, g->team);
+	kv6_render(face, g->team);
 	matrix_pop(matrix_model);
 	return false;
 }
@@ -179,6 +200,12 @@ bool grenade_update_single(void* obj, void* user) {
 	g->prev_pos = g->pos;
 
 	if(window_time() - g->created > g->fuse_length) {
+		/* The acid lands as a pool, never a crater: no burst, no
+		   thud, no flash - the wire paints the ground and its beds
+		   of vapour on its own. */
+		if(g->acid)
+			return true;
+
 		sound_create(SOUND_WORLD, grenade_inwater(g) ? &sound_explode_water : &sound_explode, g->pos.x, g->pos.y,
 					 g->pos.z);
 

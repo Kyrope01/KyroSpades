@@ -1038,8 +1038,9 @@ assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 assert 'chunk_refile_cell' in turrets_src
 assert 'TURRET_SPIN_KICK' in turrets_src
 assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 0.0F, 1.0F)' in turrets_src
-assert 'TowerDefense/wav/Turrets/FireTurretMG%d%d.wav' in turrets_src
-assert 'TowerDefense/wav/Turrets/SpinTick.wav' in turrets_src
+assert 'TowerDefense/wav/FireTurretMG%d%d.wav' in turrets_src
+assert 'TowerDefense/wav/SpinTick.wav' in turrets_src
+assert 'wav/Turrets/' not in turrets_src
 assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
 assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
 assert 'TowerDefense/kv6/Turrets/Casing.kv6' in turrets_src
@@ -1641,14 +1642,21 @@ int main(void) {
     assert(thumb && strcmp(reload_paths[1],
            "TowerDefense/kv6/WeaponMods/SpadeLvl3/Spade.kv6") == 0);
 
-    /* The dresses: nothing owned, nothing worn, and no store heard. */
+    /* The dresses: nothing owned, nothing worn, and no store heard.
+       The tier the weapon's numbers climb by reads the same ladder:
+       -1 while no store spoke, the floor's own rung once it has. */
     assert(smoke_ext_store() == NULL);
     assert(smoke_ext_store_dress(0) == NULL);
+    assert(smoke_ext_store_tier(0) == -1);
+    assert(smoke_ext_store_tier(1) == -1);
     smoke_ext_set_negotiated(true);
     uint8_t pkt[64];
     uint8_t owned[4] = { 26, 1, 34, 1 }; /* rifle tier 2, spade tier 3 */
     size_t n = put_store(pkt, owned, 2);
     assert(smoke_ext_receive(pkt, n) && smoke_ext_store() != NULL);
+    assert(smoke_ext_store_tier(0) == 2); /* the rung the rifle climbs */
+    assert(smoke_ext_store_tier(1) == 0); /* the SMG owns nothing */
+    assert(smoke_ext_store_tier(3) == 3); /* the spade's top rung */
     struct kv6_t* dress = smoke_ext_store_dress(0);
     assert(dress && strcmp(reload_paths[2],
            "TowerDefense/kv6/WeaponMods/RifleLvl2/Weapon.kv6") == 0);
@@ -1660,6 +1668,7 @@ int main(void) {
     uint8_t owned2[6] = { 26, 1, 36, 1, 34, 1 }; /* rifle tier 4 joins */
     n = put_store(pkt, owned2, 3);
     assert(smoke_ext_receive(pkt, n));
+    assert(smoke_ext_store_tier(0) == 4);
     dress = smoke_ext_store_dress(0);
     assert(dress && strcmp(reload_paths[4],
            "TowerDefense/kv6/WeaponMods/RifleLvl4/Weapon.kv6") == 0);
@@ -1667,6 +1676,7 @@ int main(void) {
     uint8_t owned3[2] = { 25, 1 };
     n = put_store(pkt, owned3, 1);
     assert(smoke_ext_receive(pkt, n));
+    assert(smoke_ext_store_tier(0) == 1);
     dress = smoke_ext_store_dress(0);
     assert(dress && strcmp(reload_paths[5],
            "TowerDefense/kv6/WeaponMods/RifleLvl1/Weapon.kv6") == 0);
@@ -1750,6 +1760,7 @@ int main(void) {
     assert(it->shown == 1);
     assert(strcmp(it->desc, "The grenade's own tier.") == 0);
     assert(smoke_ext_store_dress(0) == NULL); /* no store heard */
+    assert(smoke_ext_store_tier(0) == -1); /* the stock table stands */
     assert(smoke_ext_store_thumb(26) == NULL); /* the pak gives no file */
     assert(smoke_ext_store_item(-1) == NULL);
     assert(log_calls == 1);
@@ -1875,6 +1886,7 @@ assert 'SMOKE_STORE_GUNS = 0' in store_h2
 assert 'unsigned char shown;' in store_h2
 assert 'struct kv6_t* smoke_ext_store_thumb(int index);' in store_h2
 assert 'struct kv6_t* smoke_ext_store_dress(int gun);' in store_h2
+assert 'int smoke_ext_store_tier(int gun);' in store_h2
 store_c2 = (root / 'src/smoke_ext_store.c').read_text()
 assert 'TowerDefense/store/items.txt' in store_c2
 assert 'Mode store: %d cards read from TowerDefense/store/items.txt' in store_c2
@@ -1882,6 +1894,22 @@ assert 'Mode store: no TowerDefense/store/items.txt, the catalogue stands' in st
 assert 'TowerDefense/kv6/WeaponMods/%s' in store_c2
 assert '{35, 4, 1, "GrenadeRPG", "Weapon.kv6"}' in store_c2
 assert '{26, 0, 2, "RifleLvl2", "Weapon.kv6"}' in store_c2
+assert 'int smoke_ext_store_tier(int gun) {' in store_c2
+# The weapon's own numbers climb the same ladder the server fights by:
+# the M14's five at the floor, the store's rungs above it, and the
+# magazine re-reads the ladder when the wire re-rungs it, not only at
+# the respawn.
+weapon_c2 = (root / 'src/weapon.c').read_text()
+assert '#include "smoke_ext_store.h"' in weapon_c2
+assert 'static const int weapon_tier_clip[3][4] = {' in weapon_c2
+assert '{5, 7, 10, 12},' in weapon_c2
+assert '{18, 24, 32, 240},' in weapon_c2
+assert '{6, 8, 12, 12},' in weapon_c2
+assert 'static const int weapon_tier_stock[3][4] = {' in weapon_c2
+assert 'const int tier = smoke_ext_store_tier(gun);' in weapon_c2
+assert weapon_c2.count('const int tier = smoke_ext_store_tier(gun);') == 2
+assert 'static int weapon_tier_last = -1;' in weapon_c2
+assert 'weapon_reload_inprogress = 0;' in weapon_c2
 hud_c4 = (root / 'src/hud.c').read_text()
 assert '#include "smoke_ext_store.h"' in hud_c4
 assert 'td_store_render(scalef);' in hud_c4
@@ -1926,11 +1954,38 @@ assert main_c3.count('smoke_ext_boss_render();') == 1
 cmake7 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_boss.c' in cmake7
 
+# The Tower Defense projectiles: the wire's grenades read their kind off
+# the thrower - the boss's acid bolt and its fury's head by the ids no
+# slot holds, a zombie-team thrower's breath by its team. The acid flies
+# the spitter's spitball and lands a pool, never a crater; the head flies
+# the boomer's head and bursts the way a grenade bursts.
+grenade_h2 = (root / 'src/grenade.h').read_text()
+assert '#define GRENADE_THROWER_BOSS_BOLT 254' in grenade_h2
+assert '#define GRENADE_THROWER_BOSS_HEAD 255' in grenade_h2
+assert 'unsigned char acid;' in grenade_h2
+assert 'unsigned char head;' in grenade_h2
+grenade_c2 = (root / 'src/grenade.c').read_text()
+assert 'TowerDefense/kv6/Player/ZombieSpitter/Grenade.kv6' in grenade_c2
+assert 'TowerDefense/kv6/Boss/Head.kv6' in grenade_c2
+assert grenade_c2.count('kv6_reload(&grenade_') == 2
+assert ', 0.1F);' in grenade_c2
+assert 'if(g->acid)' in grenade_c2
+assert 'return &model_grenade;' in grenade_c2
+assert 'kv6_render(face, g->team);' in grenade_c2
+network_c2 = (root / 'src/network.c').read_text()
+assert 'p->player_id == GRENADE_THROWER_BOSS_BOLT' in network_c2
+assert 'p->player_id == GRENADE_THROWER_BOSS_HEAD' in network_c2
+assert 'grenade.acid = 1;' in network_c2
+assert 'grenade.head = 1;' in network_c2
+assert 'player_team_is_zombie(grenade.team)' in network_c2
+
 # The mode's assets stand under one TowerDefense folder.
 dev4 = (root / 'dev.sh').read_text()
 assert 'MODS_ASSETS' in dev4 and 'resources/TowerDefense/kv6/WeaponMods' in dev4
-assert 'resources/TowerDefense/wav/Turrets' in dev4 and 'FireTurretMG*.wav' in dev4
-assert 'resources/TowerDefense/wav/FireTurretMG*.wav' in dev4
+assert 'sounds_dir="resources/TowerDefense/wav"' in dev4 and 'FireTurretMG*.wav' in dev4
+assert 'resources/TowerDefense/wav/Turrets/*.wav' in dev4
+assert 'rm -rf resources/TowerDefense/wav/Turrets' in dev4
+assert 'Grenade.kv6' in dev4
 assert 'resources/TowerDefense/kv6/Turrets' in dev4
 assert 'resources/TowerDefense/kv6/Player' in dev4
 assert 'resources/TowerDefense/store' in dev4
