@@ -1267,7 +1267,7 @@ int main(void) {
 
 /* The loader stub: the canned pak's own file, or no file at all. */
 static const char* stub_file = NULL;
-static unsigned char* file_load_sized(const char* name, size_t* size) {
+unsigned char* file_load_sized(const char* name, size_t* size) {
     (void)name;
     if(!stub_file) return NULL;
     *size = strlen(stub_file);
@@ -1340,7 +1340,7 @@ int main(void) {
 #include "smoke_ext_intro.h"
 
 /* The loader stub: a pak without the file. */
-static unsigned char* file_load_sized(const char* name, size_t* size) {
+unsigned char* file_load_sized(const char* name, size_t* size) {
     (void)name; (void)size;
     return NULL;
 }
