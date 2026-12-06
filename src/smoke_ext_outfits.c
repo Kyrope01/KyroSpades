@@ -1,0 +1,106 @@
+/* The outfit ids made flesh (extension 0x35): one folder of models per
+   outfit, loaded lazily from kv6/player_custom/ the first time the
+   outfit is drawn. A missing file leaves its part to the stand-in,
+   then the undead model, then the usual part, never the game down.
+   KyroSpades is GPL-3.0-or-later. See LICENSE.
+ */
+
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "common.h"
+#include "model.h"
+#include "smoke_ext_outfits.h"
+
+/* One folder per outfit, named as XRSpades' PlayerOutfit.cpp resolves
+   them. The grunt outfit rotates its three sets by player id. */
+static const char* const set_folders[] = {
+    "ZombieGrunt1",
+    "ZombieGrunt2",
+    "ZombieGrunt3",
+    "ZombieSpitter",
+    "ZombieLeaper",
+    "ZombiePurple",
+    "ZombieYellow",
+    "ZombieTank",
+    "ZombieBoomer"
+};
+
+static const char* const part_files[SMOKE_OUTFIT_PARTS] = {
+    "Dead.kv6",
+    "Head.kv6",
+    "Torso.kv6",
+    "TorsoCrouch.kv6",
+    "Arms.kv6",
+    "Leg.kv6",
+    "LegCrouch.kv6",
+    "LegRight.kv6",
+    "LegRightCrouch.kv6"
+};
+
+/* A missing right-leg file borrows the left one, as XRSpades' stand-ins do. */
+static const int stand_in[SMOKE_OUTFIT_PARTS] = {
+    SMOKE_OUTFIT_DEAD,
+    SMOKE_OUTFIT_HEAD,
+    SMOKE_OUTFIT_TORSO,
+    SMOKE_OUTFIT_TORSOC,
+    SMOKE_OUTFIT_ARMS,
+    SMOKE_OUTFIT_LEG,
+    SMOKE_OUTFIT_LEGC,
+    SMOKE_OUTFIT_LEG,
+    SMOKE_OUTFIT_LEGC
+};
+
+struct outfit_set {
+    bool tried;
+    struct kv6_t parts[SMOKE_OUTFIT_PARTS];
+};
+
+static struct outfit_set sets[sizeof(set_folders) / sizeof(*set_folders)];
+
+/* A set loads once, on first use; a missing file leaves its part empty
+   and the pick falls back. */
+static void outfit_set_load(int idx) {
+    struct outfit_set* set = &sets[idx];
+    if(set->tried)
+        return;
+    set->tried = true;
+    for(int i = 0; i < SMOKE_OUTFIT_PARTS; i++) {
+        char path[96];
+        snprintf(path, sizeof(path), "kv6/player_custom/%s/%s", set_folders[idx], part_files[i]);
+        kv6_reload(&set->parts[i], path, 0.1F);
+    }
+}
+
+static struct outfit_set* outfit_set_for(unsigned char outfit, int player_id) {
+    switch(outfit) {
+        case 64: /* Zombie: the grunts rotate by player id */
+            return &sets[(unsigned)player_id % 3];
+        case 65: return &sets[3]; /* Spitter */
+        case 66: return &sets[4]; /* Leaper */
+        case 67: return &sets[5]; /* Caller */
+        case 68: return &sets[6]; /* Breaker */
+        case 69: return &sets[7]; /* Toppler */
+        case 70: return &sets[8]; /* Boomer */
+        default: return NULL;
+    }
+}
+
+struct kv6_t* smoke_ext_outfits_part(unsigned char outfit, int player_id, int part,
+                                     struct kv6_t* undead, struct kv6_t* usual) {
+    if(part < 0 || part >= SMOKE_OUTFIT_PARTS || !undead || !usual)
+        return usual;
+    struct outfit_set* set = outfit_set_for(outfit, player_id);
+    if(set) {
+        outfit_set_load((int)(set - sets));
+        struct kv6_t* model = &set->parts[part];
+        if(!model->voxels)
+            model = &set->parts[stand_in[part]];
+        if(model->voxels)
+            return model;
+    }
+    if(outfit == 1 && undead->voxels)
+        return undead;
+    return usual;
+}

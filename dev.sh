@@ -29,6 +29,27 @@ else
         echo "!! set TURRET_ASSETS or the turrets stay invisible" >&2
 fi
 
+# The outfit skins ride the same rule: copied from the local XRSpades
+# checkout every run, never git. SKIN_ASSETS overrides the default path.
+echo "==> player outfit models"
+skins_src="${SKIN_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/Models/Player/Custom}"
+skins_dir="resources/kv6/player_custom"
+if [ -f "$skins_src/ZombieGrunt1/Head.kv6" ]; then
+        for d in ZombieGrunt1 ZombieGrunt2 ZombieGrunt3 ZombieSpitter ZombieLeaper ZombiePurple ZombieYellow ZombieTank ZombieBoomer; do
+                mkdir -p "$skins_dir/$d"
+                for f in Dead.kv6 Head.kv6 Torso.kv6 TorsoCrouch.kv6 Arms.kv6 Leg.kv6 LegCrouch.kv6 LegRight.kv6 LegRightCrouch.kv6; do
+                        if [ -f "$skins_src/$d/$f" ]; then
+                                cp -f "$skins_src/$d/$f" "$skins_dir/$d/$f"
+                        fi
+                done
+        done
+        echo "outfit models copied from $skins_src"
+else
+        echo "!! no outfit models under $skins_src" >&2
+        echo "!! set SKIN_ASSETS or the outfits stay hidden" >&2
+fi
+
+
 
 
 if [ "$mode" = "test" ]; then

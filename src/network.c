@@ -1596,6 +1596,26 @@ static void read_PacketPlayerOutfit(void* data, int len) {
         }
 }
 
+/* Training's bosses knock their target away: one packet, sent only to the
+   client that owns the kicked player. Three floats of velocity: x and y
+   horizontal, z the jump lift. */
+#define PACKET_CRUSH_KICK_ID 40
+static void read_PacketCrushKick(void* data, int len) {
+        if(len != 12) {
+                log_warn("Invalid CrushKick packet size: %d", len + 1);
+                return;
+        }
+        struct Player* p = &players[local_player_id];
+        if(!p->connected || !p->alive)
+                return;
+        float kick[3];
+        memcpy(kick, data, sizeof(kick));
+        p->physics.velocity.x += kick[0];
+        p->physics.velocity.y += kick[1];
+        /* z is the jump lift: the strongest lift wins. */
+        p->physics.velocity.z = p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2];
+}
+
 /* Client Key (extension 2): the server sends one Challenge, this client answers
    it at most once per connection, and a client that was told not to identify
    itself stays quiet. */
@@ -2311,4 +2331,5 @@ void network_init() {
         packets[PACKET_CLIENT_KEY_ID] = read_PacketClientKey;
         packets[DAYTIME_WEATHER_PACKET_ID] = read_PacketDaytimeWeather;
         packets[SMOKE_PACKET_ID] = read_PacketSmoke;
+        packets[PACKET_CRUSH_KICK_ID] = read_PacketCrushKick;
 }

@@ -991,3 +991,159 @@ assert 'static struct chunk_result_packet chunk_result_stash;' in chunk_c
 assert chunk_c.count('chunk_result_deferred') == 4
 dev = (root / 'dev.sh').read_text()
 assert 'TurretBaseMG.kv6' in dev
+
+# P3: outfits. The extension's outfit ids name whole model sets: 64 Zombie
+# (three grunts, rotating by player id) through 70 Boomer.
+# smoke_ext_outfits.c lazy-loads each set's nine parts, stands a missing
+# right leg in with the left one, and falls back to the undead model or
+# the usual part.
+with tempfile.TemporaryDirectory() as d:
+    stub = Path(d) / 'stub'
+    stub.mkdir()
+    (stub / 'common.h').write_text('''#ifndef COMMON_H
+#define COMMON_H
+#include <stdbool.h>
+#define rgb(r, g, b) (((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))
+#endif
+''')
+    (stub / 'model.h').write_text('''#ifndef MODEL_H
+#define MODEL_H
+struct kv6_t {
+    void* voxels;
+    int voxel_count;
+    float scale;
+};
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);
+#endif
+''')
+    harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext_outfits.h"
+
+/* The loader stub: every call stamps its running index into voxel_count,
+   so a returned model names the file it loaded from. A path carrying the
+   missing hint loads nothing. */
+static int reload_calls;
+static float reload_scale;
+static const char* missing_hint;
+static char reload_paths[128][96];
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
+    reload_scale = orig_scale;
+    snprintf(reload_paths[reload_calls < 128 ? reload_calls : 0],
+             sizeof(reload_paths[0]), "%s", path);
+    if(missing_hint && strstr(path, missing_hint)) {
+        kv6->voxels = NULL;
+        kv6->voxel_count = 0;
+    } else {
+        kv6->voxels = (void*)(intptr_t)1;
+        kv6->voxel_count = 501 + reload_calls;
+    }
+    reload_calls++;
+    return 0;
+}
+
+static struct kv6_t undead = { (void*)1, 9501, 0.1F };
+static struct kv6_t usual = { (void*)1, 9502, 0.1F };
+
+int main(void) {
+    /* Outfit 64 rotates the grunts by player id; a set loads its nine
+       parts once, on first use. */
+    struct kv6_t* m = smoke_ext_outfits_part(64, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 502 && reload_calls == 9);
+    assert(strcmp(reload_paths[1], "kv6/player_custom/ZombieGrunt1/Head.kv6") == 0);
+    m = smoke_ext_outfits_part(64, 1, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 511 && reload_calls == 18);
+    assert(strcmp(reload_paths[10], "kv6/player_custom/ZombieGrunt2/Head.kv6") == 0);
+    m = smoke_ext_outfits_part(64, 2, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 520 && reload_calls == 27);
+    m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 502 && reload_calls == 27); /* id 3 wraps to grunt 1 */
+    m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
+    assert(m && reload_calls == 27); /* the set is in, nothing reloads */
+    assert(reload_scale == 0.1F); /* the sets load at the player scale */
+
+    /* The named outfits load their own sets, once. */
+    m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
+    assert(m && m->voxel_count == 530 && reload_calls == 36);
+    assert(strcmp(reload_paths[29], "kv6/player_custom/ZombieBoomer/Torso.kv6") == 0);
+    m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
+    assert(m && m->voxel_count == 530 && reload_calls == 36);
+
+    /* A missing right leg borrows the set's left one. */
+    missing_hint = "LegRight";
+    m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHT, &undead, &usual);
+    assert(m && m->voxel_count == 542 && reload_calls == 45);
+    assert(strcmp(reload_paths[41], "kv6/player_custom/ZombieSpitter/Leg.kv6") == 0);
+    m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
+    assert(m && m->voxel_count == 543);
+    assert(strcmp(reload_paths[42], "kv6/player_custom/ZombieSpitter/LegCrouch.kv6") == 0);
+
+    /* A part with no stand-in falls back to the usual model. */
+    missing_hint = "Head.kv6";
+    m = smoke_ext_outfits_part(66, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m == &usual);
+
+    /* Unknown outfits and the undead keep the caller's models. */
+    missing_hint = NULL;
+    assert(smoke_ext_outfits_part(99, 0, SMOKE_OUTFIT_HEAD, &undead, &usual) == &usual);
+    assert(smoke_ext_outfits_part(1, 0, SMOKE_OUTFIT_HEAD, &undead, &usual) == &undead);
+    assert(smoke_ext_outfits_part(64, 0, 99, &undead, &usual) == &usual);
+    undead.voxels = NULL;
+    assert(smoke_ext_outfits_part(1, 0, SMOKE_OUTFIT_HEAD, &undead, &usual) == &usual);
+
+    puts("Smoke outfit set tests passed");
+    return 0;
+}
+
+'''
+    c = Path(d) / 'outfits_test.c'
+    exe = Path(d) / 'outfits_test'
+    c.write_text(harness)
+    # Same shadowing rule as the turret harness: the stubs preinclude first.
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'model.h'),
+                    str(c), str(root / 'src/smoke_ext_outfits.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The outfit phase wires into the player chain like the phases before it:
+# the picks go through the helper, the corpse keeps the outfit it died
+# in, the handlers store raw ids, and the boss kick lands on the local
+# velocity.
+player_c = (root / 'src/player.c').read_text()
+assert '#include "smoke_ext_outfits.h"' in player_c
+for part_name in ('SMOKE_OUTFIT_DEAD', 'SMOKE_OUTFIT_HEAD', 'SMOKE_OUTFIT_TORSO',
+                  'SMOKE_OUTFIT_TORSOC', 'SMOKE_OUTFIT_ARMS', 'SMOKE_OUTFIT_LEG',
+                  'SMOKE_OUTFIT_LEGC', 'SMOKE_OUTFIT_LEGRIGHT', 'SMOKE_OUTFIT_LEGRIGHTC'):
+    assert 'smoke_ext_outfits_part(p->outfit, id, ' + part_name in player_c
+assert 'smoke_ext_outfits_part(c->outfit, c->player_id, SMOKE_OUTFIT_DEAD' in player_c
+assert 'corpses[slot].outfit = p->outfit;' in player_c
+assert 'zombie_team' not in player_c
+assert 'return outfit == 1 ? 1 : 0;' not in player_c
+assert 'player_outfit_overrides[player_id] = outfit;' in player_c
+assert 'player_team_outfits[team] = outfit;' in player_c
+player_h = (root / 'src/player.h').read_text()
+corpse_entry = player_h[player_h.index('struct CorpseEntry'): ]
+corpse_entry = corpse_entry[: corpse_entry.index('};')]
+assert 'unsigned char outfit;' in corpse_entry
+outfits_c = (root / 'src/smoke_ext_outfits.c').read_text()
+assert 'kv6/player_custom/%s/%s' in outfits_c
+assert 'ZombieGrunt1' in outfits_c and 'ZombieBoomer' in outfits_c
+assert outfits_c.count('0.1F') == 1
+network_c = (root / 'src/network.c').read_text()
+assert '#define PACKET_CRUSH_KICK_ID 40' in network_c
+assert 'static void read_PacketCrushKick' in network_c
+assert 'packets[PACKET_CRUSH_KICK_ID] = read_PacketCrushKick;' in network_c
+assert 'p->physics.velocity.x += kick[0];' in network_c
+assert 'p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2]' in network_c
+cmake4 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_outfits.c' in cmake4
+dev2 = (root / 'dev.sh').read_text()
+assert 'SKIN_ASSETS' in dev2 and 'player_custom' in dev2 and 'ZombieGrunt1' in dev2
+gitignore = (root / '.gitignore').read_text()
+assert 'resources/kv6/player_custom/' in gitignore
