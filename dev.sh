@@ -61,10 +61,9 @@ fi
 # drop the old copies so no stale file outranks the new tree.
 rm -rf "resources/kv6/turrets" "resources/kv6/player_custom" "resources/store" \
        "resources/kv6/TowerDefense" "resources/TowerDefense/Models" \
-       "resources/TowerDefense/Store" \
        "build/KyroSpades/kv6/turrets" "build/KyroSpades/kv6/player_custom" \
        "build/KyroSpades/kv6/TowerDefense" "build/KyroSpades/store" \
-       "build/KyroSpades/TowerDefense/Models" "build/KyroSpades/TowerDefense/Store"
+       "build/KyroSpades/TowerDefense/Models"
 
 # The store's own words ride the same rule: the mode's intro and the
 # shelf's card texts come from the local XRSpades checkout, never git.
@@ -114,6 +113,8 @@ for f in resources/wav/FireTurretMG*.wav resources/wav/SpinTick.wav \
 done
 if [ "$moved" = 1 ]; then
         echo "mode sounds moved into TowerDefense/wav"
+elif ls "$sounds_dir"/FireTurretMG*.wav >/dev/null 2>&1; then
+        echo "turret wavs already in TowerDefense/wav"
 else
         echo "!! no turret wavs found to move, the turrets stay mute" >&2
 fi
