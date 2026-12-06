@@ -3,7 +3,7 @@
    file only draws what the wire says, the way SentryEntity.cpp does in
    XRSpades. The two pillar blocks stay solid in the map: the terrain
    mesh hides them and the model stands in their place, its feet on the
-   ground face under the pillar. The models load from kv6/TowerDefense/Turrets/ the
+   ground face under the pillar. The models load from TowerDefense/kv6/Turrets/ the
    first time a gun stands; a missing file leaves the gun that much
    less visible, never the game down. KyroSpades is GPL-3.0-or-later.
    See LICENSE.
@@ -97,12 +97,12 @@ static bool turret_models_tried = false;
 static void turret_models_load(void) {
     if(turret_models_tried) return;
     turret_models_tried = true;
-    kv6_reload(&turret_base, "kv6/TowerDefense/Turrets/TurretBaseMG.kv6", 0.1F);
-    kv6_reload(&turret_head1, "kv6/TowerDefense/Turrets/TurretHeadMG1.kv6", 0.1F);
-    kv6_reload(&turret_head2, "kv6/TowerDefense/Turrets/TurretHeadMG2.kv6", 0.1F);
-    kv6_reload(&turret_head3, "kv6/TowerDefense/Turrets/TurretHeadMG3.kv6", 0.075F);
-    kv6_reload(&turret_barrels, "kv6/TowerDefense/Turrets/TurretMG3Barrels.kv6", 0.065F);
-    kv6_reload(&turret_casing, "kv6/TowerDefense/Turrets/Casing.kv6", 0.0125F);
+    kv6_reload(&turret_base, "TowerDefense/kv6/Turrets/TurretBaseMG.kv6", 0.1F);
+    kv6_reload(&turret_head1, "TowerDefense/kv6/Turrets/TurretHeadMG1.kv6", 0.1F);
+    kv6_reload(&turret_head2, "TowerDefense/kv6/Turrets/TurretHeadMG2.kv6", 0.1F);
+    kv6_reload(&turret_head3, "TowerDefense/kv6/Turrets/TurretHeadMG3.kv6", 0.075F);
+    kv6_reload(&turret_barrels, "TowerDefense/kv6/Turrets/TurretMG3Barrels.kv6", 0.065F);
+    kv6_reload(&turret_casing, "TowerDefense/kv6/Turrets/Casing.kv6", 0.0125F);
 }
 
 /* Where the head pivots: on top of the base, the manual seat of
@@ -190,10 +190,10 @@ static void turret_sounds_load(void) {
     for(int level = 1; level <= 3; ++level)
         for(int i = 0; i < 4; ++i) {
             char path[64];
-            snprintf(path, sizeof(path), "TowerDefense/Sounds/FireTurretMG%d%d.wav", level, i + 1);
+            snprintf(path, sizeof(path), "TowerDefense/wav/FireTurretMG%d%d.wav", level, i + 1);
             sound_load(&fire_sounds[level - 1][i], path, 5.0f, 96.0f);
         }
-    sound_load(&spin_tick, "TowerDefense/Sounds/SpinTick.wav", 1.0f, 32.0f);
+    sound_load(&spin_tick, "TowerDefense/wav/SpinTick.wav", 1.0f, 32.0f);
     sound_load(&shell_drop1, "wav/ShellDrop1.wav", 0.6f, 32.0f);
     sound_load(&shell_drop2, "wav/ShellDrop2.wav", 0.6f, 32.0f);
 }

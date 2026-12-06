@@ -1,4 +1,4 @@
-/* The Tower Defense mode presentation, the pak's own words: TowerDefense/Store/intro.txt
+/* The Tower Defense mode presentation, the pak's own words: TowerDefense/store/intro.txt
  * parsed once into the blocks the HUD draws. The '#' comment lines are
  * passed over, a blank line is the seam between blocks, one all-uppercase
  * line is a heading and "Name - words" on a block's first line is one
@@ -140,15 +140,15 @@ static void parse_page(const char* bytes, size_t size) {
 static void smoke_ext_intro_load(void) {
     tried = true;
     size_t size = 0;
-    unsigned char* bytes = file_load_sized("TowerDefense/Store/intro.txt", &size);
+    unsigned char* bytes = file_load_sized("TowerDefense/store/intro.txt", &size);
     if(!bytes) {
-        log_info("Mode intro: no TowerDefense/Store/intro.txt, the page stays down");
+        log_info("Mode intro: no TowerDefense/store/intro.txt, the page stays down");
         return;
     }
     parse_page((const char*)bytes, size);
     free(bytes);
     available = piece_count > 0;
-    log_info("Mode intro: %d blocks read from TowerDefense/Store/intro.txt", piece_count);
+    log_info("Mode intro: %d blocks read from TowerDefense/store/intro.txt", piece_count);
 }
 
 bool smoke_ext_intro_available(void) {

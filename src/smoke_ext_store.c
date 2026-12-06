@@ -1,5 +1,5 @@
 /* The store's own cards: the catalogue stands on its own, the pak's
-   TowerDefense/Store/items.txt may reword it. A line reads "sku | name |
+   TowerDefense/store/items.txt may reword it. A line reads "sku | name |
    description | price", a line whose sku the catalogue does not
    know is passed over, a field a line leaves out falls back to the
    catalogue's default.
@@ -152,9 +152,9 @@ static void store_load(void) {
         it->category = store_cards[i].category;
         it->price = store_cards[i].price;
     }
-    bytes = file_load_sized("TowerDefense/Store/items.txt", &size);
+    bytes = file_load_sized("TowerDefense/store/items.txt", &size);
     if(!bytes) {
-        log_info("Mode store: no TowerDefense/Store/items.txt, the catalogue stands");
+        log_info("Mode store: no TowerDefense/store/items.txt, the catalogue stands");
         return;
     }
     p = (const char*)bytes;
@@ -180,7 +180,7 @@ static void store_load(void) {
         cards += store_line(line, len);
     }
     free(bytes);
-    log_info("Mode store: %d cards read from TowerDefense/Store/items.txt", cards);
+    log_info("Mode store: %d cards read from TowerDefense/store/items.txt", cards);
 }
 
 int smoke_ext_store_count(void) {
