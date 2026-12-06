@@ -4482,6 +4482,25 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                 if(action == WINDOW_RELEASE) pie_key_down = 0;
                 else if(action == WINDOW_PRESS && !pie_key_down) {
                         pie_key_down = 1; /* SDL repeats KEYDOWN, GLFW uses REPEAT */
+                        /* XRspades' own reading of the menu key: near the
+                           core the store stands up in the pie's place. */
+                        if(!td_store_open && !demo_is_playing() && !show_exit
+                           && !cp_open && chat_input_mode == CHAT_NO_INPUT
+                           && screen_current == SCREEN_NONE
+                           && camera_mode == CAMERAMODE_FPS && local_player_id >= 0
+                           && local_player_id < PLAYERS_MAX
+                           && players[local_player_id].alive) {
+                                const struct smoke_store* td_store = smoke_ext_store();
+                                if(td_store && td_store_near_core(td_store)) {
+                                        td_store_open = true;
+                                        td_store_tab = SMOKE_STORE_GUNS;
+                                        td_store_scroll = 0.0F;
+                                        button_map[0] = button_map[1] = button_map[2] = 0;
+                                        local_player_drag_active = 0;
+                                        window_mousemode(WINDOW_CURSOR_ENABLED);
+                                        return;
+                                }
+                        }
                         if(pie_menu_opened()) pie_menu_cycle(1);
                         else if(!demo_is_playing() && !show_exit && !cp_open
                                 && chat_input_mode == CHAT_NO_INPUT && screen_current == SCREEN_NONE
