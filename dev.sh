@@ -8,7 +8,15 @@ cd "$(dirname "$0")"
 mode="${1:-build}"
 
 echo "==> pull"
+self_before=$(md5sum dev.sh | cut -d' ' -f1)
 git pull --ff-only --autostash
+# A pull can rewrite this very script while the shell still reads the old
+# copy from its open file: every line below the pull would then be the old
+# ones, silently skipping new steps. Start over when that happens.
+if [ "$(md5sum dev.sh | cut -d' ' -f1)" != "$self_before" ]; then
+        echo "==> dev.sh changed upstream, restarting it"
+        exec sh dev.sh "$@"
+fi
 
 # Binary assets never ride git: the tool that pushes the code mangles
 # bytes, and pushing by hand asks for credentials that pull does not.
@@ -47,6 +55,13 @@ if [ -f "$skins_src/ZombieGrunt1/Head.kv6" ]; then
 else
         echo "!! no outfit models under $skins_src" >&2
         echo "!! set SKIN_ASSETS or the outfits stay hidden" >&2
+fi
+
+# The build's post-build copy only runs on a relink, so an asset-only
+# change would sit in resources/ unseen by the game. Mirror the skins
+# into the live build folder when one exists.
+if [ -d "build/KyroSpades/kv6" ] && [ -d "$skins_dir" ]; then
+        cp -rf "$skins_dir" "build/KyroSpades/kv6/"
 fi
 
 
