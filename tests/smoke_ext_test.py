@@ -1205,7 +1205,10 @@ int main(void) {
     assert(t && t->voxel_count == 577);
     assert(strcmp(reload_paths[76], "TowerDefense/kv6/Player/ZombiePurple/Pickaxe.kv6") == 0);
     missing_hint = "Pickaxe.kv6";
-    t = smoke_ext_outfits_tool(68, 0); /* Breaker: no tools at all */
+    t = smoke_ext_outfits_tool(68, 0); /* Breaker: the pickaxe gone, its spade stands */
+    assert(t && t->voxel_count == 587); /* the spade of call 86 */
+    missing_hint = "e.kv6"; /* both tool files and no part file */
+    t = smoke_ext_outfits_tool(69, 0); /* Tank: no tools at all */
     assert(t == NULL);
     missing_hint = NULL;
     t = smoke_ext_outfits_tool(67, 0);
