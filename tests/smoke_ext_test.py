@@ -1481,3 +1481,6 @@ assert 'font_centered(page_w * 0.5F, 26.0F, 16.0F,' in hud_c3
 assert 'window_height - 30.0F * scalef' in hud_c3
 outfits_h3 = (root / 'src/smoke_ext_outfits.h').read_text()
 assert 'smoke_ext_outfits_intro_head(const char* name);' in outfits_h3
+assert 'glx_use_default_shader();' in hud_c3
+assert 'glx_batch2d_flush();' in hud_c3
+assert 'glDepthMask(GL_TRUE);' in hud_c3

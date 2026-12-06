@@ -2055,6 +2055,9 @@ static void td_page_line(const char* text, size_t len, float x, float width,
    the moment the square stands on the page. The scissor keeps the
    square to itself; the depth it needs is cleared inside it. */
 static void td_head_render(struct kv6_t* head, float x, float y, float size) {
+        /* Any quads still waiting in the 2D batch must go out under
+           the page's own matrices, not the head's borrowed ones. */
+        glx_batch2d_flush();
         mat4 projection, view, model;
         matrix_load(projection, matrix_projection);
         matrix_load(view, matrix_view);
@@ -2065,9 +2068,15 @@ static void td_head_render(struct kv6_t* head, float x, float y, float size) {
         glGetIntegerv(GL_SCISSOR_BOX, scissor);
         int scissor_on = glIsEnabled(GL_SCISSOR_TEST);
         int depth_on = glIsEnabled(GL_DEPTH_TEST);
+        unsigned char depth_mask = 1;
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
         glViewport((int)x, (int)(y - size), (int)size, (int)size);
         glEnable(GL_SCISSOR_TEST);
         glScissor((int)x, (int)(y - size), (int)size, (int)size);
+        /* The clear only bites when depth writes are on; the HUD may
+           have left them off, and stale world depth would occlude
+           the head inside its square. */
+        glDepthMask(GL_TRUE);
         glClear(GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST);
         /* The heads' own kv6 face away from the reader; half a turn
@@ -2079,6 +2088,14 @@ static void td_head_render(struct kv6_t* head, float x, float y, float size) {
         kv6_calclight((int)players[local_player_id].pos.x,
                       (int)players[local_player_id].pos.y,
                       (int)players[local_player_id].pos.z);
+        /* The world's own shader: the page's borrowed view is uploaded
+           to it and the head's display list draws under it, whatever
+           program the HUD last left bound. */
+#ifdef GLX_PROGRAMMABLE
+        glx_use_default_shader();
+#else
+        glx_use_program(0);
+#endif
         matrix_upload();
         kv6_render(head, 0);
         matrix_load(matrix_projection, projection);
@@ -2090,6 +2107,7 @@ static void td_head_render(struct kv6_t* head, float x, float y, float size) {
         glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         if(!scissor_on) glDisable(GL_SCISSOR_TEST);
         if(!depth_on) glDisable(GL_DEPTH_TEST);
+        glDepthMask(depth_mask ? GL_TRUE : GL_FALSE);
         glColor3ub(255, 255, 255);
 }
 
