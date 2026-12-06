@@ -131,13 +131,29 @@ static bool particle_update_single(void* obj, void* user) {
                 return false;
         }
 
-        // Determine fade time based on particle type (snow fades slower than rain)
-        float fade_time = (p->type == 254) ? 16.0F : 2.6F;
+        // Determine fade time based on particle type (snow lingers, a
+        // trail knot outlives the session, a muzzle flash is 0.2 s)
+        float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F
+            : (p->type == 251) ? 1.0e9F : (p->type == 250) ? 0.2F : 2.6F;
         float size = p->size * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F) {
                 return true;
         } else {
+                // Extension smoke (types 252/251): no gravity, no block
+                // hits - the server owns the shape. A puff (252) rises
+                // slowly; a trail crumb (251) sits still on its point.
+                if(p->type == 252 || p->type == 251 || p->type == 250) {
+                        if(p->type == 252) {
+                                p->vy += 0.6F * dt;
+                                if(p->vy > 0.8F)
+                                        p->vy = 0.8F;
+                                p->x += p->vx * dt;
+                                p->y += p->vy * dt;
+                                p->z += p->vz * dt;
+                        }
+                        return false;
+                }
                 float acc_y = -32.0F * dt;
 
                 // Apply gravity to all particles
@@ -278,14 +294,61 @@ static bool particle_render_single(void* obj, void* user) {
                 return false;
         }
 
-        // Determine fade time based on particle type (snow fades slower than rain)
-        float fade_time = (p->type == 254) ? 16.0F : 2.6F;
+        // Determine fade time based on particle type (snow lingers, a
+        // trail knot outlives the session, a muzzle flash is 0.2 s)
+        float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F
+            : (p->type == 251) ? 1.0e9F : (p->type == 250) ? 0.2F : 2.6F;
         float size = p->size / 2.0F * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F)
                 return false;
 
         tesselator_set_color(tess, p->color);
+
+        // The trail's knot (type 251): a small cube straddling its point,
+        // the way XRSpades' Breadcrumb model stands on the ground face.
+        // It never fades on its own: the trail's redraw takes it.
+        if(p->type == 251) {
+                particle_stats_vertices += 24;
+                tesselator_addf_cube_face(tess, CUBE_FACE_X_N, p->x - size, p->y - size, p->z - size, size * 2.0F);
+                tesselator_addf_cube_face(tess, CUBE_FACE_X_P, p->x - size, p->y - size, p->z - size, size * 2.0F);
+                tesselator_addf_cube_face(tess, CUBE_FACE_Y_N, p->x - size, p->y - size, p->z - size, size * 2.0F);
+                tesselator_addf_cube_face(tess, CUBE_FACE_Y_P, p->x - size, p->y - size, p->z - size, size * 2.0F);
+                tesselator_addf_cube_face(tess, CUBE_FACE_Z_N, p->x - size, p->y - size, p->z - size, size * 2.0F);
+                tesselator_addf_cube_face(tess, CUBE_FACE_Z_P, p->x - size, p->y - size, p->z - size, size * 2.0F);
+                return false;
+        }
+
+        // Extension smoke puffs and the muzzle flash (types 252/250): one
+        // camera-facing square, no texture, no alpha - the puff thins as
+        // its fade eats its size.
+        if(p->type == 252 || p->type == 250) {
+                float dx = camera_x - p->x;
+                float dz = camera_z - p->z;
+                float len = sqrtf(dx * dx + dz * dz);
+                if(len < 0.0001F) {
+                        dx = 1.0F;
+                        dz = 0.0F;
+                } else {
+                        dx /= len;
+                        dz /= len;
+                }
+                float rx = -dz * size;
+                float rz = dx * size;
+                /* The generic tesselator draws with back face culling on, so
+                   the quad's winding must face the camera: bottom-left,
+                   top-left, top-right, bottom-right gives a front normal
+                   of (dx, 0, dz), the way the camera looks from. */
+                float coords[12] = {
+                        p->x - rx, p->y - size, p->z - rz,
+                        p->x - rx, p->y + size, p->z - rz,
+                        p->x + rx, p->y + size, p->z + rz,
+                        p->x + rx, p->y - size, p->z + rz,
+                };
+                tesselator_addf_simple(tess, coords);
+                particle_stats_vertices += 4;
+                return false;
+        }
 
         if(p->type == 255 && p->block && ctx->anim_tess) {
                 // Animated block debris: camera-facing sprite playing the sprite
@@ -560,6 +623,89 @@ void particle_create_block(unsigned int color, float x, float y, float z, float 
                                                   .type = 255,
                                                   .block = 1,
                                                   .anim_phase = (float)(rand() % 64),
+                                          });
+                particle_stats_total_created++;
+        }
+}
+
+// One still crumb (type 251): the trail's knots sit on their point
+// and wait - no rise, no drift, no fade; the trail's own redraw is
+// what takes them (particle_clear_crumbs).
+void particle_create_crumb(unsigned int color, float x, float y, float z, float size) {
+        entitysys_add(&particles,
+                                  &(struct Particle) {
+                                          .size = size,
+                                          .x = x,
+                                          .y = y,
+                                          .z = z,
+                                          .vx = 0.0F,
+                                          .vy = 0.0F,
+                                          .vz = 0.0F,
+                                          .fade = window_time(),
+                                          .color = color,
+                                          .type = 251,
+                                  });
+        particle_stats_total_created++;
+}
+
+// The muzzle flash (type 250): a fast wink at the muzzle, there and
+// gone in two tenths - the shot's show without a bed of smoke.
+void particle_create_flash(unsigned int color, float x, float y, float z, float size, int amount) {
+        for(int k = 0; k < amount; k++) {
+                entitysys_add(&particles,
+                                          &(struct Particle) {
+                                                  .size = size,
+                                                  .x = x,
+                                                  .y = y,
+                                                  .z = z,
+                                                  .vx = 0.0F,
+                                                  .vy = 0.0F,
+                                                  .vz = 0.0F,
+                                                  .fade = window_time(),
+                                                  .color = color,
+                                                  .type = 250,
+                                          });
+                particle_stats_total_created++;
+        }
+}
+
+static bool particle_crumb_is(void* obj, void* user) {
+        (void)user;
+        return ((struct Particle*)obj)->type == 251;
+}
+
+// Drop every trail crumb at once: a way that changed redraws its own
+// line right after, and one that was withdrawn takes its marks with it.
+void particle_clear_crumbs(void) {
+        entitysys_iterate(&particles, NULL, particle_crumb_is);
+}
+
+// Extension smoke puffs (type 252): amount puffs seeded anywhere in a
+// ball of the given radius, near still, rising slowly. Colour is the
+// smoke packet's own.
+void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount) {
+        if(radius < 0.1F)
+                radius = 0.1F;
+        for(int k = 0; k < amount; k++) {
+                float a = ((float)rand() / (float)RAND_MAX) * 6.2831853F;
+                float u = ((float)rand() / (float)RAND_MAX) * 2.0F - 1.0F;
+                float r = ((float)rand() / (float)RAND_MAX) * radius;
+                float s = sqrtf(1.0F - u * u);
+                float dx = cosf(a) * s * r;
+                float dy = u * r;
+                float dz = sinf(a) * s * r;
+                entitysys_add(&particles,
+                                          &(struct Particle) {
+                                                  .size = radius * (0.4F + 0.4F * ((float)rand() / (float)RAND_MAX)),
+                                                  .x = x + dx,
+                                                  .y = y + dy,
+                                                  .z = z + dz,
+                                                  .vx = dx * 0.05F,
+                                                  .vy = 0.1F + 0.2F * ((float)rand() / (float)RAND_MAX),
+                                                  .vz = dz * 0.05F,
+                                                  .fade = window_time(),
+                                                  .color = color,
+                                                  .type = 252,
                                           });
                 particle_stats_total_created++;
         }

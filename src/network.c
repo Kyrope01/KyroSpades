@@ -59,6 +59,8 @@
 #include "damagefx.h"
 #include "lighting.h"
 #include "glowing_blocks.h"
+#include "smoke_ext.h"
+#include "smoke_ext_intro.h"
 
 void (*packets[256])(void* data, int len) = {NULL};
 
@@ -1595,6 +1597,26 @@ static void read_PacketPlayerOutfit(void* data, int len) {
         }
 }
 
+/* Training's bosses knock their target away: one packet, sent only to the
+   client that owns the kicked player. Three floats of velocity: x and y
+   horizontal, z the jump lift. */
+#define PACKET_CRUSH_KICK_ID 40
+static void read_PacketCrushKick(void* data, int len) {
+        if(len != 12) {
+                log_warn("Invalid CrushKick packet size: %d", len + 1);
+                return;
+        }
+        struct Player* p = &players[local_player_id];
+        if(!p->connected || !p->alive)
+                return;
+        float kick[3];
+        memcpy(kick, data, sizeof(kick));
+        p->physics.velocity.x += kick[0];
+        p->physics.velocity.y += kick[1];
+        /* z is the jump lift: the strongest lift wins. */
+        p->physics.velocity.z = p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2];
+}
+
 /* Client Key (extension 2): the server sends one Challenge, this client answers
    it at most once per connection, and a client that was told not to identify
    itself stays quiet. */
@@ -1673,11 +1695,20 @@ void read_PacketExtInfo(void* data, int len) {
                            && p->entries[k].version >= DAYTIME_WEATHER_VERSION)
                                 supports_daytime_weather = true;
                 daytime_weather_set_negotiated(supports_daytime_weather);
+                /* Smoke: claim only what this module parses, and only
+                   when the player turns the extension on. */
+                bool supports_smoke = false;
+                for(int k = 0; k < p->length; k++)
+                        if(p->entries[k].id == SMOKE_EXT_ID
+                           && p->entries[k].version >= SMOKE_IMPLEMENTED_VERSION)
+                                supports_smoke = settings.smoke_extension != 0;
+                smoke_ext_set_negotiated(supports_smoke);
                 struct PacketExtInfo reply;
                 reply.length = 4 + (supports_teamplay ? 1 : 0) + (supports_flashlight ? 1 : 0)
                         + (supports_player_outfit ? 1 : 0) + (supports_pie_menu ? 1 : 0)
                         + (supports_damage_markers ? 1 : 0) + (supports_client_key ? 1 : 0)
-                        + (supports_daytime_weather ? 1 : 0);
+                        + (supports_daytime_weather ? 1 : 0)
+                        + (supports_smoke ? 1 : 0);
                 reply.entries[0] = (struct PacketExtInfoEntry) {
                         .id = EXT_PLAYER_PROPERTIES,
                         .version = 1,
@@ -1712,6 +1743,9 @@ void read_PacketExtInfo(void* data, int len) {
                 if(supports_daytime_weather)
                         reply.entries[next_entry++] =
                                 (struct PacketExtInfoEntry){ EXT_DAYTIME_WEATHER, DAYTIME_WEATHER_VERSION };
+                if(supports_smoke)
+                        reply.entries[next_entry++] =
+                                (struct PacketExtInfoEntry){ SMOKE_EXT_ID, SMOKE_IMPLEMENTED_VERSION };
                 network_send(PACKET_EXTINFO_ID, &reply, reply.length * sizeof(struct PacketExtInfoEntry) + 1);
         }
 }
@@ -1840,6 +1874,9 @@ void network_send(int id, void* data, int len) {
 void network_send_chat(unsigned char chat_type, const char* text) {
         unsigned char packet[2 + sizeof(((struct PacketChatMessage*)0)->message)];
         if(!text) text = "";
+        /* The Tower Defense presentation: /tips raises the mode's page
+           and never reaches the wire. */
+        if(smoke_ext_intro_intercept_chat(text)) return;
         size_t length = strlen(text);
         /* The message field holds the prefix, the body and its terminator. */
         const size_t capacity = sizeof(((struct PacketChatMessage*)0)->message) - 1;
@@ -1867,6 +1904,7 @@ void network_disconnect() {
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();
@@ -1960,6 +1998,7 @@ int network_connect(char* ip, int port) {
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();
@@ -2089,6 +2128,7 @@ void network_service(void) {
                                 daytime_weather_reset_connection();
                                 flashlight_ext_reset_connection();
                                 pie_menu_ext_reset_connection();
+                                smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
                                 player_outfit_ext_set_negotiated(false);
                                 player_outfit_ext_reset_map();
@@ -2234,6 +2274,10 @@ static void read_PacketPieMenu(void* data, int len) {
         if(len > 0 && data) pie_menu_ext_receive((const uint8_t*)data, (size_t)len);
 }
 
+static void read_PacketSmoke(void* data, int len) {
+        if(len > 0 && data) smoke_ext_receive((const uint8_t*)data, (size_t)len);
+}
+
 static void read_PacketTeamplay(void* data, int len) {
         if(len <= 0 || !data) return;
         teamplay_receive(data, (size_t)len, demo_is_seeking(),
@@ -2290,4 +2334,6 @@ void network_init() {
         packets[PACKET_EXT_BASE + EXT_PLAYER_OUTFIT] = read_PacketPlayerOutfit;
         packets[PACKET_CLIENT_KEY_ID] = read_PacketClientKey;
         packets[DAYTIME_WEATHER_PACKET_ID] = read_PacketDaytimeWeather;
+        packets[SMOKE_PACKET_ID] = read_PacketSmoke;
+        packets[PACKET_CRUSH_KICK_ID] = read_PacketCrushKick;
 }

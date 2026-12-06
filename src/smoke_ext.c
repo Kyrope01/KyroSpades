@@ -1,0 +1,374 @@
+/* Smoke protocol extension for KyroSpades. Wire layout from the XRSpades
+ * spec (docs/extensions/smoke.md, version 3):
+ *
+ *   packet 0x7F, then sub, then the sub's body
+ *   sub 0  Smoke   id style x f32 y f32 z f32 radius r g b opacity
+ *                 duration u16le (tenths) fade (tenths) flags
+ *   sub 1  Clear   id ; 255 clears every smoke
+ *   sub 2  Path    id r g b count ; first point x s16 y s16 z u8, each
+ *                 later point dx dy dz as one byte each
+ *   sub 3  Turrets count ; ten bytes per gun: id level x s16 y s16 z
+ *                 locked yaw_pack pitch_pack. The list replaces
+ *                 everything; id 0 and levels outside 1..3 name
+ *                 nothing, like XRSpades' ApplyServerTurrets.
+ *   sub 4  TurretShot id ; the gun that fired, queued for the show
+ *   sub 5  Core    x s16 y s16 z u8 ; the cell the core stands on
+ *   sub 6  Store   zedcred u16 wave phase core_hp u16 core_max_hp u16
+ *                 weapon grenades blocks owned_count ; (index level)* ;
+ *                 price_count ; (index price u16)* ; core_x u16
+ *                 core_y u16 core_top_z u8 core_ground_z u8
+ *
+ * The claim and the dispatch live in network.c. The turret models and
+ * the core's seat in the gamemode live in smoke_ext_turrets.c and
+ * main.c.
+ */
+
+#include <string.h>
+
+#include "smoke_ext.h"
+
+static struct smoke smokes[SMOKE_MAX];
+static struct smoke_path paths[SMOKE_MAX];
+static struct smoke_turret turrets[SMOKE_MAX];
+static bool negotiated;
+
+/* The shots the wire sent since the renderer last looked: a short
+   burst buffer, drained every physics step. */
+#define SHOT_QUEUE_MAX 16
+static uint8_t shot_queue[SHOT_QUEUE_MAX];
+static int shot_head = 0;
+static int shot_count = 0;
+
+/* The core's cell, wire units. */
+static bool core_valid = false;
+static int16_t core_x, core_y;
+static uint8_t core_z;
+
+/* The store's own word: one purse, the wave's state and the core's
+   cell, replaced whole by every Store sub. */
+static struct smoke_store store;
+
+/* Counts the connections: the renderer keys its per-connection state
+   on this, so a renegotiation without a frame in between still starts
+   its accumulators from zero. */
+static unsigned connection_generation = 0;
+
+unsigned smoke_ext_generation(void) {
+    return connection_generation;
+}
+
+void smoke_ext_reset_connection(void) {
+    connection_generation++;
+    memset(smokes, 0, sizeof smokes);
+    memset(paths, 0, sizeof paths);
+    memset(turrets, 0, sizeof turrets);
+    shot_head = 0;
+    shot_count = 0;
+    core_valid = false;
+    memset(&store, 0, sizeof(store));
+    negotiated = false;
+}
+
+void smoke_ext_set_negotiated(bool enabled) {
+    /* A re-handshake must not keep state from an older server. */
+    smoke_ext_reset_connection();
+    negotiated = enabled;
+}
+
+bool smoke_ext_negotiated(void) {
+    return negotiated;
+}
+
+static uint16_t read_u16le(const uint8_t* p) {
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+static int16_t read_s16le(const uint8_t* p) {
+    return (int16_t)read_u16le(p);
+}
+
+static float read_f32le(const uint8_t* p) {
+    union {
+        uint8_t bytes[4];
+        float value;
+    } out;
+    out.bytes[0] = p[0];
+    out.bytes[1] = p[1];
+    out.bytes[2] = p[2];
+    out.bytes[3] = p[3];
+    return out.value;
+}
+
+/* Sub 0. A resent id replaces the old smoke in place. */
+static bool parse_smoke(const uint8_t* body, size_t len) {
+    if(len != 23) return false;
+    const uint8_t id = body[0];
+    struct smoke s;
+    memset(&s, 0, sizeof s);
+    s.active = true;
+    s.id = id;
+    s.style = body[1];
+    s.x = read_f32le(body + 2);
+    s.y = read_f32le(body + 6);
+    s.z = read_f32le(body + 10);
+    s.radius = body[14];
+    s.red = body[15];
+    s.green = body[16];
+    s.blue = body[17];
+    s.opacity = body[18];
+    s.seconds_left = (float)read_u16le(body + 19) * 0.1f;
+    s.fade_seconds = (float)body[21] * 0.1f;
+    s.hiss = (body[22] & 1) != 0;
+    smokes[id] = s;
+    return true;
+}
+
+/* Sub 1. 255 clears every smoke at once. */
+static bool parse_clear(const uint8_t* body, size_t len) {
+    if(len != 1) return false;
+    if(body[0] == 255) {
+        memset(smokes, 0, sizeof smokes);
+        return true;
+    }
+    memset(&smokes[body[0]], 0, sizeof(struct smoke));
+    return true;
+}
+
+/* Sub 2. The whole path replaces the id's old one; an empty point list
+   takes the path away. Wire layout confirmed against the server's
+   write_path (Protocol.cpp): id r g b count, first point x s16 y s16
+   z u8, later points one signed byte each, clamped not wrapped. */
+static bool parse_path(const uint8_t* body, size_t len) {
+    if(len < 5) return false;
+    const uint8_t id = body[0];
+    const int count = body[4];
+    if(count > SMOKE_PATH_MAX) return false;
+    /* 5 header bytes (id r g b count) + 5 for the first point + 3 for
+       each later one. Trailing bytes are tolerated. */
+    const size_t need = (count > 0) ? 5 + (size_t)(count - 1) * 3 : 0;
+    if(len < 5 + need) return false;
+
+    struct smoke_path p;
+    memset(&p, 0, sizeof p);
+    p.active = count > 0;
+    p.id = id;
+    p.red = body[1];
+    p.green = body[2];
+    p.blue = body[3];
+    p.point_count = count;
+    const uint8_t* q = body + 5;
+    if(count > 0) {
+        p.x[0] = read_s16le(q);
+        p.y[0] = read_s16le(q + 2);
+        p.z[0] = (int16_t)q[4];
+        q += 5;
+        for(int k = 1; k < count; ++k) {
+            p.x[k] = p.x[k - 1] + (int8_t)q[0];
+            p.y[k] = p.y[k - 1] + (int8_t)q[1];
+            p.z[k] = p.z[k - 1] + (int8_t)q[2];
+            q += 3;
+        }
+    }
+    paths[id] = p;
+    return true;
+}
+
+/* Sub 3. The whole set replaces everything sent before: count 0 is a
+   whole truth too - none are standing. Ten bytes per gun; the whole
+   packet is parsed into a fresh list before it replaces the old one. */
+static bool parse_turrets(const uint8_t* body, size_t len) {
+    if(len < 1) return false;
+    const int count = body[0];
+    if(len < 1 + (size_t)count * 10) return false;
+
+    struct smoke_turret fresh[SMOKE_MAX];
+    memset(fresh, 0, sizeof fresh);
+    const uint8_t* q = body + 1;
+    for(int k = 0; k < count; ++k) {
+        const uint8_t id = q[0];
+        const uint8_t level = q[1];
+        if(id != 0 && level >= 1 && level <= 3) {
+            struct smoke_turret t;
+            memset(&t, 0, sizeof t);
+            t.active = true;
+            t.id = id;
+            t.level = level;
+            t.x = read_s16le(q + 2);
+            t.y = read_s16le(q + 4);
+            t.z = q[6];
+            t.locked = (q[7] & 1) != 0;
+            t.yaw_pack = q[8];
+            t.pitch_pack = q[9];
+            fresh[id] = t;
+        }
+        q += 10;
+    }
+    memcpy(turrets, fresh, sizeof turrets);
+    return true;
+}
+
+/* Sub 4. One id: the gun that fired, at the tick the shot landed. The
+   queue holds a burst; a full queue drops the newcomer, the renderer
+   drains it every step. */
+static bool parse_shot(const uint8_t* body, size_t len) {
+    if(len != 1) return false;
+    if(shot_count < SHOT_QUEUE_MAX) {
+        int tail = shot_head + shot_count;
+        if(tail >= SHOT_QUEUE_MAX) tail -= SHOT_QUEUE_MAX;
+        shot_queue[tail] = body[0];
+        shot_count++;
+    }
+    return true;
+}
+
+/* Sub 5. The cell the core stands on: the only packet that can say the
+   base moved mid game. */
+static bool parse_core(const uint8_t* body, size_t len) {
+    if(len != 5) return false;
+    core_x = read_s16le(body);
+    core_y = read_s16le(body + 2);
+    core_z = body[4];
+    core_valid = true;
+    return true;
+}
+
+/* Sub 6. One purse a player, the wave's own state and the core's cell.
+   The body knows one shape, exactly as the XRSpades reader does: a
+   byte short or a byte long is refused, and so is a count past the
+   shelf. The whole packet is parsed into a fresh state before it
+   replaces the old one. */
+static bool parse_store(const uint8_t* body, size_t len) {
+    if(len < 12) return false;
+    const unsigned owned_count = body[11];
+    if(owned_count > SMOKE_STORE_ITEMS) return false;
+    if(len < 12 + 2 * owned_count + 1) return false;
+    const unsigned price_count = body[12 + 2 * owned_count];
+    if(price_count > SMOKE_STORE_ITEMS) return false;
+    const size_t need = 12 + 2 * owned_count + 1 + 3 * price_count + 6;
+    if(len != need) return false;
+
+    struct smoke_store fresh;
+    memset(&fresh, 0, sizeof(fresh));
+    fresh.zedcred = read_u16le(body);
+    fresh.wave = body[2];
+    fresh.phase = body[3];
+    fresh.core_hp = read_u16le(body + 4);
+    fresh.core_max_hp = read_u16le(body + 6);
+    fresh.weapon = body[8];
+    fresh.grenades = body[9];
+    fresh.blocks = body[10];
+    fresh.owned_count = (uint8_t)owned_count;
+    for(unsigned k = 0; k < owned_count; ++k) {
+        fresh.owned[k].index = body[12 + 2 * k];
+        fresh.owned[k].level = body[13 + 2 * k];
+    }
+    const uint8_t* q = body + 12 + 2 * owned_count;
+    fresh.price_count = (uint8_t)price_count;
+    for(unsigned k = 0; k < price_count; ++k) {
+        fresh.priced[k].index = q[1 + 3 * k];
+        fresh.priced[k].price = read_u16le(q + 2 + 3 * k);
+    }
+    q += 1 + 3 * price_count;
+    fresh.core_x = read_u16le(q);
+    fresh.core_y = read_u16le(q + 2);
+    fresh.core_top_z = q[4];
+    fresh.core_ground_z = q[5];
+    fresh.received = true;
+    store = fresh;
+    return true;
+}
+
+bool smoke_ext_receive(const uint8_t* data, size_t len) {
+    if(!negotiated || !data || len < 1) return false;
+    switch(data[0]) {
+        case SMOKE_SUB_SMOKE: return parse_smoke(data + 1, len - 1);
+        case SMOKE_SUB_CLEAR: return parse_clear(data + 1, len - 1);
+        case SMOKE_SUB_PATH: return parse_path(data + 1, len - 1);
+        case SMOKE_SUB_TURRETS: return parse_turrets(data + 1, len - 1);
+        case SMOKE_SUB_TURRET_SHOT: return parse_shot(data + 1, len - 1);
+        case SMOKE_SUB_CORE: return parse_core(data + 1, len - 1);
+        case SMOKE_SUB_STORE: return parse_store(data + 1, len - 1);
+        /* The boss subs land in a later phase. An unknown sub is
+           dropped, as the spec asks. */
+        default: return false;
+    }
+}
+
+void smoke_ext_update(float dt) {
+    if(dt <= 0.0f) return;
+    for(int id = 0; id < SMOKE_MAX; ++id) {
+        if(!smokes[id].active) continue;
+        smokes[id].seconds_left -= dt;
+        if(smokes[id].seconds_left <= 0.0f)
+            memset(&smokes[id], 0, sizeof(struct smoke));
+    }
+}
+
+int smoke_ext_count(void) {
+    int count = 0;
+    for(int id = 0; id < SMOKE_MAX; ++id)
+        if(smokes[id].active) count++;
+    return count;
+}
+
+const struct smoke* smoke_ext_get(int index) {
+    int seen = 0;
+    for(int id = 0; id < SMOKE_MAX; ++id) {
+        if(!smokes[id].active) continue;
+        if(seen++ == index) return &smokes[id];
+    }
+    return NULL;
+}
+
+int smoke_ext_path_count(void) {
+    int count = 0;
+    for(int id = 0; id < SMOKE_MAX; ++id)
+        if(paths[id].active) count++;
+    return count;
+}
+
+const struct smoke_path* smoke_ext_path_get(int index) {
+    int seen = 0;
+    for(int id = 0; id < SMOKE_MAX; ++id) {
+        if(!paths[id].active) continue;
+        if(seen++ == index) return &paths[id];
+    }
+    return NULL;
+}
+
+int smoke_ext_turret_count(void) {
+    int count = 0;
+    for(int id = 0; id < SMOKE_MAX; ++id)
+        if(turrets[id].active) count++;
+    return count;
+}
+
+const struct smoke_turret* smoke_ext_turret_get(int index) {
+    int seen = 0;
+    for(int id = 0; id < SMOKE_MAX; ++id) {
+        if(!turrets[id].active) continue;
+        if(seen++ == index) return &turrets[id];
+    }
+    return NULL;
+}
+
+bool smoke_ext_shot_pop(uint8_t* id) {
+    if(shot_count == 0) return false;
+    if(id) *id = shot_queue[shot_head];
+    shot_head++;
+    if(shot_head >= SHOT_QUEUE_MAX) shot_head = 0;
+    shot_count--;
+    return true;
+}
+
+bool smoke_ext_core(int16_t* x, int16_t* y, int16_t* z) {
+    if(!core_valid) return false;
+    if(x) *x = core_x;
+    if(y) *y = core_y;
+    if(z) *z = (int16_t)core_z;
+    return true;
+}
+
+const struct smoke_store* smoke_ext_store(void) {
+    return store.received ? &store : NULL;
+}

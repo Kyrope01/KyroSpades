@@ -345,6 +345,53 @@ void chunk_draw_shadow(float render_distance) {
         glx_client_state_end();
 }
 
+/* Client-side render hiding of single cells, the smoke extension's
+   turret pillars: the cell stays solid and collidable in libvxl; the
+   meshers keep it out of the terrain mesh, the way XRSpades'
+   GameMap::SetHidden does. One bit per cell over the whole 512 x 64 x
+   512 map; writes are word-atomic so a worker meshing a chunk never
+   reads a half-flipped word. */
+#define CHUNK_HIDDEN_DIM 512
+#define CHUNK_HIDDEN_HEIGHT 64
+static uint32_t chunk_hidden_bitmap[(CHUNK_HIDDEN_DIM * CHUNK_HIDDEN_DIM * CHUNK_HIDDEN_HEIGHT) / 32];
+
+bool chunk_cell_hidden(int x, int y, int z) {
+        if(x < 0 || x >= map_size_x || y < 0 || y >= map_size_y || z < 0 || z >= map_size_z)
+                return false;
+        size_t bit = (size_t)x + ((size_t)z + (size_t)y * CHUNK_HIDDEN_DIM) * CHUNK_HIDDEN_DIM;
+        uint32_t word = __atomic_load_n(chunk_hidden_bitmap + bit / 32, __ATOMIC_RELAXED);
+        return (word >> (bit % 32)) & 1U;
+}
+
+void chunk_set_cell_hidden(int x, int y, int z, bool hidden) {
+        if(x < 0 || x >= map_size_x || y < 0 || y >= map_size_y || z < 0 || z >= map_size_z)
+                return;
+        size_t bit = (size_t)x + ((size_t)z + (size_t)y * CHUNK_HIDDEN_DIM) * CHUNK_HIDDEN_DIM;
+        uint32_t* word = chunk_hidden_bitmap + bit / 32;
+        uint32_t mask = 1U << (bit % 32);
+        bool was = (__atomic_load_n(word, __ATOMIC_RELAXED) & mask) != 0;
+        if(was == hidden)
+                return;
+        if(hidden)
+                __atomic_fetch_or(word, mask, __ATOMIC_RELAXED);
+        else
+                __atomic_fetch_and(word, ~mask, __ATOMIC_RELAXED);
+        chunk_refile_cell(x, y, z);
+}
+
+/* The cell and its six neighbours: the chunk itself and any chunk
+   whose face culling looks at the cell. Asked for on its own so a
+   rebuild lost in the join storm can be asked for again. */
+void chunk_refile_cell(int x, int y, int z) {
+        chunk_block_update(x, y, z);
+        chunk_block_update(x - 1, y, z);
+        chunk_block_update(x + 1, y, z);
+        chunk_block_update(x, y - 1, z);
+        chunk_block_update(x, y + 1, z);
+        chunk_block_update(x, y, z - 1);
+        chunk_block_update(x, y, z + 1);
+}
+
 static __attribute__((always_inline)) inline bool solid_array_isair(struct libvxl_chunk_copy* blocks, uint32_t x,
                                                                                                                                         int32_t y, uint32_t z) {
         if(y < 0)
@@ -352,7 +399,8 @@ static __attribute__((always_inline)) inline bool solid_array_isair(struct libvx
         if(y >= map_size_y)
                 return true;
 
-        return !libvxl_copy_chunk_is_solid(blocks, x % map_size_x, z % map_size_z, map_size_y - 1 - y);
+        return !libvxl_copy_chunk_is_solid(blocks, x % map_size_x, z % map_size_z, map_size_y - 1 - y) ||
+               chunk_cell_hidden((int)(x % map_size_x), y, (int)(z % map_size_z));
 }
 
 /* The dedicated water pass replaces seabed geometry only in actual water
@@ -520,6 +568,8 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                         }
                                         if(chunk_block_hidden_by_water(blocks, x, y, z, separate_water_surface))
                                                 continue;
+                                        if(chunk_cell_hidden(x, y, z))
+                                                continue;
 
                                         uint32_t col = libvxl_copy_chunk_get_color(blocks, x, z, map_size_y - 1 - y);
                                         int r = blue(col) * baked_sunlight;
@@ -633,6 +683,8 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                         }
                                         if(chunk_block_hidden_by_water(blocks, x, y, z, separate_water_surface))
                                                 continue;
+                                        if(chunk_cell_hidden(x, y, z))
+                                                continue;
 
                                         unsigned int col = libvxl_copy_chunk_get_color(blocks, x, z, map_size_y - 1 - y);
                                         int r = blue(col) * baked_sunlight;
@@ -745,6 +797,8 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                                 *max_height = y;
                                         }
                                         if(chunk_block_hidden_by_water(blocks, x, y, z, separate_water_surface))
+                                                continue;
+                                        if(chunk_cell_hidden(x, y, z))
                                                 continue;
 
                                         unsigned int col = libvxl_copy_chunk_get_color(blocks, x, z, map_size_y - 1 - y);
@@ -920,6 +974,8 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
                 *max_height = max(*max_height, y);
                 if(chunk_block_hidden_by_water(blocks, x, y, z, separate_water_surface))
                         continue;
+                if(chunk_cell_hidden(x, y, z))
+                        continue;
 
                 uint32_t col = blk->color;
                 int r = blue(col);
@@ -962,7 +1018,8 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
                                         int wy = map_size_y - 1 - yy;
                                         for(int dx = 0; dx < 3; dx++)
                                                 for(int dz = 0; dz < 3; dz++)
-                                                        n[dx][dy][dz] = !libvxl_copy_chunk_is_solid(blocks, X[dx], Z[dz], wy);
+                                                        n[dx][dy][dz] = !libvxl_copy_chunk_is_solid(blocks, X[dx], Z[dz], wy) ||
+                                                                                                chunk_cell_hidden((int)X[dx], yy, (int)Z[dz]);
                                 }
                         }
 
@@ -1165,6 +1222,8 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
                 *max_height = max(*max_height, y);
                 if(chunk_block_hidden_by_water(blocks, x, y, z, separate_water_surface))
                         continue;
+                if(chunk_cell_hidden(x, y, z))
+                        continue;
 
                 uint32_t col = blk->color;
                 int br = blue(col);
@@ -1288,6 +1347,12 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
         (*max_height)++;
 }
 
+/* A result the frame budget could not spend is stashed for the next
+   frame, never dropped on the floor: a dropped result is a lost
+   rebuild and a leaked tesselator. */
+static struct chunk_result_packet chunk_result_stash;
+static bool chunk_result_deferred;
+
 void chunk_update_all() {
         float start = window_time();
         float budget = (chunk_bulk_pending > 0) ? 0.050F : 0.006F;
@@ -1303,15 +1368,24 @@ void chunk_update_all() {
         int quads_processed = 0;
         float elapsed = 0.0F;
 
-        while(channel_try_await(&chunk_result_queue, &result)) {
+        while(1) {
+                if(chunk_result_deferred) {
+                        result = chunk_result_stash;
+                        chunk_result_deferred = false;
+                } else if(!channel_try_await(&chunk_result_queue, &result))
+                        break;
+        
                 /* Estimate cost before starting work on this result. A single
                    large textured chunk can exceed the whole 6 ms budget alone;
                    defer it rather than stalling the frame. */
                 if(quads_processed > 0 && ms_per_quad > 0.0F) {
                         float remaining = budget - elapsed;
                         float est_ms = result.tesselator.quad_count * ms_per_quad * 0.001F;
-                        if(est_ms > remaining)
+                        if(est_ms > remaining) {
+                                chunk_result_stash = result;
+                                chunk_result_deferred = true;
                                 break;
+                        }
                 }
 
                 float chunk_start = window_time();

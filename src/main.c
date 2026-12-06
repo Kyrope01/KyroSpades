@@ -66,6 +66,7 @@
 #include "lighting.h"
 #include "flashlight_ext.h"
 #include "glowing_blocks.h"
+#include "smoke_ext.h"
 #include "shadow.h"
 #include "water.h"
 #include "postprocess.h"
@@ -349,6 +350,21 @@ static bool intel_drop_render_y(float dx, float dy, float dz, float* render_y) {
         return true;
 }
 
+/* The Smoke extension's Core sub moves the base the tent marks and the
+   intel drawn over it, the way XRSpades moves the CTF flag: the core's
+   own packet is the only one that can say it moved mid game. */
+static void apply_smoke_core(void) {
+        int16_t x, y, z;
+        if(!smoke_ext_core(&x, &y, &z) || gamestate.gamemode_type != GAMEMODE_CTF)
+                return;
+        gamestate.gamemode.ctf.team_1_base.x = (float)x + 0.5F;
+        gamestate.gamemode.ctf.team_1_base.y = (float)y + 0.5F;
+        gamestate.gamemode.ctf.team_1_base.z = (float)z + 1.0F;
+        gamestate.gamemode.ctf.team_1_intel_location.dropped.x = (float)x + 0.5F;
+        gamestate.gamemode.ctf.team_1_intel_location.dropped.y = (float)y + 0.5F;
+        gamestate.gamemode.ctf.team_1_intel_location.dropped.z = (float)z;
+}
+
 static void render_objective_models(void) {
         /* Rest the dropped intel on the floor: scan downward from the drop
            cell for the first solid block and sit the model's bottom on its
@@ -477,6 +493,7 @@ void drawScene() {
         matrix_upload();
 
         render_objective_models();
+        smoke_ext_turrets_render();
 }
 
 /* SDL's on-screen framebuffer.
@@ -2842,6 +2859,9 @@ int main(int argc, char** argv) {
                                         if(hud_active == &hud_ingame)
                                                 aimtrainer_tick(PHYSICS_STEP_TIME);
                                         grenade_update(PHYSICS_STEP_TIME);
+                                        smoke_ext_render(PHYSICS_STEP_TIME);
+                                        smoke_ext_turrets_update(PHYSICS_STEP_TIME);
+                                        apply_smoke_core();
                                 }
                         }
 

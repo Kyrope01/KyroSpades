@@ -49,6 +49,7 @@
 #include "damagenumbers.h"
 #include "lighting.h"
 #include "flashlight_ext.h"
+#include "smoke_ext_outfits.h"
 #include <math.h>
 #include "cameracontroller.h"
 bool player_team_is_zombie(unsigned char team) {
@@ -98,9 +99,8 @@ static unsigned char player_outfit_resolve(unsigned char player_id, unsigned cha
 		else
 			outfit = player_team_is_zombie(team) ? 1 : 0;
 	}
-	/* This client currently ships art only for Soldier (0) and Undead (1).
-	   Unknown or unimplemented outfits must render as the normal model. */
-	return outfit == 1 ? 1 : 0;
+	/* The outfit ids now name whole model sets, resolved at render time. */
+	return outfit;
 }
 
 /* A static array starts at zero, which here means "team 1's colour"; every id
@@ -143,7 +143,7 @@ void player_outfit_ext_reset_player(unsigned char player_id) {
 }
 
 void player_outfit_ext_set_player(unsigned char player_id, unsigned char outfit, unsigned char colour) {
-	player_outfit_overrides[player_id] = outfit == 255 ? 255 : (outfit == 1 ? 1 : 0);
+	player_outfit_overrides[player_id] = outfit;
 	/* Only 0, 1 and 255 name a colour; anything else leaves the player in
 	   their own team's, as an absent Colour would. */
 	player_outfit_colours[player_id] = colour == 0 || colour == 1 ? colour : 255;
@@ -165,7 +165,7 @@ void player_outfit_ext_set_teams(const unsigned char* entries, int length) {
 		unsigned char outfit = entries[i + 1];
 		if(team > 1) /* only teams 0 and 1 exist; the rest are ignored */
 			continue;
-		player_team_outfits[team] = outfit == 1 ? 1 : 0;
+		player_team_outfits[team] = outfit;
 	}
 	player_team_outfits_received = true;
 }
@@ -413,6 +413,7 @@ void player_save_corpse(int player_id) {
 	corpses[slot].velocity = p->physics.velocity;
 	corpses[slot].team = p->team;
 	corpses[slot].is_zombie = player_uses_undead_outfit(p);
+	corpses[slot].outfit = p->outfit;
 }
 
 void player_clear_corpses(void) {
@@ -488,8 +489,8 @@ void player_render_corpses(void) {
 		if(c->velocity.y < 0.05F && c->pos.y < 1.5F)
 			matrix_translate(matrix_model, 0.0F, (sin(game_time() * 1.5F) - 1.0F) * 0.1F, 0.0F);
 		matrix_upload();
-		kv6_render(c->is_zombie && model_zombie_dead.voxels
-			? &model_zombie_dead : &model_playerdead, c->team);
+		kv6_render(smoke_ext_outfits_part(c->outfit, c->player_id, SMOKE_OUTFIT_DEAD,
+			&model_zombie_dead, &model_playerdead), c->team);
 		matrix_pop(matrix_model);
 	}
 }
@@ -1738,8 +1739,8 @@ void player_render(struct Player* p, int id) {
 				}
 				glDisable(GL_DEPTH_TEST);
 			}
-			kv6_render(player_uses_undead_outfit(p) && model_zombie_dead.voxels
-				? &model_zombie_dead : &model_playerdead, player_model_team(p, id));
+			kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_DEAD,
+				&model_zombie_dead, &model_playerdead), player_model_team(p, id));
 			if(esp_active) {
 				glEnable(GL_DEPTH_TEST);
 			}
@@ -1751,16 +1752,15 @@ void player_render(struct Player* p, int id) {
 
 	float time = game_time() * 1000.0F;
 
-	bool zombie_team = player_uses_undead_outfit(p);
 	struct kv6_t* torso = p->input.keys.crouch
-		? (zombie_team && model_zombie_torsoc.voxels ? &model_zombie_torsoc : &model_playertorsoc)
-		: (zombie_team && model_zombie_torso.voxels ? &model_zombie_torso : &model_playertorso);
+		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_TORSOC, &model_zombie_torsoc, &model_playertorsoc)
+		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_TORSO, &model_zombie_torso, &model_playertorso);
 	struct kv6_t* leg_left = p->input.keys.crouch
-		? (zombie_team && model_zombie_legc.voxels ? &model_zombie_legc : &model_playerlegc)
-		: (zombie_team && model_zombie_leg.voxels ? &model_zombie_leg : &model_playerleg);
+		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGC, &model_zombie_legc, &model_playerlegc)
+		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEG, &model_zombie_leg, &model_playerleg);
 	struct kv6_t* leg_right = p->input.keys.crouch
-		? (zombie_team && model_zombie_legrightc.voxels ? &model_zombie_legrightc : leg_left)
-		: (zombie_team && model_zombie_legright.voxels ? &model_zombie_legright : leg_left);
+		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGRIGHTC, &model_zombie_legrightc, leg_left)
+		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGRIGHT, &model_zombie_legright, leg_left);
 	float height = player_height(p);
 	if(id != local_player_id)
 		height -= 0.25F;
@@ -1814,8 +1814,8 @@ void player_render(struct Player* p, int id) {
 		matrix_pointAt(matrix_model, ox, oy, oz);
 		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
 		matrix_upload();
-		kv6_render(zombie_team && model_zombie_head.voxels
-			? &model_zombie_head : &model_playerhead, player_model_team(p, id));
+		kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_HEAD,
+			&model_zombie_head, &model_playerhead), player_model_team(p, id));
 		matrix_pop(matrix_model);
 
 		matrix_push(matrix_model);
@@ -2053,8 +2053,8 @@ void player_render(struct Player* p, int id) {
 			glDisable(GL_DEPTH_TEST);
 		}
 		matrix_upload();
-		kv6_render(zombie_team && model_zombie_arms.voxels
-			? &model_zombie_arms : &model_playerarms, player_model_team(p, id));
+		kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_ARMS,
+			&model_zombie_arms, &model_playerarms), player_model_team(p, id));
 		if(esp_active) {
 			glEnable(GL_DEPTH_TEST);
 		}

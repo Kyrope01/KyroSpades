@@ -60,4 +60,11 @@ void chunk_draw_visible(void);
 void chunk_draw_shadow(float render_distance);
 void chunk_queue_blocks();
 
+/* Client-side render hiding of single cells (the smoke extension's
+   turret pillars): the cell stays solid in libvxl, the meshers keep it
+   out of the terrain mesh. */
+void chunk_set_cell_hidden(int x, int y, int z, bool hidden);
+bool chunk_cell_hidden(int x, int y, int z);
+void chunk_refile_cell(int x, int y, int z);
+
 #endif

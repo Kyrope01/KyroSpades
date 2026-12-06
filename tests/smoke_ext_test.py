@@ -1,0 +1,1676 @@
+"""Compile the real smoke extension parser and check it against the wire spec.
+
+Spec: XRSpades docs/extensions/smoke.md (version 3): extension 0x3F, packet
+0x7F, subs 0 (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot),
+5 (Core) and 6 (Store). The boss subs are dropped until their phase lands.
+Run: python3 tests/smoke_ext_test.py
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+# MSYS2 ships no cc executable, only gcc; take whichever the PATH offers.
+cc = shutil.which('cc') or shutil.which('gcc')
+assert cc, 'no C compiler found: install mingw-w64-ucrt-x86_64-gcc'
+
+harness = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext.h"
+
+/* One sub 0 packet around a smoke the test chooses. */
+static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
+                        float z, uint8_t radius, uint8_t r, uint8_t g, uint8_t b,
+                        uint8_t opacity, uint16_t duration, uint8_t fade, uint8_t flags) {
+    size_t n = 0;
+    p[n++] = SMOKE_SUB_SMOKE;
+    p[n++] = id;
+    p[n++] = style;
+    memcpy(p + n, &x, 4); n += 4;
+    memcpy(p + n, &y, 4); n += 4;
+    memcpy(p + n, &z, 4); n += 4;
+    p[n++] = radius;
+    p[n++] = r; p[n++] = g; p[n++] = b; p[n++] = opacity;
+    p[n++] = (uint8_t)(duration & 0xff);
+    p[n++] = (uint8_t)(duration >> 8);
+    p[n++] = fade;
+    p[n++] = flags;
+    return n;
+}
+
+int main(void) {
+    assert(SMOKE_EXT_ID == 0x3F && SMOKE_PACKET_ID == 0x7F);
+    assert(SMOKE_IMPLEMENTED_VERSION == 3);
+
+    uint8_t pkt[1024];
+
+    /* Before negotiation nothing is read. */
+    size_t n = put_smoke(pkt, 0, SMOKE_STYLE_BLAST, 1.5f, -2.25f, 64.0f, 7,
+                         10, 20, 30, 200, 25, 4, 1);
+    assert(!smoke_ext_receive(pkt, n) && smoke_ext_count() == 0);
+    smoke_ext_set_negotiated(true);
+    assert(smoke_ext_negotiated());
+
+    /* Sub 0: every field lands where the spec says. Id 0 is a valid id. */
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_count() == 1);
+    const struct smoke* s = smoke_ext_get(0);
+    assert(s && s->active && s->id == 0 && s->style == SMOKE_STYLE_BLAST);
+    assert(s->x == 1.5f && s->y == -2.25f && s->z == 64.0f && s->radius == 7);
+    assert(s->red == 10 && s->green == 20 && s->blue == 30 && s->opacity == 200);
+    assert(s->seconds_left > 2.49f && s->seconds_left < 2.51f); /* 25 tenths */
+    assert(s->fade_seconds > 0.39f && s->fade_seconds < 0.41f); /* 4 tenths */
+    assert(s->hiss);                                       /* flags bit 0 */
+
+    /* A resent id replaces the old smoke in place. */
+    n = put_smoke(pkt, 0, SMOKE_STYLE_CLOUD, 8.0f, 9.0f, 10.0f, 3, 1, 2, 3, 4, 9, 0, 0);
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_count() == 1);
+    s = smoke_ext_get(0);
+    assert(s->style == SMOKE_STYLE_CLOUD && s->x == 8.0f && !s->hiss);
+
+    /* A short sub 0 is refused and changes nothing. */
+    n = put_smoke(pkt, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0);
+    assert(!smoke_ext_receive(pkt, n - 1) && smoke_ext_count() == 1);
+    assert(smoke_ext_get(0)->x == 8.0f);
+
+    /* A second smoke sorts after the first, by id. */
+    n = put_smoke(pkt, 200, SMOKE_STYLE_COLUMN, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0);
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_count() == 2);
+    assert(smoke_ext_get(0)->id == 0 && smoke_ext_get(1)->id == 200);
+    assert(!smoke_ext_get(2) && !smoke_ext_get(-1));
+
+    /* Sub 1: one id goes, then 255 takes every smoke. */
+    pkt[0] = SMOKE_SUB_CLEAR; pkt[1] = 200;
+    assert(smoke_ext_receive(pkt, 2) && smoke_ext_count() == 1);
+    pkt[0] = SMOKE_SUB_CLEAR; pkt[1] = 255;
+    assert(smoke_ext_receive(pkt, 2) && smoke_ext_count() == 0);
+    assert(!smoke_ext_get(0));
+
+    /* Sub 2: first point absolute, the rest one byte deltas. Extra bytes
+       after the last point are tolerated. */
+    size_t m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 5;                     /* id */
+    pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
+    pkt[m++] = 3;                     /* count */
+    pkt[m++] = 0xe8; pkt[m++] = 0x03; /* x = 1000 */
+    pkt[m++] = 0x30; pkt[m++] = 0xf8; /* y = -2000 */
+    pkt[m++] = 60;                    /* z */
+    pkt[m++] = 2; pkt[m++] = (uint8_t)-1; pkt[m++] = 0;
+    pkt[m++] = (uint8_t)-3; pkt[m++] = 4; pkt[m++] = 1;
+    pkt[m++] = 0x77;                  /* trailing byte, tolerated */
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 1);
+    const struct smoke_path* p = smoke_ext_path_get(0);
+    assert(p && p->active && p->id == 5 && p->point_count == 3);
+    assert(p->red == 255 && p->green == 128 && p->blue == 64);
+    assert(p->x[0] == 1000 && p->y[0] == -2000 && p->z[0] == 60);
+    assert(p->x[1] == 1002 && p->y[1] == -2001 && p->z[1] == 60);
+    assert(p->x[2] == 999 && p->y[2] == -1997 && p->z[2] == 61);
+    assert(!smoke_ext_path_get(1));
+
+    /* A short path is refused and the old one stands. */
+    assert(!smoke_ext_receive(pkt, m - 5) && smoke_ext_path_count() == 1);
+    assert(smoke_ext_path_get(0)->point_count == 3);
+
+    /* A 255-point path fills the cap exactly; one byte short is refused. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 8; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 255;
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    for(int k = 1; k < 255; ++k) { pkt[m++] = 1; pkt[m++] = 1; pkt[m++] = 1; }
+    assert(m == 6 + 5 + 254 * 3 && smoke_ext_receive(pkt, m));
+    assert(smoke_ext_path_count() == 2 && smoke_ext_path_get(1)->id == 8);
+    assert(smoke_ext_path_get(1)->point_count == 255);
+    assert(smoke_ext_path_get(1)->x[254] == 254 && smoke_ext_path_get(1)->z[254] == 254);
+    assert(!smoke_ext_receive(pkt, m - 1) && smoke_ext_path_count() == 2);
+    assert(smoke_ext_path_get(1)->point_count == 255);
+    m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 8; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 1);
+
+    /* An empty point list takes the path away. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 0);
+    assert(!smoke_ext_path_get(0));
+
+    /* Unknown subs are dropped, never fatal: the server sends the store
+       and boss subs to every client that claims the extension. */
+    pkt[0] = 7;
+    assert(!smoke_ext_receive(pkt, 8) && smoke_ext_path_count() == 0);
+
+    /* Sub 3: the whole set replaces everything. Ten bytes per gun; id 0
+       and levels outside 1..3 name nothing. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 2;
+    pkt[m++] = 7; pkt[m++] = 1;        /* gun 7, level 1 */
+    pkt[m++] = 0xd0; pkt[m++] = 0x07; /* x = 2000 */
+    pkt[m++] = 0x18; pkt[m++] = 0xfc; /* y = -1000 */
+    pkt[m++] = 40;                    /* z */
+    pkt[m++] = 1;                     /* locked */
+    pkt[m++] = 32;                    /* yaw_pack */
+    pkt[m++] = 64;                    /* pitch_pack */
+    pkt[m++] = 9; pkt[m++] = 2;       /* gun 9, level 2 */
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 30; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_turret_count() == 2);
+    const struct smoke_turret* t = smoke_ext_turret_get(0);
+    assert(t && t->active && t->id == 7 && t->level == 1);
+    assert(t->x == 2000 && t->y == -1000 && t->z == 40 && t->locked);
+    assert(t->yaw_pack == 32 && t->pitch_pack == 64);
+    t = smoke_ext_turret_get(1);
+    assert(t && t->id == 9 && t->level == 2 && !t->locked);
+    assert(!smoke_ext_turret_get(2));
+
+    /* A resent list replaces: gun 9 goes, gun 7 upgrades, and id 0 names
+       nothing even at a valid level. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 2;
+    pkt[m++] = 7; pkt[m++] = 3; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 40; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 0; pkt[m++] = 9;        /* id 0: never a turret's name */
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_turret_count() == 1);
+    t = smoke_ext_turret_get(0);
+    assert(t && t->id == 7 && t->level == 3);
+
+    /* A list truncated inside a gun changes nothing. */
+    assert(!smoke_ext_receive(pkt, m - 3) && smoke_ext_turret_count() == 1);
+    assert(smoke_ext_turret_get(0)->level == 3);
+
+    /* Count 0 is a whole truth too: none are standing. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_turret_count() == 0);
+
+    /* Sub 4: the shots queue in order and drain oldest first. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 5;
+    assert(smoke_ext_receive(pkt, 2));
+    pkt[1] = 6;
+    assert(smoke_ext_receive(pkt, 2));
+    uint8_t sid = 0;
+    assert(smoke_ext_shot_pop(&sid) && sid == 5);
+    assert(smoke_ext_shot_pop(&sid) && sid == 6);
+    assert(!smoke_ext_shot_pop(&sid));
+    assert(!smoke_ext_receive(pkt, 1)); /* a short shot is refused */
+
+    /* Sub 5: the core's cell, wire units; nothing before the first one. */
+    int16_t cx = 0, cy = 0, cz = 0;
+    assert(!smoke_ext_core(&cx, &cy, &cz));
+    pkt[0] = SMOKE_SUB_CORE;
+    pkt[1] = 0xe8; pkt[2] = 0x03; /* x = 1000 */
+    pkt[3] = 0x30; pkt[4] = 0xf8; /* y = -2000 */
+    pkt[5] = 33;
+    assert(smoke_ext_receive(pkt, 6));
+    assert(smoke_ext_core(&cx, &cy, &cz) && cx == 1000 && cy == -2000 && cz == 33);
+    assert(!smoke_ext_receive(pkt, 5)); /* short: refused */
+    assert(smoke_ext_core(&cx, &cy, &cz) && cx == 1000); /* the core stands */
+
+    /* update() ages smokes out; a path stays until replaced. */
+    n = put_smoke(pkt, 9, SMOKE_STYLE_GROUND, 0, 0, 0, 1, 0, 0, 0, 0, 5, 0, 0);
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_count() == 1);
+    smoke_ext_update(0.6f);                     /* 5 tenths = 0.5 s */
+    assert(smoke_ext_count() == 0);
+    n = put_smoke(pkt, 9, SMOKE_STYLE_GROUND, 0, 0, 0, 1, 0, 0, 0, 0, 50, 0, 0);
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_count() == 1);
+    smoke_ext_update(1.0f);
+    assert(smoke_ext_count() == 1);             /* 5 s, not gone yet */
+
+    /* The state belongs to the connection: a reset drops all of it. */
+    smoke_ext_reset_connection();
+    assert(!smoke_ext_negotiated() && smoke_ext_count() == 0);
+    assert(smoke_ext_path_count() == 0);
+    assert(smoke_ext_turret_count() == 0);
+    assert(!smoke_ext_shot_pop(&sid));
+    assert(!smoke_ext_core(&cx, &cy, &cz));
+    smoke_ext_set_negotiated(true);
+    assert(smoke_ext_count() == 0);             /* a re-handshake starts empty */
+    puts("Smoke extension packet, path and lifecycle tests passed");
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+    c = Path(d) / 'smoke_ext_test.c'
+    exe = Path(d) / 'smoke_ext_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror', '-I' + str(root / 'src'),
+                    str(c), str(root / 'src/smoke_ext.c'), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The dispatch wiring in network.c cannot be compiled here without SDL/GL/ENet,
+# so check it structurally, and compile the handler against a stub.
+network = (root / 'src/network.c').read_text()
+assert '#include "smoke_ext.h"' in network
+assert 'smoke_ext_set_negotiated(supports_smoke);' in network
+assert 'settings.smoke_extension' in network
+assert 'SMOKE_EXT_ID, SMOKE_IMPLEMENTED_VERSION };' in network
+assert 'packets[SMOKE_PACKET_ID] = read_PacketSmoke;' in network
+assert network.count('smoke_ext_reset_connection();') == network.count('pie_menu_ext_reset_connection();')
+handler = network[network.index('static void read_PacketSmoke('):
+                  network.index('\n}', network.index('static void read_PacketSmoke(')) + 2]
+dispatch = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+static const uint8_t* got;
+static size_t got_len;
+static bool smoke_ext_receive(const uint8_t* data, size_t len) { got = data; got_len = len; return true; }
+''' + handler + r'''
+int main(void) {
+    uint8_t payload[] = {0, 1, 2, 3, 4};
+    read_PacketSmoke(payload, (int)sizeof payload);
+    assert(got == payload && got_len == sizeof payload); /* the packet id is consumed upstream */
+    got = NULL;
+    read_PacketSmoke(NULL, 5);
+    read_PacketSmoke(payload, 0);
+    assert(!got);
+    puts("Smoke packet dispatch tests passed");
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+    c = Path(d) / 'dispatch.c'
+    exe = Path(d) / 'dispatch'
+    c.write_text(dispatch)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The claim is gated by a setting, so a player can leave the extension off
+# until rendering exists. The config and build files must carry it.
+config_h = (root / 'src/config.h').read_text()
+assert 'int smoke_extension;' in config_h
+config_c = (root / 'src/config.c').read_text()
+assert 'IMPORT_SETTING(settings.smoke_extension,' in config_c
+assert 'config_seti("client", "smoke_extension"' in config_c
+cmake = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext.c' in cmake
+
+
+# P1b: rendering. smoke_ext_render.c turns the parsed state into particle
+# spawns; compile it against stub headers and a recorder, then check the
+# emission rules: axis conversion, colour, opacity rate, fade, expiry, paths.
+with tempfile.TemporaryDirectory() as d:
+    stub = Path(d) / 'stub'
+    stub.mkdir()
+    (stub / 'particle.h').write_text(
+        '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
+        'void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);\n'
+        'void particle_create_crumb(unsigned int color, float x, float y, float z, float size);\n'
+        'void particle_clear_crumbs(void);\n'
+        '#endif\n')
+    (stub / 'common.h').write_text(
+        '#ifndef COMMON_H\n#define COMMON_H\n'
+        '#define rgb(r, g, b) (((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))\n'
+        '#endif\n')
+    harness = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext.h"
+#include "common.h"
+#include <math.h>
+
+/* The recorder stands in for particle.c: it counts the puffs and keeps the
+   last spawn's parameters. */
+static int total;
+static unsigned last_color;
+static float last_x, last_y, last_z, last_radius;
+static int last_amount;
+static float dead_x, dead_y, dead_z; /* a spot that must never spawn */
+
+void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount) {
+    total += amount;
+    last_color = color; last_x = x; last_y = y; last_z = z;
+    last_radius = radius; last_amount = amount;
+    assert(!(x == dead_x && y == dead_y && z == dead_z));
+}
+
+/* The crumb recorder: the trail's knots, their places in order. */
+static int crumbs_total;
+static int crumb_n;
+static float crumb_x[64], crumb_y[64], crumb_z[64];
+static unsigned last_crumb_color;
+static float last_crumb_x, last_crumb_y, last_crumb_z, last_crumb_size;
+
+void particle_create_crumb(unsigned int color, float x, float y, float z, float size) {
+    crumbs_total++;
+    if(crumb_n < 64) {
+        crumb_x[crumb_n] = x; crumb_y[crumb_n] = y; crumb_z[crumb_n] = z; crumb_n++;
+    }
+    last_crumb_color = color; last_crumb_x = x; last_crumb_y = y;
+    last_crumb_z = z; last_crumb_size = size;
+}
+
+static int clear_calls;
+void particle_clear_crumbs(void) {
+    clear_calls++;
+    crumbs_total = 0;
+    crumb_n = 0;
+}
+
+static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
+                        float z, uint8_t radius, uint8_t r, uint8_t g, uint8_t b,
+                        uint8_t opacity, uint16_t duration, uint8_t fade, uint8_t flags) {
+    size_t n = 0;
+    p[n++] = SMOKE_SUB_SMOKE;
+    p[n++] = id;
+    p[n++] = style;
+    memcpy(p + n, &x, 4); n += 4;
+    memcpy(p + n, &y, 4); n += 4;
+    memcpy(p + n, &z, 4); n += 4;
+    p[n++] = radius;
+    p[n++] = r; p[n++] = g; p[n++] = b; p[n++] = opacity;
+    p[n++] = (uint8_t)(duration & 0xff);
+    p[n++] = (uint8_t)(duration >> 8);
+    p[n++] = fade;
+    p[n++] = flags;
+    return n;
+}
+
+int main(void) {
+    uint8_t pkt[1024];
+    dead_x = 0.0F; dead_y = 3.0F; dead_z = 0.0F; /* the expired smoke's spot */
+
+    /* Unnegotiated: the renderer ages nothing and emits nothing. */
+    smoke_ext_render(1.0F);
+    assert(total == 0);
+    smoke_ext_set_negotiated(true);
+
+    /* Wire (1.5, -2.25, 64) is client (1.5, 64 - 64, -2.25). The rate pays
+       for opacity: (4 + 7 * 0.25) puffs/s scaled by 200/255. */
+    size_t n = put_smoke(pkt, 0, SMOKE_STYLE_BLAST, 1.5F, -2.25F, 64.0F, 7,
+                         10, 20, 30, 200, 250, 0, 1);
+    assert(smoke_ext_receive(pkt, n));
+    smoke_ext_render(1.0F);
+    assert(total == 4);
+    assert(last_color == rgb(10, 20, 30));
+    assert(last_x == 1.5F && last_y == 0.0F && last_z == -2.25F);
+    assert(last_radius == 7.0F);
+
+    /* Opacity 0: that smoke never spawns a puff. */
+    n = put_smoke(pkt, 1, SMOKE_STYLE_CLOUD, 5.0F, 5.0F, 60.0F, 2, 1, 2, 3, 0, 250, 0, 0);
+    assert(smoke_ext_receive(pkt, n));
+    int before = total;
+    smoke_ext_render(1.0F);
+    assert(total > before); /* smoke 0 keeps going */
+    for(int k = 0; k < 10; ++k)
+        smoke_ext_render(1.0F);
+    assert(total == 54);
+    assert(last_color == rgb(10, 20, 30)); /* never smoke 1's colour */
+
+    /* A 0.5 s smoke dies inside the step that would draw it: no puff on
+       its spot, and it is gone. */
+    n = put_smoke(pkt, 2, SMOKE_STYLE_CLOUD, 0.0F, 0.0F, 60.0F, 1, 255, 255, 255, 255, 5, 0, 0);
+    assert(smoke_ext_receive(pkt, n));
+    smoke_ext_render(0.6F);
+    assert(smoke_ext_count() == 2); /* ids 0 and 1 only */
+
+    /* The fade tail halves the rate once the smoke is inside its fade. */
+    smoke_ext_reset_connection();
+    smoke_ext_set_negotiated(true);
+    /* its own seat: the dead spot belongs to the expired smoke alone */
+    n = put_smoke(pkt, 0, SMOKE_STYLE_CLOUD, 2.0F, 2.0F, 55.0F, 1, 255, 255, 255, 255, 40, 20, 0);
+    assert(smoke_ext_receive(pkt, n));
+    total = 0;
+    smoke_ext_render(1.0F); /* full rate: 4 */
+    smoke_ext_render(1.0F); /* full rate: 4 */
+    assert(total == 8);
+    smoke_ext_render(1.0F); /* inside the fade: half rate, 2 */
+    assert(total == 10);
+
+    /* Clear all: no more puffs. */
+    pkt[0] = SMOKE_SUB_CLEAR; pkt[1] = 255;
+    assert(smoke_ext_receive(pkt, 2));
+    total = 0;
+    smoke_ext_render(1.0F);
+    assert(total == 0);
+
+    /* A 3-point path stands as knots on its line: a knot every 2
+       blocks walked along the way, both ends anchored - wire (x, y, z)
+       is client (x, 64 - z, y), the cube standing on the face. */
+    size_t m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
+    pkt[m++] = 3;
+    pkt[m++] = 0xe8; pkt[m++] = 0x03; /* x = 1000 */
+    pkt[m++] = 0x30; pkt[m++] = 0xf8; /* y = -2000 */
+    pkt[m++] = 60;                    /* z */
+    pkt[m++] = 2; pkt[m++] = (uint8_t)-1; pkt[m++] = 0;
+    pkt[m++] = (uint8_t)-3; pkt[m++] = 4; pkt[m++] = 1;
+    assert(smoke_ext_receive(pkt, m));
+    smoke_ext_render(1.0F);
+    assert(crumbs_total == 5 && total == 0); /* a knot every 2 blocks, never puffs */
+    assert(clear_calls == 1);                /* the redraw clears before it draws */
+    const float girth5 = 1.0F + (((5 * 7) % 13) - 6) * (1.0F / 60.0F);
+    assert(crumb_x[0] == 1000.0F && crumb_y[0] == 4.0F + 0.4F * girth5 * 0.5F && crumb_z[0] == -2000.0F);
+    assert(last_crumb_color == rgb(255, 128, 64) && last_crumb_size == 0.4F * girth5);
+    assert(last_crumb_x == 999.0F && last_crumb_y == 3.0F + 0.4F * girth5 * 0.5F && last_crumb_z == -1997.0F);
+    /* the knots between the ends: the line walked at a 2-block spacing */
+    assert(fabsf(crumb_x[1] - 1001.788854F) < 0.01F);
+    assert(crumb_y[1] == 4.0F + 0.4F * girth5 * 0.5F && fabsf(crumb_z[1] + 2000.894427F) < 0.01F);
+    assert(fabsf(crumb_x[2] - 1000.962193F) < 0.01F);
+    assert(fabsf(crumb_y[2] - 3.864064F) < 0.01F);
+    assert(fabsf(crumb_z[2] + 1999.616258F) < 0.01F);
+    assert(fabsf(crumb_x[3] - 999.785497F) < 0.01F);
+    assert(fabsf(crumb_y[3] - 3.471832F) < 0.01F);
+    assert(fabsf(crumb_z[3] + 1998.047329F) < 0.01F);
+    smoke_ext_render(1.0F); /* the way walks: redrawn at the next phase */
+    assert(clear_calls == 2 && crumbs_total == 5);
+    /* the phase after one second of the clock: every knot slid one gap
+       along, the door re-anchored, the head still marked */
+    const float drum5 = 1.0F + 0.13F * sinf(2.399F * 5.0F);
+    const float slide5 = fmodf(1.0F * 1.0F * drum5, 1.0F) * 2.0F;
+    const float t1 = slide5 / sqrtf(5.0F);
+    assert(fabsf(crumb_x[0] - (1000.0F + 2.0F * t1)) < 0.01F);
+    assert(crumb_y[0] == 4.0F + 0.4F * girth5 * 0.5F);
+    assert(fabsf(crumb_z[0] - (-2000.0F - t1)) < 0.01F);
+    const float t2 = (slide5 + 2.0F - sqrtf(5.0F)) / sqrtf(26.0F);
+    assert(fabsf(crumb_x[1] - (1002.0F - 3.0F * t2)) < 0.01F);
+    assert(fabsf(crumb_y[1] - (4.0F - t2 + 0.4F * girth5 * 0.5F)) < 0.01F);
+    assert(fabsf(crumb_z[1] - (-2001.0F + 4.0F * t2)) < 0.01F);
+    const float t3 = (slide5 + 4.0F - sqrtf(5.0F)) / sqrtf(26.0F);
+    assert(fabsf(crumb_x[2] - (1002.0F - 3.0F * t3)) < 0.01F);
+    assert(fabsf(crumb_y[2] - (4.0F - t3 + 0.4F * girth5 * 0.5F)) < 0.01F);
+    assert(fabsf(crumb_z[2] - (-2001.0F + 4.0F * t3)) < 0.01F);
+    assert(crumb_x[3] == 1000.0F && crumb_y[3] == 4.0F + 0.4F * girth5 * 0.5F && crumb_z[3] == -2000.0F);
+    assert(last_crumb_x == 999.0F && last_crumb_y == 3.0F + 0.4F * girth5 * 0.5F && last_crumb_z == -1997.0F);
+
+    /* An empty path takes every knot with it. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_PATH;
+    pkt[m++] = 5; pkt[m++] = 255; pkt[m++] = 128; pkt[m++] = 64;
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m) && smoke_ext_path_count() == 0);
+    smoke_ext_render(1.0F);
+    assert(clear_calls == 3 && crumbs_total == 0);
+
+    puts("Smoke render emission tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'render_test.c'
+    exe = Path(d) / 'render_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_render.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The renderer is wired into the frame the same way the parser is: the build
+# file, the frame loop and the particle system must all carry their part.
+cmake2 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_render.c' in cmake2
+main_c = (root / 'src/main.c').read_text()
+assert '#include "smoke_ext.h"' in main_c
+assert 'smoke_ext_render(PHYSICS_STEP_TIME);' in main_c
+particle_h = (root / 'src/particle.h').read_text()
+assert 'particle_create_smoke' in particle_h
+particle_c = (root / 'src/particle.c').read_text()
+assert particle_c.count('type == 252') == 5
+assert particle_c.count('type == 251') == 5  # 4 sites plus the crumb remover's own test
+assert particle_c.count('(p->type == 251) ? 1.0e9F') == 2
+assert particle_c.count('(p->type == 250) ? 0.2F') == 2
+assert 'void particle_create_flash' in particle_c
+assert 'void particle_clear_crumbs' in particle_c
+render_src = (root / 'src/smoke_ext_render.c').read_text()
+assert 'particle_create_crumb' in render_src
+assert 'particle_clear_crumbs' in render_src
+assert '0.4f' in render_src
+assert '64.0f - s->z' in render_src
+assert '64.0f - (float)p->z[j]' in render_src
+assert 'const float spacing = 2.0f;' in render_src
+assert 'sqrtf' in render_src
+assert 'path_knot' in render_src
+assert 'TRAIL_FLOW' in render_src
+assert 'TRAIL_CRUMB_MAX' in render_src
+assert 'fmodf(trail_clock * TRAIL_FLOW * drum, 1.0f) * spacing' in render_src
+assert '0.13f * sinf(2.399f' in render_src
+assert (root / 'src/smoke_ext.h').read_text().count('smoke_ext_render') == 1
+
+
+# P2: the turrets. smoke_ext_turrets.c aims the heads, seats the models
+# on the pillar blocks and fires the show; compile it against stub
+# headers and recorders, then check the seat, the aim and the shot.
+with tempfile.TemporaryDirectory() as d:
+    stub = Path(d) / 'stub'
+    stub.mkdir()
+    (stub / 'particle.h').write_text(
+        '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
+        'void particle_create_flash(unsigned int color, float x, float y, float z, float size, int amount);\n'
+        '#endif\n')
+    (stub / 'common.h').write_text(
+        '#ifndef COMMON_H\n#define COMMON_H\n'
+        '#define rgb(r, g, b) (((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))\n'
+        '#endif\n')
+    (stub / 'map.h').write_text(
+        '#ifndef MAP_H\n#define MAP_H\n'
+        '#include <stdbool.h>\n'
+        'int map_object_visible(float x, float y, float z);\n'
+        'bool map_isair(int x, int y, int z);\n'
+        '#endif\n')
+    (stub / 'matrix.h').write_text(
+        '#ifndef MATRIX_H\n#define MATRIX_H\n'
+        'typedef float mat4[16];\n'
+        'extern mat4 matrix_model;\n'
+        'void matrix_push(mat4 m);\n'
+        'void matrix_pop(mat4 m);\n'
+        'void matrix_translate(mat4 m, float x, float y, float z);\n'
+        'void matrix_rotate(mat4 m, float angle, float x, float y, float z);\n'
+        'void matrix_pointAt(mat4 m, float dx, float dy, float dz);\n'
+        'void matrix_upload(void);\n'
+        'void matrix_scale3(mat4 m, float s);\n'
+        '#endif\n')
+    (stub / 'model.h').write_text(
+        '#ifndef MODEL_H\n#define MODEL_H\n'
+        'struct kv6_t { unsigned short xsiz, ysiz, zsiz; float xpiv, ypiv, zpiv; float scale; int voxel_count; };\n'
+        'int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);\n'
+        'void kv6_render(struct kv6_t* kv6, unsigned char team);\n'
+        'void kv6_calclight(int x, int y, int z);\n'
+        '#endif\n')
+    (stub / 'tracer.h').write_text(
+        '#ifndef TRACER_H\n#define TRACER_H\n'
+        'void tracer_add(int type, float x, float y, float z, float dx, float dy, float dz);\n'
+        '#endif\n')
+    (stub / 'chunk.h').write_text(
+        '#ifndef CHUNK_H\n#define CHUNK_H\n'
+        '#include <stdbool.h>\n'
+        'void chunk_set_cell_hidden(int x, int y, int z, bool hidden);\n'
+        'void chunk_refile_cell(int x, int y, int z);\n'
+        '#endif\n')
+    harness = r'''
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext.h"
+#include "common.h"
+#include "map.h"
+#include "matrix.h"
+#include "model.h"
+#include "sound.h"
+#include "tracer.h"
+
+/* The recorders stand in for the engine: the transforms remember their
+   arguments, kv6_render snapshots each model and the seat it drew at. */
+mat4 matrix_model;
+static int pushes, pops;
+static float last_tx, last_ty, last_tz;
+static float last_ax, last_ay, last_az;
+static float last_rot;
+void matrix_push(mat4 m) { (void)m; pushes++; }
+void matrix_pop(mat4 m) { (void)m; pops++; }
+void matrix_translate(mat4 m, float x, float y, float z) { (void)m; last_tx = x; last_ty = y; last_tz = z; }
+void matrix_rotate(mat4 m, float angle, float x, float y, float z) { (void)m; (void)x; (void)y; (void)z; last_rot = angle; }
+void matrix_pointAt(mat4 m, float x, float y, float z) { (void)m; last_ax = x; last_ay = y; last_az = z; }
+void matrix_upload(void) {}
+void matrix_scale3(mat4 m, float s) { (void)m; (void)s; }
+int map_object_visible(float x, float y, float z) { (void)x; (void)y; (void)z; return 1; }
+bool map_isair(int x, int y, int z) { (void)x; (void)y; (void)z; return true; }
+
+/* The sound recorders: the loads counted with the last name, the
+   plays' seats, and the tick's volume. */
+static int sound_load_calls;
+static char sound_load_last[64];
+static int sound_create_calls;
+static struct Sound_wav* sound_create_last;
+static float snd_x, snd_y, snd_z;
+static int tick_calls;
+static float tick_vol, tick_x, tick_y, tick_z;
+void sound_load(struct Sound_wav* w, char* name, float min, float max) {
+    (void)w; (void)min; (void)max;
+    sound_load_calls++;
+    snprintf(sound_load_last, sizeof(sound_load_last), "%s", name);
+}
+void sound_create(enum sound_space option, struct Sound_wav* w, float x, float y, float z) {
+    (void)option;
+    sound_create_calls++;
+    sound_create_last = w;
+    snd_x = x; snd_y = y; snd_z = z;
+}
+void sound_create_volume(enum sound_space option, struct Sound_wav* w, float x, float y, float z, float vol) {
+    (void)option; (void)w;
+    tick_calls++;
+    tick_vol = vol;
+    tick_x = x; tick_y = y; tick_z = z;
+}
+
+static int reloads;
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
+    (void)path;
+    reloads++;
+    kv6->xsiz = 12; kv6->ysiz = 24; kv6->zsiz = 20;
+    kv6->scale = orig_scale; kv6->voxel_count = 500;
+    kv6->xpiv = 6.0F; kv6->ypiv = 12.0F; kv6->zpiv = 10.0F; /* a centred pivot */
+    return 0;
+}
+static int render_calls;
+static struct kv6_t* render_model[16];
+static float render_x[16], render_y[16], render_z[16];
+void kv6_render(struct kv6_t* kv6, unsigned char team) {
+    (void)team;
+    assert(render_calls < 16);
+    render_model[render_calls] = kv6;
+    render_x[render_calls] = last_tx;
+    render_y[render_calls] = last_ty;
+    render_z[render_calls] = last_tz;
+    render_calls++;
+}
+void kv6_calclight(int x, int y, int z) { (void)x; (void)y; (void)z; }
+
+static int flashes;
+static unsigned flash_color;
+static float flash_x[8], flash_y[8], flash_z[8], flash_size[8];
+void particle_create_flash(unsigned int color, float x, float y, float z, float size, int amount) {
+    flash_color = color;
+    for(int k = 0; k < amount && flashes < 8; ++k) {
+        flash_x[flashes] = x; flash_y[flashes] = y; flash_z[flashes] = z;
+        flash_size[flashes] = size; flashes++;
+    }
+}
+static int tracers;
+static int tracer_type;
+static float tracer_x, tracer_y, tracer_z, tracer_dx, tracer_dy, tracer_dz;
+void tracer_add(int type, float x, float y, float z, float dx, float dy, float dz) {
+    tracers++; tracer_type = type;
+    tracer_x = x; tracer_y = y; tracer_z = z;
+    tracer_dx = dx; tracer_dy = dy; tracer_dz = dz;
+}
+
+/* The hidden-cell recorder: the pillar blocks the terrain mesh drops. */
+static int hide_calls;
+static int hide_x[32], hide_y[32], hide_z[32];
+static bool hide_on[32];
+void chunk_set_cell_hidden(int x, int y, int z, bool on) {
+    assert(hide_calls < 32);
+    hide_x[hide_calls] = x; hide_y[hide_calls] = y;
+    hide_z[hide_calls] = z; hide_on[hide_calls] = on;
+    hide_calls++;
+}
+
+static int refile_calls;
+void chunk_refile_cell(int x, int y, int z) {
+    (void)x;
+    (void)y;
+    (void)z;
+    refile_calls++;
+}
+
+int main(void) {
+    uint8_t pkt[1024];
+
+    /* Unnegotiated: nothing draws, nothing fires. */
+    smoke_ext_turrets_update(0.5F);
+    smoke_ext_turrets_render();
+    assert(render_calls == 0 && flashes == 0 && tracers == 0);
+    /* The sounds load once, before any gun is even named: the twelve
+       fire samples, the tick, then the two shell drops, whose second
+       name lands last. */
+    assert(sound_load_calls == 15);
+    assert(strcmp(sound_load_last, "wav/ShellDrop2.wav") == 0);
+    smoke_ext_set_negotiated(true);
+
+    /* One gun, level 1, wire (2000, -1000, 40): the ground face under
+       the pillar sits at client y 63 - 40. The base's canvas bottom
+       lands there (zpiv * scale = 1.0 up) and the head rides one base
+       height above it less the manual seat (20 * 0.1 - 0.1 = 1.9). */
+    size_t m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 1;
+    pkt[m++] = 7; pkt[m++] = 1;
+    pkt[m++] = 0xd0; pkt[m++] = 0x07; /* x = 2000 */
+    pkt[m++] = 0x18; pkt[m++] = 0xfc; /* y = -1000 */
+    pkt[m++] = 40;
+    pkt[m++] = 1;                      /* locked */
+    pkt[m++] = 32;                     /* yaw_pack */
+    pkt[m++] = 64;                     /* pitch_pack */
+    assert(smoke_ext_receive(pkt, m));
+
+    smoke_ext_turrets_update(1.0F);    /* the head settles on the wire's aim */
+    smoke_ext_turrets_render();
+    assert(render_calls == 2);         /* the base, then the head */
+    assert(render_x[0] == 2000.5F && render_y[0] == 23.0F + 10.0F * 0.1F && render_z[0] == -999.5F);
+    assert(render_model[0] != render_model[1]);
+    assert(render_x[1] == 2000.5F && render_z[1] == -999.5F);
+    assert(render_y[1] == 23.0F + (20.0F * 0.1F - 0.1F));
+    assert(pushes == pops);
+    assert(reloads == 6);              /* tried once, never again */
+
+    /* The pillar's two cells drop out of the terrain mesh: wire cells
+       z and z-1 are client cells 63-z and 64-z. */
+    assert(hide_calls == 2 && hide_on[0] && hide_on[1]);
+    assert(hide_x[0] == 2000 && hide_y[0] == 23 && hide_z[0] == -1000);
+    assert(hide_x[1] == 2000 && hide_y[1] == 24 && hide_z[1] == -1000);
+
+    /* The head's aim: the wire's packs decoded and turned into client
+       axes (client y = 63 - wire z, so a positive pitch looks down). */
+    const float TAU = 6.28318530718f;
+    const float yaw1 = 32.0F * (TAU / 128.0F) - TAU * 0.5F;
+    const float pitch1 = ((float)64 * (160.0F / 127.0F) - 80.0F) * (TAU / 360.0F);
+    const float ex = sinf(yaw1) * cosf(pitch1);
+    const float ey = -sinf(pitch1);
+    const float ez = cosf(yaw1) * cosf(pitch1);
+    assert(last_ax == ex && last_ay == ey && last_az == ez);
+    assert(last_rot == 90.0F);          /* the player head's own model fix */
+
+    /* The shot: a flash and a tracer from the muzzle, along the wire's
+       own aim - reach 0.78 plus the 0.3 seat for level 1, range 48, the SMG tracer. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 7;
+    assert(smoke_ext_receive(pkt, 2));
+    smoke_ext_turrets_update(1.0F);
+    assert(flashes == 1);
+    assert(flash_color == rgb(255, 200, 130) && flash_size[0] == 0.5F);
+    assert(flash_x[0] == 2000.5F + ex * (0.78F + 0.3F));
+    assert(flash_y[0] == 23.0F + (20.0F * 0.1F - 0.1F) + ey * (0.78F + 0.3F));
+    assert(flash_z[0] == -999.5F + ez * (0.78F + 0.3F));
+    assert(tracers == 1 && tracer_type == 1);
+    assert(tracer_x == flash_x[0] && tracer_y == flash_y[0] && tracer_z == flash_z[0]);
+    assert(tracer_dx == ex * 48.0F && tracer_dy == ey * 48.0F && tracer_dz == ez * 48.0F);
+    /* The shot's own sound: at the muzzle, a random one of the tier's
+       four samples (the pick itself is the engine's dice). */
+    assert(sound_create_calls == 1 && sound_create_last != NULL);
+    assert(snd_x == flash_x[0] && snd_y == flash_y[0] && snd_z == flash_z[0]);
+    /* The ejected casing: thrown left and behind off the head pivot,
+       XRSpades' own recipe, waiting for the next step to fly. */
+    render_calls = 0;
+    smoke_ext_turrets_render();
+    assert(render_calls == 3);         /* the falling shell, then the base and the head */
+    assert(render_model[0] != render_model[1] && render_model[0] != render_model[2]);
+    assert(render_x[0] == 2000.5F && render_y[0] == 23.0F + (20.0F * 0.1F - 0.1F)
+        && render_z[0] == -999.5F);
+    /* half a second of flight: the aim's own throw, gravity's first pull */
+    const float cvx = (ex * -0.5F + ez) * 10.0F;
+    const float cvy = (-0.5F * ey + 0.2F) * 10.0F;
+    const float cvz = (-0.5F * ez - ex) * 10.0F;
+    smoke_ext_turrets_update(0.5F);
+    render_calls = 0;
+    smoke_ext_turrets_render();
+    assert(render_x[0] == 2000.5F + cvx * 0.5F);
+    assert(render_y[0] == 23.0F + (20.0F * 0.1F - 0.1F) + (cvy - 16.0F) * 0.5F);
+    assert(render_z[0] == -999.5F + cvz * 0.5F);
+
+    /* The head turns at 4 rad/s: a pi/2 turn (yaw_pack 96) needs both
+       half-second steps of this update to close. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 1;
+    pkt[m++] = 7; pkt[m++] = 1;
+    pkt[m++] = 0xd0; pkt[m++] = 0x07;
+    pkt[m++] = 0x18; pkt[m++] = 0xfc;
+    pkt[m++] = 40; pkt[m++] = 0;
+    pkt[m++] = 96;                     /* yaw_pack: pi further around */
+    pkt[m++] = 64;
+    assert(smoke_ext_receive(pkt, m));
+    const float yaw2 = 96.0F * (TAU / 128.0F) - TAU * 0.5F;
+    smoke_ext_turrets_update(0.5F);
+    smoke_ext_turrets_render();
+    assert(last_ax != sinf(yaw2) * cosf(pitch1)); /* still turning */
+    smoke_ext_turrets_update(0.5F);
+    smoke_ext_turrets_render();
+    assert(last_ax == sinf(yaw2) * cosf(pitch1)); /* arrived */
+    assert(last_az == cosf(yaw2) * cosf(pitch1));
+    assert(hide_calls == 2); /* the same gun: nothing hides twice */
+
+    /* A level-3 gun draws three models beside the shell still falling:
+       the base, the head and the spinning barrels, each in its own
+       matrix push. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 1;
+    pkt[m++] = 8; pkt[m++] = 3;
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 30; pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 64;
+    assert(smoke_ext_receive(pkt, m));
+    smoke_ext_turrets_update(1.0F);
+    render_calls = 0;
+    smoke_ext_turrets_render();
+    assert(render_calls == 4);         /* the shell, then base, head, barrels */
+    assert(render_model[0] != render_model[1]);
+    assert(render_model[1] != render_model[2]);
+    assert(render_model[0] != render_model[2]);
+    assert(render_model[0] != render_model[3]);
+
+    /* The level-3 gun replaced the old one: its cells come back, the
+       new pillar's hide (wire z 30 -> client 33 and 34). */
+    assert(hide_calls == 6);
+    assert(!hide_on[2] && hide_x[2] == 2000 && hide_y[2] == 23);
+    assert(!hide_on[3] && hide_x[3] == 2000 && hide_y[3] == 24);
+    assert(hide_on[4] && hide_x[4] == 0 && hide_y[4] == 33 && hide_z[4] == 0);
+    assert(hide_on[5] && hide_x[5] == 0 && hide_y[5] == 34 && hide_z[5] == 0);
+
+    /* The barrel ring is concentric with its kv6 pivot: the roll is a
+       bare rotate about the model's Z, the long axis the head's 90
+       degree turn maps onto the aim, so the barrels' own seat is the
+       last translate the recorder sees. */
+    const float yaw8 = 0.0F * (TAU / 128.0F) - TAU * 0.5F;
+    assert(render_x[3] == 0.5F + sinf(yaw8) * 0.18F);
+    assert(render_y[3] == 33.0F + (20.0F * 0.1F - 0.1F) + 0.05F);
+    assert(render_z[3] == 0.5F + cosf(yaw8) * 0.18F);
+
+    /* The minigun's shot: four fast winks at the muzzle, each a
+       breath ahead of the last, along the wire's own aim. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 8;
+    assert(smoke_ext_receive(pkt, 2));
+    flashes = 0;
+    smoke_ext_turrets_update(1.0F);
+    assert(flashes == 4 && flash_color == rgb(255, 200, 130) && flash_size[0] == 0.2F);
+    const float reach3 = 3.0F + -1.1F;
+    const float ex8 = sinf(yaw8) * cosf(pitch1);
+    const float ey8 = -sinf(pitch1);
+    const float ez8 = cosf(yaw8) * cosf(pitch1);
+    const float m3x = 0.5F + ex8 * reach3;
+    const float m3y = 33.0F + (20.0F * 0.1F - 0.1F) + ey8 * reach3 + 0.38F;
+    const float m3z = 0.5F + ez8 * reach3;
+    for(int k = 0; k < 4; ++k) {
+        assert(flash_x[k] == m3x + ex8 * 0.1F * (float)k);
+        assert(flash_y[k] == m3y + ey8 * 0.1F * (float)k);
+        assert(flash_z[k] == m3z + ez8 * 0.1F * (float)k);
+    }
+
+    /* The shot also kicked the barrels' spin (6 rad/s): the decay
+       runs before the roll, so this frame still sits at rest, the
+       next one has rolled a radian, and a dead spin freezes it. The
+       recorder holds sixteen seats and two shells fly now, so the
+       count starts fresh here. */
+    render_calls = 0;
+    smoke_ext_turrets_render();
+    assert(last_rot == 0.0F);
+    smoke_ext_turrets_update(0.5F); /* 6 - 4 = 2 rad/s, roll 1 rad */
+    smoke_ext_turrets_render();
+    assert(last_rot == 57.29578F);
+    /* The spin's own tick: one click this half second, a quiet one
+       (XRSpades' 0.08) at the turret's own seat. */
+    assert(tick_calls == 1 && tick_vol == 0.08F);
+    assert(tick_x == 0.5F && tick_y == 33.0F && tick_z == 0.5F);
+    smoke_ext_turrets_update(0.5F); /* the spin is dead, the roll frozen */
+    smoke_ext_turrets_render();
+    assert(last_rot == 57.29578F);
+
+    /* An empty list takes every gun down. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_TURRETS;
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m));
+    render_calls = 0;
+    smoke_ext_turrets_update(1.0F);
+    smoke_ext_turrets_render();
+    assert(render_calls == 0);
+    assert(hide_calls == 8 && !hide_on[6] && !hide_on[7]);
+    assert(hide_x[6] == 0 && hide_y[6] == 33 && hide_z[6] == 0);
+
+    /* A shot for a gun the state never named: the queue drains, the
+       show stays dark. */
+    pkt[0] = SMOKE_SUB_TURRET_SHOT; pkt[1] = 99;
+    assert(smoke_ext_receive(pkt, 2));
+    flashes = 0; tracers = 0;
+    smoke_ext_turrets_update(1.0F);
+    assert(flashes == 0 && tracers == 0);
+
+    /* The hidden cells re-ask for their chunks on a slow beat: a
+       rebuild lost in the join storm heals within the beat. */
+    assert(refile_calls == 6); /* three beats with a live gun, one with none */
+
+    puts("Smoke turret seat, aim and shot tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'turrets_test.c'
+    exe = Path(d) / 'turrets_test'
+    c.write_text(harness)
+    # The stubs cannot win by include order alone: a "name" include resolves
+    # to the real header sitting next to the file that includes it (src/),
+    # dragging libvxl, cglm and the player chain in. Preinclude the stubs so
+    # their guards (matching the real headers) shadow the real files.
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'particle.h'),
+                    '-include', str(stub / 'map.h'),
+                    '-include', str(stub / 'matrix.h'),
+                    '-include', str(stub / 'model.h'),
+                    '-include', str(stub / 'tracer.h'),
+                    '-include', str(stub / 'chunk.h'),
+                    str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_turrets.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The turret phase is wired in like the phases before it: the build file,
+# the frame loop, the gamemode seat and the asset sync must all carry
+# their part.
+cmake3 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_turrets.c' in cmake3
+main_c2 = (root / 'src/main.c').read_text()
+assert 'smoke_ext_turrets_update(PHYSICS_STEP_TIME);' in main_c2
+assert 'smoke_ext_turrets_render();' in main_c2
+assert 'apply_smoke_core();' in main_c2
+assert main_c2.index('static void apply_smoke_core(void)') < main_c2.index('static void render_objective_models(void)')
+turrets_src = (root / 'src/smoke_ext_turrets.c').read_text()
+assert 'TowerDefense/kv6/Turrets/TurretBaseMG.kv6' in turrets_src
+assert 'TowerDefense/kv6/Turrets/TurretMG3Barrels.kv6' in turrets_src
+assert 'chunk_set_cell_hidden' in turrets_src
+assert 'particle_create_flash' in turrets_src
+assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
+assert 'chunk_refile_cell' in turrets_src
+assert 'TURRET_SPIN_KICK' in turrets_src
+assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 0.0F, 1.0F)' in turrets_src
+assert 'TowerDefense/wav/FireTurretMG%d%d.wav' in turrets_src
+assert 'TowerDefense/wav/SpinTick.wav' in turrets_src
+assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
+assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
+assert 'TowerDefense/kv6/Turrets/Casing.kv6' in turrets_src
+assert 'TURRET_CASINGS_MAX' in turrets_src
+assert 'wav/ShellDrop1.wav' in turrets_src
+assert 'wav/ShellDrop2.wav' in turrets_src
+assert 'matrix_scale3' in turrets_src
+sound_h = (root / 'src/sound.h').read_text()
+assert 'void sound_create_volume(' in sound_h
+sound_c = (root / 'src/sound.c').read_text()
+assert sound_c.count('sound_createEx(') == 4
+assert sound_c.count('sound_create_volume(') == 1
+chunk_c = (root / 'src/chunk.c').read_text()
+assert 'void chunk_set_cell_hidden' in chunk_c
+assert 'if(chunk_cell_hidden(x, y, z))' in chunk_c
+assert 'chunk_cell_hidden((int)(x % map_size_x), y, (int)(z % map_size_z))' in chunk_c
+assert 'chunk_cell_hidden((int)X[dx], yy, (int)Z[dz])' in chunk_c
+assert '!chunk_cell_hidden((int)X[dx]' not in chunk_c
+assert 'void chunk_refile_cell' in chunk_c
+assert 'static struct chunk_result_packet chunk_result_stash;' in chunk_c
+assert chunk_c.count('chunk_result_deferred') == 4
+dev = (root / 'dev.sh').read_text()
+assert 'TurretBaseMG.kv6' in dev
+
+# P3: outfits. The extension's outfit ids name whole model sets: 64 Zombie
+# (three grunts, rotating by player id) through 70 Boomer.
+# smoke_ext_outfits.c lazy-loads each set's nine parts, stands a missing
+# right leg in with the left one, and falls back to the undead model or
+# the usual part.
+with tempfile.TemporaryDirectory() as d:
+    stub = Path(d) / 'stub'
+    stub.mkdir()
+    (stub / 'common.h').write_text('''#ifndef COMMON_H
+#define COMMON_H
+#include <stdbool.h>
+#define rgb(r, g, b) (((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))
+#endif
+''')
+    (stub / 'model.h').write_text('''#ifndef MODEL_H
+#define MODEL_H
+struct kv6_t {
+    void* voxels;
+    int voxel_count;
+    float scale;
+};
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);
+#endif
+''')
+    (stub / 'log.h').write_text('''#ifndef LOG_H
+#define LOG_H
+void log_stub_info(const char* fmt, ...);
+#define log_info(...) log_stub_info(__VA_ARGS__)
+#define log_warn(...) log_stub_info(__VA_ARGS__)
+#endif
+''')
+    harness = r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext_outfits.h"
+
+/* The loader stub: every call stamps its running index into voxel_count,
+   so a returned model names the file it loaded from. A path carrying the
+   missing hint loads nothing. */
+static int reload_calls;
+static float reload_scale;
+static const char* missing_hint;
+static char reload_paths[128][96];
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
+    reload_scale = orig_scale;
+    snprintf(reload_paths[reload_calls < 128 ? reload_calls : 0],
+             sizeof(reload_paths[0]), "%s", path);
+    if(missing_hint && strstr(path, missing_hint)) {
+        kv6->voxels = NULL;
+        kv6->voxel_count = 0;
+    } else {
+        kv6->voxels = (void*)(intptr_t)1;
+        kv6->voxel_count = 501 + reload_calls;
+    }
+    reload_calls++;
+    return 0;
+}
+
+/* The log stub: the last line lands where the test can read it. */
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+static struct kv6_t undead = { (void*)1, 9501, 0.1F };
+static struct kv6_t usual = { (void*)1, 9502, 0.1F };
+
+int main(void) {
+    /* Outfit 64 rotates the grunts by player id; a set loads its nine
+       parts once, on first use. */
+    struct kv6_t* m = smoke_ext_outfits_part(64, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 502 && reload_calls == 9);
+    assert(strcmp(reload_paths[1], "TowerDefense/kv6/Player/ZombieGrunt1/Head.kv6") == 0);
+    assert(log_calls == 1 && strcmp(log_last, "Outfit set ZombieGrunt1: 9/9 parts") == 0);
+    m = smoke_ext_outfits_part(64, 1, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 511 && reload_calls == 18);
+    assert(strcmp(reload_paths[10], "TowerDefense/kv6/Player/ZombieGrunt2/Head.kv6") == 0);
+    m = smoke_ext_outfits_part(64, 2, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 520 && reload_calls == 27);
+    m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m && m->voxel_count == 502 && reload_calls == 27); /* id 3 wraps to grunt 1 */
+    m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
+    assert(m && reload_calls == 27); /* the set is in, nothing reloads */
+    assert(reload_scale == 0.1F); /* the sets load at the player scale */
+
+    /* The named outfits load their own sets, once. */
+    m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
+    assert(m && m->voxel_count == 530 && reload_calls == 36);
+    assert(strcmp(reload_paths[29], "TowerDefense/kv6/Player/ZombieBoomer/Torso.kv6") == 0);
+    m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
+    assert(m && m->voxel_count == 530 && reload_calls == 36);
+    assert(log_calls == 4 && strcmp(log_last, "Outfit set ZombieBoomer: 9/9 parts") == 0);
+
+    /* A missing right leg borrows the set's left one. */
+    missing_hint = "LegRight";
+    m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHT, &undead, &usual);
+    assert(m && m->voxel_count == 542 && reload_calls == 45);
+    assert(strcmp(reload_paths[41], "TowerDefense/kv6/Player/ZombieSpitter/Leg.kv6") == 0);
+    m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
+    assert(m && m->voxel_count == 543);
+    assert(strcmp(reload_paths[42], "TowerDefense/kv6/Player/ZombieSpitter/LegCrouch.kv6") == 0);
+    assert(log_calls == 5 && strcmp(log_last, "Outfit set ZombieSpitter: 7/9 parts") == 0);
+
+    /* A part with no stand-in falls back to the usual model. */
+    missing_hint = "Head.kv6";
+    m = smoke_ext_outfits_part(66, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
+    assert(m == &usual);
+    assert(log_calls == 6 && strcmp(log_last, "Outfit set ZombieLeaper: 8/9 parts") == 0);
+
+    /* Unknown outfits and the undead keep the caller's models. */
+    missing_hint = NULL;
+    assert(smoke_ext_outfits_part(99, 0, SMOKE_OUTFIT_HEAD, &undead, &usual) == &usual);
+    assert(smoke_ext_outfits_part(1, 0, SMOKE_OUTFIT_HEAD, &undead, &usual) == &undead);
+    assert(smoke_ext_outfits_part(64, 0, 99, &undead, &usual) == &usual);
+    undead.voxels = NULL;
+    assert(smoke_ext_outfits_part(1, 0, SMOKE_OUTFIT_HEAD, &undead, &usual) == &usual);
+
+    puts("Smoke outfit set tests passed");
+    return 0;
+}
+
+'''
+    c = Path(d) / 'outfits_test.c'
+    exe = Path(d) / 'outfits_test'
+    c.write_text(harness)
+    # Same shadowing rule as the turret harness: the stubs preinclude first.
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'model.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_outfits.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # The store: the sixth sub packet, one purse a player. The parser is
+    # the real one, the wire packed the way Protocol.cpp writes it.
+    harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext.h"
+
+/* One store body: the bytes after the packet id and the sub byte,
+   packed the way Protocol.cpp writes them. */
+static size_t put_store(uint8_t* p, uint16_t zedcred, uint8_t wave, uint8_t phase,
+                        uint16_t core_hp, uint16_t core_max_hp, uint8_t weapon,
+                        uint8_t grenades, uint8_t blocks, const uint8_t* owned,
+                        int owned_count, const uint16_t* prices, int price_count,
+                        uint16_t core_x, uint16_t core_y, uint8_t top, uint8_t ground) {
+    size_t n = 0;
+    p[n++] = SMOKE_SUB_STORE;
+    p[n++] = (uint8_t)(zedcred & 0xff); p[n++] = (uint8_t)(zedcred >> 8);
+    p[n++] = wave; p[n++] = phase;
+    p[n++] = (uint8_t)(core_hp & 0xff); p[n++] = (uint8_t)(core_hp >> 8);
+    p[n++] = (uint8_t)(core_max_hp & 0xff); p[n++] = (uint8_t)(core_max_hp >> 8);
+    p[n++] = weapon; p[n++] = grenades; p[n++] = blocks;
+    p[n++] = (uint8_t)owned_count;
+    for(int k = 0; k < owned_count; ++k) { p[n++] = owned[2 * k]; p[n++] = owned[2 * k + 1]; }
+    p[n++] = (uint8_t)price_count;
+    for(int k = 0; k < price_count; ++k) {
+        p[n++] = (uint8_t)k;
+        p[n++] = (uint8_t)(prices[k] & 0xff); p[n++] = (uint8_t)(prices[k] >> 8);
+    }
+    p[n++] = (uint8_t)(core_x & 0xff); p[n++] = (uint8_t)(core_x >> 8);
+    p[n++] = (uint8_t)(core_y & 0xff); p[n++] = (uint8_t)(core_y >> 8);
+    p[n++] = top; p[n++] = ground;
+    return n;
+}
+
+int main(void) {
+    uint8_t pkt[512];
+
+    /* Nothing is read before the claim. */
+    static const uint8_t owned[] = {0, 1, 9, 255, 22, 2};
+    static const uint16_t prices[] = {20, 65535, 0, 150};
+    size_t n = put_store(pkt, 1250, 7, 1, 380, 400, 1, 3, 50,
+                         owned, 3, prices, 4, 256, 512, 62, 10);
+    assert(!smoke_ext_receive(pkt, n) && smoke_ext_store() == NULL);
+    smoke_ext_set_negotiated(true);
+
+    /* A full purse, every field where the spec says. */
+    assert(smoke_ext_receive(pkt, n));
+    const struct smoke_store* s = smoke_ext_store();
+    assert(s);
+    assert(s->zedcred == 1250 && s->wave == 7 && s->phase == 1);
+    assert(s->core_hp == 380 && s->core_max_hp == 400);
+    assert(s->weapon == 1 && s->grenades == 3 && s->blocks == 50);
+    assert(s->owned_count == 3);
+    assert(s->owned[0].index == 0 && s->owned[0].level == 1);
+    assert(s->owned[1].index == 9 && s->owned[1].level == 255);
+    assert(s->owned[2].index == 22 && s->owned[2].level == 2);
+    assert(s->price_count == 4);
+    assert(s->priced[0].index == 0 && s->priced[0].price == 20);
+    assert(s->priced[1].index == 1 && s->priced[1].price == 65535);
+    assert(s->priced[3].index == 3 && s->priced[3].price == 150);
+    assert(s->core_x == 256 && s->core_y == 512);
+    assert(s->core_top_z == 62 && s->core_ground_z == 10);
+
+    /* A fresh player who owns nothing is a Store of twenty bytes. */
+    n = put_store(pkt, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, 0, 0, 0, 0);
+    assert(n == 20 && smoke_ext_receive(pkt, n));
+    s = smoke_ext_store();
+    assert(s && s->owned_count == 0 && s->price_count == 0);
+    assert(s->core_ground_z == 0);
+
+    /* One shape only: a byte short, a byte long, a body that stops
+       before the price count: all refused, and a refused packet
+       changes nothing. */
+    n = put_store(pkt, 999, 7, 1, 380, 400, 1, 3, 50, owned, 3, prices, 4, 1, 2, 3, 4);
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_store()->zedcred == 999);
+    assert(!smoke_ext_receive(pkt, n - 1));
+    pkt[n] = 0;
+    assert(!smoke_ext_receive(pkt, n + 1));
+    assert(!smoke_ext_receive(pkt, 12)); /* the body stops before the counts */
+    assert(smoke_ext_store()->zedcred == 999);
+
+    /* A count past the 64 pair shelf is refused, its bytes or not. */
+    uint8_t big[256];
+    size_t m = 0;
+    big[m++] = SMOKE_SUB_STORE;
+    for(int k = 0; k < 11; ++k) big[m++] = 0; /* the purse's eleven bytes */
+    big[m++] = 65; /* owned pairs past the shelf */
+    for(int k = 0; k < 130; ++k) big[m++] = 0;
+    big[m++] = 0; /* price count */
+    for(int k = 0; k < 6; ++k) big[m++] = 0;
+    assert(!smoke_ext_receive(big, m));
+
+    m = 0;
+    big[m++] = SMOKE_SUB_STORE;
+    for(int k = 0; k < 12; ++k) big[m++] = 0; /* the purse, owned count 0 */
+    big[m++] = 65; /* priced pairs past the shelf */
+    for(int k = 0; k < 195; ++k) big[m++] = 0;
+    for(int k = 0; k < 6; ++k) big[m++] = 0;
+    assert(!smoke_ext_receive(big, m));
+    assert(smoke_ext_store()->zedcred == 999);
+
+    /* A reset empties the purse with the claim. */
+    smoke_ext_reset_connection();
+    assert(smoke_ext_store() == NULL);
+    puts("Store sub packet tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_test.c'
+    exe = Path(d) / 'store_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(root / 'src'),
+                    str(c), str(root / 'src/smoke_ext.c'), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # The mode's page: the pak's intro.txt parsed into blocks, and the
+    # /tips command that raises it without reaching the wire. The file
+    # loader is stubbed with the canned pak.
+    (stub / 'file.h').write_text("#ifndef FILE_H\n#define FILE_H\n#include <stddef.h>\nunsigned char* file_load_sized(const char* name, size_t* size);\n#endif\n")
+    harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "smoke_ext_intro.h"
+
+/* The log stub: the parse line lands where the test can read it. */
+#include <stdarg.h>
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+
+int main(void) {
+    stub_file = "# a comment the page passes over\r\n"
+        "\r\n"
+        "TOWER DEFENSE\r\n"
+        "\r\n"
+        "First words block.\r\n"
+        "Second line of it.\r\n"
+        "\r\n"
+        "SECTION NAME\r\n"
+        "\r\n"
+        "Grunt (white) - Weak and dumb.\r\n"
+        "An extra description line.\r\n"
+        "\r\n"
+        "Good luck out there.\n";
+    assert(smoke_ext_intro_available());
+    /* The parse speaks once, when the pak file is first read. */
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode intro: 4 blocks read from TowerDefense/store/intro.txt") == 0);
+    const struct smoke_intro_piece* p = smoke_ext_intro_get(0);
+    assert(p && p->kind == SMOKE_INTRO_WORDS);
+    assert(strcmp(p->text, "First words block.\nSecond line of it.") == 0);
+    p = smoke_ext_intro_get(1);
+    assert(p && p->kind == SMOKE_INTRO_HEADING);
+    assert(strcmp(p->text, "SECTION NAME") == 0);
+    p = smoke_ext_intro_get(2);
+    assert(p && p->kind == SMOKE_INTRO_CARD);
+    assert(strcmp(p->text, "Grunt (white)\nWeak and dumb. An extra description line.") == 0);
+    p = smoke_ext_intro_get(3);
+    assert(p && p->kind == SMOKE_INTRO_WORDS);
+    assert(strcmp(p->text, "Good luck out there.") == 0);
+    assert(smoke_ext_intro_get(4) == NULL && smoke_ext_intro_get(-1) == NULL);
+    /* No carriage return survived the parse. */
+    for(int k = 0; k < 4; ++k)
+        assert(!strchr(smoke_ext_intro_get(k)->text, '\r'));
+    /* /tips raises the page; spaces around it are forgiven. */
+    assert(!smoke_ext_intro_take_request());
+    assert(smoke_ext_intro_intercept_chat("/tips"));
+    assert(smoke_ext_intro_take_request() && !smoke_ext_intro_take_request());
+    assert(smoke_ext_intro_intercept_chat("  /tips  "));
+    assert(!smoke_ext_intro_intercept_chat("/tipsx"));
+    assert(!smoke_ext_intro_intercept_chat("/buy"));
+    assert(!smoke_ext_intro_intercept_chat(""));
+    assert(!smoke_ext_intro_intercept_chat(NULL));
+    puts("Mode intro tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'intro_test.c'
+    exe = Path(d) / 'intro_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_intro.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # A pak without the file raises no page, and /tips stays on the wire.
+    harness = r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include "smoke_ext_intro.h"
+
+/* The log stub: the parse speaks even when the file is missing. */
+#include <stdarg.h>
+#include <string.h>
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: a pak without the file. */
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name; (void)size;
+    return NULL;
+}
+
+int main(void) {
+    assert(!smoke_ext_intro_available());
+    assert(smoke_ext_intro_get(0) == NULL);
+    /* Without a page the /tips command goes to the wire. */
+    assert(!smoke_ext_intro_intercept_chat("/tips"));
+    assert(!smoke_ext_intro_take_request());
+    /* The missing file speaks once too. */
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode intro: no TowerDefense/store/intro.txt, the page stays down") == 0);
+    puts("Mode intro without a pak tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'intro_missing_test.c'
+    exe = Path(d) / 'intro_missing_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_intro.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # The store's cards: the catalogue stands, the pak's words override,
+    # a line the catalogue does not know is passed over.
+    harness = r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common.h"
+#include "log.h"
+#include "file.h"
+#include "smoke_ext_store.h"
+
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+int main(void) {
+    stub_file = "# a comment the shelf passes over\r\n"
+        "smg | SMG | Fast and light. | 20\r\n"
+        "unknown | Nothing | The catalogue does not know it. | 1\r\n"
+        "hp1 | Tough skin I | +25 max health. | 15\r\n"
+        "rifle_dmg1 | Rifle: heavy round | +1 damage band, rifle.\r\n";
+    assert(smoke_ext_store_count() == 38);
+    const struct smoke_store_item* it = smoke_ext_store_item(0);
+    assert(it && strcmp(it->sku, "rifle") == 0);
+    assert(strcmp(it->name, "Rifle") == 0);
+    assert(it->desc[0] == '\0');
+    assert(it->category == SMOKE_STORE_GUNS);
+    assert(it->price == 0);
+    it = smoke_ext_store_item(1);
+    assert(it && strcmp(it->sku, "smg") == 0);
+    assert(strcmp(it->name, "SMG") == 0);
+    assert(strcmp(it->desc, "Fast and light.") == 0);
+    assert(it->price == 20);
+    it = smoke_ext_store_item(11);
+    assert(it && strcmp(it->sku, "hp1") == 0);
+    assert(strcmp(it->desc, "+25 max health.") == 0);
+    assert(it->category == SMOKE_STORE_PERKS);
+    it = smoke_ext_store_item(3);
+    assert(it && strcmp(it->name, "Rifle: heavy round") == 0);
+    assert(it->price == 25); /* the price field left out stands */
+    it = smoke_ext_store_item(18);
+    assert(it && strcmp(it->sku, "repair") == 0);
+    assert(it->category == SMOKE_STORE_CORE);
+    it = smoke_ext_store_item(22);
+    assert(it && strcmp(it->sku, "turret1") == 0);
+    assert(it->category == SMOKE_STORE_CORE);
+    it = smoke_ext_store_item(25);
+    assert(it && strcmp(it->sku, "rifle_lvl1") == 0);
+    assert(it->category == SMOKE_STORE_GUNS);
+    it = smoke_ext_store_item(37);
+    assert(it && strcmp(it->sku, "smg_lvl4") == 0);
+    assert(it->category == SMOKE_STORE_GUNS);
+    assert(smoke_ext_store_item(38) == NULL && smoke_ext_store_item(-1) == NULL);
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode store: 3 cards read from TowerDefense/store/items.txt") == 0);
+    puts("Mode store cards tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_cards_test.c'
+    exe = Path(d) / 'store_cards_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_store.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # Without a pak the catalogue stands on its own.
+    harness = r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common.h"
+#include "log.h"
+#include "file.h"
+#include "smoke_ext_store.h"
+
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+int main(void) {
+    assert(smoke_ext_store_count() == 38);
+    const struct smoke_store_item* it = smoke_ext_store_item(0);
+    assert(it && strcmp(it->sku, "rifle") == 0);
+    assert(strcmp(it->name, "Rifle") == 0);
+    assert(it->desc[0] == '\0');
+    assert(it->price == 0);
+    it = smoke_ext_store_item(35);
+    assert(it && strcmp(it->sku, "rpg") == 0);
+    assert(strcmp(it->name, "RPG-7") == 0);
+    assert(it->price == 120);
+    assert(smoke_ext_store_item(-1) == NULL);
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode store: no TowerDefense/store/items.txt, the catalogue stands") == 0);
+    puts("Mode store without a pak tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_cards_missing_test.c'
+    exe = Path(d) / 'store_cards_missing_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_store.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+# The outfit phase wires into the player chain like the phases before it:
+# the picks go through the helper, the corpse keeps the outfit it died
+# in, the handlers store raw ids, and the boss kick lands on the local
+# velocity.
+player_c = (root / 'src/player.c').read_text()
+assert '#include "smoke_ext_outfits.h"' in player_c
+for part_name in ('SMOKE_OUTFIT_DEAD', 'SMOKE_OUTFIT_HEAD', 'SMOKE_OUTFIT_TORSO',
+                  'SMOKE_OUTFIT_TORSOC', 'SMOKE_OUTFIT_ARMS', 'SMOKE_OUTFIT_LEG',
+                  'SMOKE_OUTFIT_LEGC', 'SMOKE_OUTFIT_LEGRIGHT', 'SMOKE_OUTFIT_LEGRIGHTC'):
+    assert 'smoke_ext_outfits_part(p->outfit, id, ' + part_name in player_c
+assert 'smoke_ext_outfits_part(c->outfit, c->player_id, SMOKE_OUTFIT_DEAD' in player_c
+assert 'corpses[slot].outfit = p->outfit;' in player_c
+assert 'zombie_team' not in player_c
+assert 'return outfit == 1 ? 1 : 0;' not in player_c
+assert 'player_outfit_overrides[player_id] = outfit;' in player_c
+assert 'player_team_outfits[team] = outfit;' in player_c
+player_h = (root / 'src/player.h').read_text()
+corpse_entry = player_h[player_h.index('struct CorpseEntry'): ]
+corpse_entry = corpse_entry[: corpse_entry.index('};')]
+assert 'unsigned char outfit;' in corpse_entry
+outfits_c = (root / 'src/smoke_ext_outfits.c').read_text()
+assert 'TowerDefense/kv6/Player/%s/%s' in outfits_c
+assert 'ZombieGrunt1' in outfits_c and 'ZombieBoomer' in outfits_c
+assert outfits_c.count('0.1F') == 1
+assert 'log_info("Outfit set %s: %d/%d parts"' in outfits_c
+network_c = (root / 'src/network.c').read_text()
+assert '#define PACKET_CRUSH_KICK_ID 40' in network_c
+assert 'static void read_PacketCrushKick' in network_c
+assert 'packets[PACKET_CRUSH_KICK_ID] = read_PacketCrushKick;' in network_c
+assert 'p->physics.velocity.x += kick[0];' in network_c
+assert 'p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2]' in network_c
+cmake4 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_outfits.c' in cmake4
+dev2 = (root / 'dev.sh').read_text()
+assert 'SKIN_ASSETS' in dev2 and 'TowerDefense/kv6/Player' in dev2 and 'ZombieGrunt1' in dev2
+gitignore = (root / '.gitignore').read_text()
+assert 'resources/TowerDefense/' in gitignore
+
+# The store phase: the sixth sub lights the HUD, and the pak's own words
+# ride the /tips command off the wire.
+smoke_h2 = (root / 'src/smoke_ext.h').read_text()
+assert '#define SMOKE_SUB_STORE 6' in smoke_h2
+assert 'const struct smoke_store* smoke_ext_store(void);' in smoke_h2
+smoke_c2 = (root / 'src/smoke_ext.c').read_text()
+assert 'case SMOKE_SUB_STORE: return parse_store(data + 1, len - 1);' in smoke_c2
+assert 'return store.received ? &store : NULL;' in smoke_c2
+intro_h2 = (root / 'src/smoke_ext_intro.h').read_text()
+assert 'SMOKE_INTRO_CARD' in intro_h2 and 'SMOKE_INTRO_HEADING' in intro_h2
+assert 'smoke_ext_intro_intercept_chat' in intro_h2
+intro_c2 = (root / 'src/smoke_ext_intro.c').read_text()
+assert 'TowerDefense/store/intro.txt' in intro_c2
+assert '"/tips"' in intro_c2
+hud_c2 = (root / 'src/hud.c').read_text()
+assert '#include "smoke_ext_intro.h"' in hud_c2
+assert 'hud_td_render(scalef);' in hud_c2
+assert 'td_page_piece' in hud_c2
+assert 'smoke_ext_store()' in hud_c2
+assert 'ZC %d' in hud_c2
+network_c2 = (root / 'src/network.c').read_text()
+assert '#include "smoke_ext_intro.h"' in network_c2
+assert 'smoke_ext_intro_intercept_chat(text)) return;' in network_c2
+cmake5 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_intro.c' in cmake5
+dev3 = (root / 'dev.sh').read_text()
+assert 'STORE_ASSETS' in dev3 and 'resources/TowerDefense/store' in dev3 and 'intro.txt' in dev3
+gitignore2 = (root / '.gitignore').read_text()
+assert 'resources/TowerDefense/' in gitignore2
+
+# The page stands upright in the GL's own coordinates and the cards
+# carry their heads.
+outfits_c2 = (root / 'src/smoke_ext_outfits.c').read_text()
+assert 'smoke_ext_outfits_intro_head' in outfits_c2
+assert '{"Healer", 5},' in outfits_c2
+hud_c3 = (root / 'src/hud.c').read_text()
+assert 'texture_draw_empty(0.0F, page_h, page_w, page_h);' in hud_c3
+assert 'static void td_head_render(' in hud_c3
+assert 'smoke_ext_outfits_intro_head(name);' in hud_c3
+assert 'matrix_ortho(matrix_projection, 0.0, settings.window_width' in hud_c3
+assert 'matrix_translate(matrix_model, x + size * 0.5F, y - size * 0.5F, 0.0F);' in hud_c3
+assert 'float page_top = page_h - 44.0F * scalef;' in hud_c3
+assert 'font_centered(page_w * 0.5F, 26.0F, 16.0F,' in hud_c3
+assert 'window_height - 30.0F * scalef' in hud_c3
+outfits_h3 = (root / 'src/smoke_ext_outfits.h').read_text()
+assert 'smoke_ext_outfits_intro_head(const char* name);' in outfits_h3
+assert 'glx_use_default_shader();' in hud_c3
+assert 'glx_batch2d_flush();' in hud_c3
+assert 'kv6_render(head, 0);' in hud_c3
+
+
+# The store's window: the pak's cards, the wire's prices, /buy to the server.
+store_h2 = (root / 'src/smoke_ext_store.h').read_text()
+assert '#define SMOKE_STORE_CATALOG 38' in store_h2
+assert 'SMOKE_STORE_GUNS = 0' in store_h2
+store_c2 = (root / 'src/smoke_ext_store.c').read_text()
+assert 'TowerDefense/store/items.txt' in store_c2
+assert 'Mode store: %d cards read from TowerDefense/store/items.txt' in store_c2
+assert 'Mode store: no TowerDefense/store/items.txt, the catalogue stands' in store_c2
+hud_c4 = (root / 'src/hud.c').read_text()
+assert '#include "smoke_ext_store.h"' in hud_c4
+assert 'td_store_render(scalef);' in hud_c4
+assert 'static bool td_store_near_core(' in hud_c4
+assert 'td_store_near_core(td_store)' in hud_c4
+assert '"/buy %s"' in hud_c4
+assert 'network_send_chat(CHAT_ALL, cmd);' in hud_c4
+assert 'td_store_open || chat_input_mode != CHAT_NO_INPUT' in hud_c4
+assert 'td_store_click((float)x, (float)y);' in hud_c4
+# The menu key stands the store up in the pie's place near the core.
+assert hud_c4.count('td_store_near_core(td_store)') == 2
+assert "the store stands up in the pie's place" in hud_c4
+assert 'td_store_close();' in hud_c4
+cmake6 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_store.c' in cmake6
+
+# The mode's assets stand under one TowerDefense folder.
+dev4 = (root / 'dev.sh').read_text()
+assert 'MODS_ASSETS' in dev4 and 'resources/TowerDefense/kv6/WeaponMods' in dev4
+assert 'resources/TowerDefense/wav' in dev4 and 'FireTurretMG*.wav' in dev4
+assert 'resources/TowerDefense/kv6/Turrets' in dev4
+assert 'resources/TowerDefense/kv6/Player' in dev4
+assert 'resources/TowerDefense/store' in dev4
+assert 'cp -rf "resources/TowerDefense" "build/KyroSpades/"' in dev4
+gitignore3 = (root / '.gitignore').read_text()
+assert 'resources/TowerDefense/' in gitignore3
+assert 'resources/kv6/TowerDefense/' not in gitignore3
