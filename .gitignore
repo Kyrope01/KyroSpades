@@ -21,3 +21,4 @@ __pycache__/
 *.py[cod]
 resources/kv6/turrets/
 resources/kv6/player_custom/
+resources/store/

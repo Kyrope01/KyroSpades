@@ -60,6 +60,7 @@
 #include "lighting.h"
 #include "glowing_blocks.h"
 #include "smoke_ext.h"
+#include "smoke_ext_intro.h"
 
 void (*packets[256])(void* data, int len) = {NULL};
 
@@ -1873,6 +1874,9 @@ void network_send(int id, void* data, int len) {
 void network_send_chat(unsigned char chat_type, const char* text) {
         unsigned char packet[2 + sizeof(((struct PacketChatMessage*)0)->message)];
         if(!text) text = "";
+        /* The Tower Defense presentation: /tips raises the mode's page
+           and never reaches the wire. */
+        if(smoke_ext_intro_intercept_chat(text)) return;
         size_t length = strlen(text);
         /* The message field holds the prefix, the body and its terminator. */
         const size_t capacity = sizeof(((struct PacketChatMessage*)0)->message) - 1;

@@ -13,6 +13,10 @@
  *                 nothing, like XRSpades' ApplyServerTurrets.
  *   sub 4  TurretShot id ; the gun that fired, queued for the show
  *   sub 5  Core    x s16 y s16 z u8 ; the cell the core stands on
+ *   sub 6  Store   zedcred u16 wave phase core_hp u16 core_max_hp u16
+ *                 weapon grenades blocks owned_count ; (index level)* ;
+ *                 price_count ; (index price u16)* ; core_x u16
+ *                 core_y u16 core_top_z u8 core_ground_z u8
  *
  * The claim and the dispatch live in network.c. The turret models and
  * the core's seat in the gamemode live in smoke_ext_turrets.c and
@@ -40,6 +44,10 @@ static bool core_valid = false;
 static int16_t core_x, core_y;
 static uint8_t core_z;
 
+/* The store's own word: one purse, the wave's state and the core's
+   cell, replaced whole by every Store sub. */
+static struct smoke_store store;
+
 /* Counts the connections: the renderer keys its per-connection state
    on this, so a renegotiation without a frame in between still starts
    its accumulators from zero. */
@@ -57,6 +65,7 @@ void smoke_ext_reset_connection(void) {
     shot_head = 0;
     shot_count = 0;
     core_valid = false;
+    memset(&store, 0, sizeof(store));
     negotiated = false;
 }
 
@@ -223,6 +232,52 @@ static bool parse_core(const uint8_t* body, size_t len) {
     return true;
 }
 
+/* Sub 6. One purse a player, the wave's own state and the core's cell.
+   The body knows one shape, exactly as the XRSpades reader does: a
+   byte short or a byte long is refused, and so is a count past the
+   shelf. The whole packet is parsed into a fresh state before it
+   replaces the old one. */
+static bool parse_store(const uint8_t* body, size_t len) {
+    if(len < 12) return false;
+    const unsigned owned_count = body[11];
+    if(owned_count > SMOKE_STORE_ITEMS) return false;
+    if(len < 12 + 2 * owned_count + 1) return false;
+    const unsigned price_count = body[12 + 2 * owned_count];
+    if(price_count > SMOKE_STORE_ITEMS) return false;
+    const size_t need = 12 + 2 * owned_count + 1 + 3 * price_count + 6;
+    if(len != need) return false;
+
+    struct smoke_store fresh;
+    memset(&fresh, 0, sizeof(fresh));
+    fresh.zedcred = read_u16le(body);
+    fresh.wave = body[2];
+    fresh.phase = body[3];
+    fresh.core_hp = read_u16le(body + 4);
+    fresh.core_max_hp = read_u16le(body + 6);
+    fresh.weapon = body[8];
+    fresh.grenades = body[9];
+    fresh.blocks = body[10];
+    fresh.owned_count = (uint8_t)owned_count;
+    for(unsigned k = 0; k < owned_count; ++k) {
+        fresh.owned[k].index = body[12 + 2 * k];
+        fresh.owned[k].level = body[13 + 2 * k];
+    }
+    const uint8_t* q = body + 12 + 2 * owned_count;
+    fresh.price_count = (uint8_t)price_count;
+    for(unsigned k = 0; k < price_count; ++k) {
+        fresh.priced[k].index = q[1 + 3 * k];
+        fresh.priced[k].price = read_u16le(q + 2 + 3 * k);
+    }
+    q += 1 + 3 * price_count;
+    fresh.core_x = read_u16le(q);
+    fresh.core_y = read_u16le(q + 2);
+    fresh.core_top_z = q[4];
+    fresh.core_ground_z = q[5];
+    fresh.received = true;
+    store = fresh;
+    return true;
+}
+
 bool smoke_ext_receive(const uint8_t* data, size_t len) {
     if(!negotiated || !data || len < 1) return false;
     switch(data[0]) {
@@ -232,7 +287,8 @@ bool smoke_ext_receive(const uint8_t* data, size_t len) {
         case SMOKE_SUB_TURRETS: return parse_turrets(data + 1, len - 1);
         case SMOKE_SUB_TURRET_SHOT: return parse_shot(data + 1, len - 1);
         case SMOKE_SUB_CORE: return parse_core(data + 1, len - 1);
-        /* Store and boss subs land in later phases. An unknown sub is
+        case SMOKE_SUB_STORE: return parse_store(data + 1, len - 1);
+        /* The boss subs land in a later phase. An unknown sub is
            dropped, as the spec asks. */
         default: return false;
     }
@@ -311,4 +367,8 @@ bool smoke_ext_core(int16_t* x, int16_t* y, int16_t* z) {
     if(y) *y = core_y;
     if(z) *z = (int16_t)core_z;
     return true;
+}
+
+const struct smoke_store* smoke_ext_store(void) {
+    return store.received ? &store : NULL;
 }

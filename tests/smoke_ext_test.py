@@ -1,8 +1,8 @@
 """Compile the real smoke extension parser and check it against the wire spec.
 
 Spec: XRSpades docs/extensions/smoke.md (version 3): extension 0x3F, packet
-0x7F, subs 0 (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot) and
-5 (Core). The store and boss subs are dropped until their phases land.
+0x7F, subs 0 (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot),
+5 (Core) and 6 (Store). The boss subs are dropped until their phase lands.
 Run: python3 tests/smoke_ext_test.py
 """
 from pathlib import Path
@@ -1135,6 +1135,238 @@ int main(void) {
                     '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
+    # The store: the sixth sub packet, one purse a player. The parser is
+    # the real one, the wire packed the way Protocol.cpp writes it.
+    harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "smoke_ext.h"
+
+/* One store body: the bytes after the packet id and the sub byte,
+   packed the way Protocol.cpp writes them. */
+static size_t put_store(uint8_t* p, uint16_t zedcred, uint8_t wave, uint8_t phase,
+                        uint16_t core_hp, uint16_t core_max_hp, uint8_t weapon,
+                        uint8_t grenades, uint8_t blocks, const uint8_t* owned,
+                        int owned_count, const uint16_t* prices, int price_count,
+                        uint16_t core_x, uint16_t core_y, uint8_t top, uint8_t ground) {
+    size_t n = 0;
+    p[n++] = SMOKE_SUB_STORE;
+    p[n++] = (uint8_t)(zedcred & 0xff); p[n++] = (uint8_t)(zedcred >> 8);
+    p[n++] = wave; p[n++] = phase;
+    p[n++] = (uint8_t)(core_hp & 0xff); p[n++] = (uint8_t)(core_hp >> 8);
+    p[n++] = (uint8_t)(core_max_hp & 0xff); p[n++] = (uint8_t)(core_max_hp >> 8);
+    p[n++] = weapon; p[n++] = grenades; p[n++] = blocks;
+    p[n++] = (uint8_t)owned_count;
+    for(int k = 0; k < owned_count; ++k) { p[n++] = owned[2 * k]; p[n++] = owned[2 * k + 1]; }
+    p[n++] = (uint8_t)price_count;
+    for(int k = 0; k < price_count; ++k) {
+        p[n++] = (uint8_t)k;
+        p[n++] = (uint8_t)(prices[k] & 0xff); p[n++] = (uint8_t)(prices[k] >> 8);
+    }
+    p[n++] = (uint8_t)(core_x & 0xff); p[n++] = (uint8_t)(core_x >> 8);
+    p[n++] = (uint8_t)(core_y & 0xff); p[n++] = (uint8_t)(core_y >> 8);
+    p[n++] = top; p[n++] = ground;
+    return n;
+}
+
+int main(void) {
+    uint8_t pkt[512];
+
+    /* Nothing is read before the claim. */
+    static const uint8_t owned[] = {0, 1, 9, 255, 22, 2};
+    static const uint16_t prices[] = {20, 65535, 0, 150};
+    size_t n = put_store(pkt, 1250, 7, 1, 380, 400, 1, 3, 50,
+                         owned, 3, prices, 4, 256, 512, 62, 10);
+    assert(!smoke_ext_receive(pkt, n) && smoke_ext_store() == NULL);
+    smoke_ext_set_negotiated(true);
+
+    /* A full purse, every field where the spec says. */
+    assert(smoke_ext_receive(pkt, n));
+    const struct smoke_store* s = smoke_ext_store();
+    assert(s);
+    assert(s->zedcred == 1250 && s->wave == 7 && s->phase == 1);
+    assert(s->core_hp == 380 && s->core_max_hp == 400);
+    assert(s->weapon == 1 && s->grenades == 3 && s->blocks == 50);
+    assert(s->owned_count == 3);
+    assert(s->owned[0].index == 0 && s->owned[0].level == 1);
+    assert(s->owned[1].index == 9 && s->owned[1].level == 255);
+    assert(s->owned[2].index == 22 && s->owned[2].level == 2);
+    assert(s->price_count == 4);
+    assert(s->priced[0].index == 0 && s->priced[0].price == 20);
+    assert(s->priced[1].index == 1 && s->priced[1].price == 65535);
+    assert(s->priced[3].index == 3 && s->priced[3].price == 150);
+    assert(s->core_x == 256 && s->core_y == 512);
+    assert(s->core_top_z == 62 && s->core_ground_z == 10);
+
+    /* A fresh player who owns nothing is a Store of twenty bytes. */
+    n = put_store(pkt, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, 0, 0, 0, 0);
+    assert(n == 20 && smoke_ext_receive(pkt, n));
+    s = smoke_ext_store();
+    assert(s && s->owned_count == 0 && s->price_count == 0);
+    assert(s->core_ground_z == 0);
+
+    /* One shape only: a byte short, a byte long, a body that stops
+       before the price count: all refused, and a refused packet
+       changes nothing. */
+    n = put_store(pkt, 999, 7, 1, 380, 400, 1, 3, 50, owned, 3, prices, 4, 1, 2, 3, 4);
+    assert(smoke_ext_receive(pkt, n) && smoke_ext_store()->zedcred == 999);
+    assert(!smoke_ext_receive(pkt, n - 1));
+    pkt[n] = 0;
+    assert(!smoke_ext_receive(pkt, n + 1));
+    assert(!smoke_ext_receive(pkt, 12)); /* the body stops before the counts */
+    assert(smoke_ext_store()->zedcred == 999);
+
+    /* A count past the 64 pair shelf is refused, its bytes or not. */
+    uint8_t big[256];
+    size_t m = 0;
+    big[m++] = SMOKE_SUB_STORE;
+    for(int k = 0; k < 11; ++k) big[m++] = 0; /* the purse's eleven bytes */
+    big[m++] = 65; /* owned pairs past the shelf */
+    for(int k = 0; k < 130; ++k) big[m++] = 0;
+    big[m++] = 0; /* price count */
+    for(int k = 0; k < 6; ++k) big[m++] = 0;
+    assert(!smoke_ext_receive(big, m));
+
+    m = 0;
+    big[m++] = SMOKE_SUB_STORE;
+    for(int k = 0; k < 12; ++k) big[m++] = 0; /* the purse, owned count 0 */
+    big[m++] = 65; /* priced pairs past the shelf */
+    for(int k = 0; k < 195; ++k) big[m++] = 0;
+    for(int k = 0; k < 6; ++k) big[m++] = 0;
+    assert(!smoke_ext_receive(big, m));
+    assert(smoke_ext_store()->zedcred == 999);
+
+    /* A reset empties the purse with the claim. */
+    smoke_ext_reset_connection();
+    assert(smoke_ext_store() == NULL);
+    puts("Store sub packet tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'store_test.c'
+    exe = Path(d) / 'store_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(root / 'src'),
+                    str(c), str(root / 'src/smoke_ext.c'), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # The mode's page: the pak's intro.txt parsed into blocks, and the
+    # /tips command that raises it without reaching the wire. The file
+    # loader is stubbed with the canned pak.
+    (stub / 'file.h').write_text("#ifndef FILE_H\n#define FILE_H\n#include <stddef.h>\nunsigned char* file_load_sized(const char* name, size_t* size);\n#endif\n")
+    harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "smoke_ext_intro.h"
+
+/* The loader stub: the canned pak's own file, or no file at all. */
+static const char* stub_file = NULL;
+static unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name;
+    if(!stub_file) return NULL;
+    *size = strlen(stub_file);
+    unsigned char* out = (unsigned char*)malloc(*size + 1);
+    memcpy(out, stub_file, *size + 1);
+    return out;
+}
+
+int main(void) {
+    stub_file = "# a comment the page passes over\r\n"
+        "\r\n"
+        "TOWER DEFENSE\r\n"
+        "\r\n"
+        "First words block.\r\n"
+        "Second line of it.\r\n"
+        "\r\n"
+        "SECTION NAME\r\n"
+        "\r\n"
+        "Grunt (white) - Weak and dumb.\r\n"
+        "An extra description line.\r\n"
+        "\r\n"
+        "Good luck out there.\n";
+    assert(smoke_ext_intro_available());
+    const struct smoke_intro_piece* p = smoke_ext_intro_get(0);
+    assert(p && p->kind == SMOKE_INTRO_WORDS);
+    assert(strcmp(p->text, "First words block.\nSecond line of it.") == 0);
+    p = smoke_ext_intro_get(1);
+    assert(p && p->kind == SMOKE_INTRO_HEADING);
+    assert(strcmp(p->text, "SECTION NAME") == 0);
+    p = smoke_ext_intro_get(2);
+    assert(p && p->kind == SMOKE_INTRO_CARD);
+    assert(strcmp(p->text, "Grunt (white)\nWeak and dumb. An extra description line.") == 0);
+    p = smoke_ext_intro_get(3);
+    assert(p && p->kind == SMOKE_INTRO_WORDS);
+    assert(strcmp(p->text, "Good luck out there.") == 0);
+    assert(smoke_ext_intro_get(4) == NULL && smoke_ext_intro_get(-1) == NULL);
+    /* No carriage return survived the parse. */
+    for(int k = 0; k < 4; ++k)
+        assert(!strchr(smoke_ext_intro_get(k)->text, '\r'));
+    /* /tips raises the page; spaces around it are forgiven. */
+    assert(!smoke_ext_intro_take_request());
+    assert(smoke_ext_intro_intercept_chat("/tips"));
+    assert(smoke_ext_intro_take_request() && !smoke_ext_intro_take_request());
+    assert(smoke_ext_intro_intercept_chat("  /tips  "));
+    assert(!smoke_ext_intro_intercept_chat("/tipsx"));
+    assert(!smoke_ext_intro_intercept_chat("/buy"));
+    assert(!smoke_ext_intro_intercept_chat(""));
+    assert(!smoke_ext_intro_intercept_chat(NULL));
+    puts("Mode intro tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'intro_test.c'
+    exe = Path(d) / 'intro_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_intro.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+    # A pak without the file raises no page, and /tips stays on the wire.
+    harness = r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include "smoke_ext_intro.h"
+
+/* The loader stub: a pak without the file. */
+static unsigned char* file_load_sized(const char* name, size_t* size) {
+    (void)name; (void)size;
+    return NULL;
+}
+
+int main(void) {
+    assert(!smoke_ext_intro_available());
+    assert(smoke_ext_intro_get(0) == NULL);
+    /* Without a page the /tips command goes to the wire. */
+    assert(!smoke_ext_intro_intercept_chat("/tips"));
+    assert(!smoke_ext_intro_take_request());
+    puts("Mode intro without a pak tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'intro_missing_test.c'
+    exe = Path(d) / 'intro_missing_test'
+    c.write_text(harness)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(stub), '-I' + str(root / 'src'),
+                    '-include', str(stub / 'common.h'),
+                    '-include', str(stub / 'file.h'),
+                    '-include', str(stub / 'log.h'),
+                    str(c), str(root / 'src/smoke_ext_intro.c'),
+                    '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
 # The outfit phase wires into the player chain like the phases before it:
 # the picks go through the helper, the corpse keeps the outfit it died
 # in, the handlers store raw ids, and the boss kick lands on the local
@@ -1172,3 +1404,33 @@ dev2 = (root / 'dev.sh').read_text()
 assert 'SKIN_ASSETS' in dev2 and 'player_custom' in dev2 and 'ZombieGrunt1' in dev2
 gitignore = (root / '.gitignore').read_text()
 assert 'resources/kv6/player_custom/' in gitignore
+
+# The store phase: the sixth sub lights the HUD, and the pak's own words
+# ride the /tips command off the wire.
+smoke_h2 = (root / 'src/smoke_ext.h').read_text()
+assert '#define SMOKE_SUB_STORE 6' in smoke_h2
+assert 'const struct smoke_store* smoke_ext_store(void);' in smoke_h2
+smoke_c2 = (root / 'src/smoke_ext.c').read_text()
+assert 'case SMOKE_SUB_STORE: return parse_store(data + 1, len - 1);' in smoke_c2
+assert 'return store.received ? &store : NULL;' in smoke_c2
+intro_h2 = (root / 'src/smoke_ext_intro.h').read_text()
+assert 'SMOKE_INTRO_CARD' in intro_h2 and 'SMOKE_INTRO_HEADING' in intro_h2
+assert 'smoke_ext_intro_intercept_chat' in intro_h2
+intro_c2 = (root / 'src/smoke_ext_intro.c').read_text()
+assert 'store/intro.txt' in intro_c2
+assert '"/tips"' in intro_c2
+hud_c2 = (root / 'src/hud.c').read_text()
+assert '#include "smoke_ext_intro.h"' in hud_c2
+assert 'hud_td_render(scalef);' in hud_c2
+assert 'td_page_piece' in hud_c2
+assert 'smoke_ext_store()' in hud_c2
+assert 'ZC %d' in hud_c2
+network_c2 = (root / 'src/network.c').read_text()
+assert '#include "smoke_ext_intro.h"' in network_c2
+assert 'smoke_ext_intro_intercept_chat(text)) return;' in network_c2
+cmake5 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_intro.c' in cmake5
+dev3 = (root / 'dev.sh').read_text()
+assert 'STORE_ASSETS' in dev3 and 'resources/store' in dev3 and 'intro.txt' in dev3
+gitignore2 = (root / '.gitignore').read_text()
+assert 'resources/store/' in gitignore2

@@ -64,6 +64,33 @@ if [ -d "build/KyroSpades/kv6" ] && [ -d "$skins_dir" ]; then
         cp -rf "$skins_dir" "build/KyroSpades/kv6/"
 fi
 
+# The store's own words ride the same rule: the mode's intro and the
+# shelf's card texts come from the local XRSpades checkout, never git.
+# STORE_ASSETS overrides the default path.
+echo "==> store texts"
+store_src="${STORE_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Store}"
+store_dir="resources/store"
+if [ -f "$store_src/intro.txt" ]; then
+        mkdir -p "$store_dir"
+        for f in intro.txt items.txt; do
+                if [ -f "$store_src/$f" ]; then
+                        cp -f "$store_src/$f" "$store_dir/$f"
+                fi
+        done
+        echo "store texts copied from $store_src"
+        if [ -d "build/KyroSpades" ]; then
+                mkdir -p "build/KyroSpades/store"
+                for f in intro.txt items.txt; do
+                        if [ -f "$store_src/$f" ]; then
+                                cp -f "$store_src/$f" "build/KyroSpades/store/$f"
+                        fi
+                done
+        fi
+else
+        echo "!! no store texts under $store_src" >&2
+        echo "!! set STORE_ASSETS or the mode intro stays hidden" >&2
+fi
+
 
 
 

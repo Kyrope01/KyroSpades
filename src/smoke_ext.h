@@ -1,9 +1,9 @@
 /* Smoke protocol extension (ID 0x3F, packet 0x7F, version 3, server to
- * client): smokes, horde path trails, turrets and the core ride this
- * channel. This module parses and stores sub packets 0 (Smoke), 1
- * (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot) and 5 (Core); the
- * store and boss subs are dropped until the phases that render them
- * land. KyroSpades is GPL-3.0-or-later. See LICENSE.
+ * client): smokes, horde path trails, turrets, the core and the store
+ * ride this channel. This module parses and stores sub packets 0
+ * (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot), 5 (Core)
+ * and 6 (Store); the boss subs are dropped until the phase that
+ * renders them lands. KyroSpades is GPL-3.0-or-later. See LICENSE.
  */
 #ifndef SMOKE_EXT_H
 #define SMOKE_EXT_H
@@ -28,6 +28,7 @@
 #define SMOKE_SUB_TURRETS 3
 #define SMOKE_SUB_TURRET_SHOT 4
 #define SMOKE_SUB_CORE 5
+#define SMOKE_SUB_STORE 6
 
 enum smoke_style {
     SMOKE_STYLE_CLOUD = 0,
@@ -113,6 +114,37 @@ bool smoke_ext_shot_pop(uint8_t* id);
 /* The core's cell, wire units: x, y horizontal and z = the plane of
    the column's top. Returns false until the first Core sub. */
 bool smoke_ext_core(int16_t* x, int16_t* y, int16_t* z);
+
+/* The store's own word, as the sixth sub packet carries it: one purse
+   a player, the wave's own state and the core's cell, sent on change
+   and every five seconds. The prices are the server's charge, by the
+   catalogue's index; owned levels are the times bought. */
+#define SMOKE_STORE_ITEMS 64
+struct smoke_store_pair {
+    uint8_t index;
+    uint8_t level;
+};
+struct smoke_store_price {
+    uint8_t index;
+    uint16_t price;
+};
+struct smoke_store {
+    bool received; /* false until the first Store sub */
+    uint16_t zedcred;
+    uint8_t wave;
+    uint8_t phase; /* horde::Phase: 0 prep, 1 wave, 2 intermission, 3 victory, 4 defeat */
+    uint16_t core_hp, core_max_hp;
+    uint8_t weapon, grenades, blocks;
+    uint8_t owned_count;
+    struct smoke_store_pair owned[SMOKE_STORE_ITEMS];
+    uint8_t price_count;
+    struct smoke_store_price priced[SMOKE_STORE_ITEMS];
+    uint16_t core_x, core_y;
+    uint8_t core_top_z, core_ground_z; /* a ground of 0: no core to guard */
+};
+
+/* The store, or NULL until the server's first Store sub. */
+const struct smoke_store* smoke_ext_store(void);
 
 /* Ages the turret heads, drains their shots and fires their show: a
    puff and a tracer per shot. Call once per physics step. */

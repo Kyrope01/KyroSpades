@@ -73,6 +73,8 @@ extern float tactical_sprint_amount;
 #include "model.h"
 #include "skins.h"
 #include "damagenumbers.h"
+#include "smoke_ext.h"
+#include "smoke_ext_intro.h"
 
 struct hud* hud_active;
 struct window_instance* hud_window;
@@ -1986,6 +1988,172 @@ static void hud_join_loading_bar(float height, float progress) {
         glx_batch2d_enable(batched);
 }
 
+/* Tower Defense HUD: the store's own word drives it. The status line
+   names the purse, the wave and the core; the mode's presentation is
+   a page of the pak's own words, raised once a match and again by the
+   /tips chat command, which never reaches the wire. */
+static bool td_intro_open = false;
+static bool td_intro_shown = false;
+static float td_intro_scroll = 0.0F;
+
+static void td_intro_close(void) {
+        td_intro_open = false;
+        td_intro_scroll = 0.0F;
+}
+
+/* The wave's own name, as the server's phase byte says it. */
+static const char* td_phase_name(unsigned char phase) {
+        switch(phase) {
+                case 0: return "Prep";
+                case 1: return "Wave";
+                case 2: return "Intermission";
+                case 3: return "Victory";
+                case 4: return "Defeat";
+                default: return "Hold";
+        }
+}
+
+/* One source line wrapped at the width the page gives it: whole words
+   to a line, a word too long standing on its own. y advances one row
+   a line; rows off the page are skipped, not drawn. */
+static void td_page_line(const char* text, size_t len, float x, float width,
+                         float* y, float page_top, float page_bottom) {
+        char line[160];
+        char join[192];
+        size_t i = 0;
+        line[0] = '\0';
+        while(i < len) {
+                while(i < len && text[i] == ' ') i++;
+                if(i >= len) break;
+                size_t word = i;
+                while(word < len && text[word] != ' ') word++;
+                if(line[0]) {
+                        snprintf(join, sizeof(join), "%s %.*s", line,
+                                  (int)(word - i), text + i);
+                        if(font_length(16.0F, join) <= width) {
+                                snprintf(line, sizeof(line), "%s", join);
+                        } else {
+                                if(*y >= page_top - 16.0F && *y <= page_bottom)
+                                        font_render(x, *y, 16.0F, line);
+                                *y += 15.0F;
+                                snprintf(line, sizeof(line), "%.*s",
+                                         (int)(word - i), text + i);
+                        }
+                } else {
+                        snprintf(line, sizeof(line), "%.*s", (int)(word - i), text + i);
+                }
+                i = word;
+        }
+        if(*y >= page_top - 16.0F && *y <= page_bottom && line[0])
+                font_render(x, *y, 16.0F, line);
+        *y += 15.0F; /* an empty source line keeps its blank row */
+}
+
+/* One piece of the page: a block of words, a heading, or one special's
+   card with its name on its own row. */
+static void td_page_piece(const struct smoke_intro_piece* piece, float x,
+                          float width, float* y, float page_top, float page_bottom) {
+        const char* text = piece->text;
+        if(piece->kind == SMOKE_INTRO_CARD) {
+                const char* nl = strchr(text, '\n');
+                char name[96];
+                size_t name_len = nl ? (size_t)(nl - text) : strlen(text);
+                if(name_len >= sizeof(name)) name_len = sizeof(name) - 1;
+                memcpy(name, text, name_len);
+                name[name_len] = '\0';
+                if(*y >= page_top - 16.0F && *y <= page_bottom) {
+                        int ar, ag, ab;
+                        hud_accent_rgb(&ar, &ag, &ab);
+                        glColor3ub(ar, ag, ab);
+                        font_render(x, *y, 16.0F, name);
+                        glColor3ub(255, 255, 255);
+                }
+                *y += 15.0F;
+                text = nl ? nl + 1 : "";
+        } else if(piece->kind == SMOKE_INTRO_HEADING) {
+                *y += 6.0F; /* a heading stands clear of the rows around it */
+        }
+        while(*text) {
+                const char* nl = strchr(text, '\n');
+                size_t len = nl ? (size_t)(nl - text) : strlen(text);
+                td_page_line(text, len, x, width, y, page_top, page_bottom);
+                text = nl ? nl + 1 : text + len;
+        }
+}
+
+/* The store's status line and the mode's page, drawn last so the page
+   covers the HUD's own words. */
+static void hud_td_render(float scalef) {
+        if(!network_connected || !network_logged_in || network_map_transfer
+           || demo_is_playing()) {
+                td_intro_shown = false;
+                td_intro_close();
+                return;
+        }
+        if(smoke_ext_intro_take_request() && !show_exit) td_intro_open = true;
+        const struct smoke_store* td_store = smoke_ext_store();
+        if(!td_store) {
+                td_intro_shown = false; /* a fresh match shows its page again */
+                return;
+        }
+        if(!td_intro_shown) {
+                td_intro_shown = true;
+                /* The page stands once a match, when the store is heard. */
+                if(smoke_ext_intro_available()) {
+                        td_intro_open = true;
+                        td_intro_scroll = 0.0F;
+                }
+        }
+        if(!td_intro_open) {
+                if(camera_mode == CAMERAMODE_FPS && screen_current == SCREEN_NONE
+                   && !show_exit && !cp_open) {
+                        char mid[24];
+                        char status[96];
+                        if(td_store->phase == 1)
+                                snprintf(mid, sizeof(mid), "Wave %d", (int)td_store->wave);
+                        else
+                                snprintf(mid, sizeof(mid), "%s", td_phase_name(td_store->phase));
+                        snprintf(status, sizeof(status), "ZC %d   %s   Core %d/%d",
+                                 (int)td_store->zedcred, mid,
+                                 (int)td_store->core_hp, (int)td_store->core_max_hp);
+                        font_select(FONT_FIXEDSYS);
+                        hud_font_render_centered(settings.window_width * 0.5F,
+                                                 30.0F * scalef, 16.0F, status, 1.0F);
+                }
+                return;
+        }
+
+        /* The page: a veil over the world, the mode's own words on it. */
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.0F, 0.0F, 0.0F, 0.8F);
+        texture_draw_empty(0.0F, 0.0F, (float)settings.window_width,
+                           (float)settings.window_height);
+        glDisable(GL_BLEND);
+        glColor3ub(255, 255, 255);
+        font_select(FONT_FIXEDSYS);
+        font_centered(settings.window_width * 0.5F, 16.0F * scalef, 16.0F,
+                      "Tower Defense");
+        float page_top = 44.0F * scalef;
+        float page_bottom = (float)settings.window_height - 34.0F;
+        float page_width = fminf((float)settings.window_width - 64.0F, 560.0F);
+        float x = ((float)settings.window_width - page_width) * 0.5F;
+        float y = page_top - td_intro_scroll;
+        for(int k = 0;; ++k) {
+                const struct smoke_intro_piece* piece = smoke_ext_intro_get(k);
+                if(!piece) break;
+                td_page_piece(piece, x, page_width, &y, page_top, page_bottom);
+        }
+        /* The wheel's scroll is clamped to the words the page holds. */
+        float content = y + td_intro_scroll - page_top;
+        if(content < page_bottom - page_top)
+                td_intro_scroll = 0.0F;
+        else if(td_intro_scroll > content - (page_bottom - page_top))
+                td_intro_scroll = content - (page_bottom - page_top);
+        font_centered(settings.window_width * 0.5F,
+                      (float)settings.window_height - 26.0F, 16.0F,
+                      "Any key closes. The wheel turns the page.");
+}
 static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         if(local_player_id < 0 || local_player_id >= PLAYERS_MAX)
                 return; /* no valid local player to render a HUD for */
@@ -2012,7 +2180,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         /* A server's menu may be open on a context the client's own has no pies
            for, so only the built-in menu is dropped on death or spectating. */
         if(pie_menu_opened() && (!network_connected || !network_logged_in || network_map_transfer
-           || show_exit || cp_open || chat_input_mode != CHAT_NO_INPUT || screen_current != SCREEN_NONE
+           || show_exit || cp_open || td_intro_open || chat_input_mode != CHAT_NO_INPUT || screen_current != SCREEN_NONE
            || demo_is_playing()
            || (!pie_menu_server_menu()
                && (players[local_player_id].team == TEAM_SPECTATOR || camera_mode == CAMERAMODE_SPECTATOR
@@ -3498,11 +3666,18 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
         hud_colorpicker_render();
         demo_playback_render_overlay(scalef);
         pie_menu_draw();
+        hud_td_render(scalef);
 }
 
 static void hud_ingame_scroll(double yoffset) {
         if(aimtrainer_active()) return;
         if(pie_menu_opened()) return;
+        /* The mode's page borrows the wheel for its scroll. */
+        if(td_intro_open) {
+                td_intro_scroll -= (float)yoffset * 20.0F;
+                if(td_intro_scroll < 0.0F) td_intro_scroll = 0.0F;
+                return;
+        }
         /* While the chat input is open, the scroll wheel pages through the
          * chat history instead of switching weapons. yoffset > 0 scrolls
          * toward older messages; yoffset < 0 scrolls back toward the newest. */
@@ -3640,6 +3815,11 @@ static void hud_switch_next_player() {
 }
 
 void hud_ingame_mouseclick(double x, double y, int button, int action, int mods) {
+        /* The mode's page swallows the click that closes it. */
+        if(td_intro_open) {
+                if(action == WINDOW_PRESS) td_intro_close();
+                return;
+        }
         if(pie_menu_opened() && (chat_input_mode != CHAT_NO_INPUT || show_exit || cp_open
            || screen_current != SCREEN_NONE)) pie_menu_close(false);
         /* The menu owns attack buttons: click to use a slice, right-click to
@@ -3916,6 +4096,11 @@ static const char* hud_ingame_completeword(const char* s) {
 }
 
 static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
+        /* The mode's page owns the keyboard: any key closes it. */
+        if(td_intro_open) {
+                if(action == WINDOW_PRESS) td_intro_close();
+                return;
+        }
         if(key == WINDOW_KEY_TEAM_OVERLAY) {
                 if(action == WINDOW_PRESS && network_connected && network_logged_in
                    && camera_mode == CAMERAMODE_FPS && chat_input_mode == CHAT_NO_INPUT
