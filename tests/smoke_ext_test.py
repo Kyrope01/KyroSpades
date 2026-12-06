@@ -2557,3 +2557,19 @@ assert 'if(mu_button(ctx, "Play"))' in hud_c6
 assert '"Selected: %s"' in hud_c6
 assert hud_c6.count('server_c("aos://16777343:32890", "Tower Defense", 0)') == 1
 assert hud_c6.count('towerdefense_join_pending') == 5
+
+
+# The picker's buttons render: microui expands a negative cell width from
+# where the cell sits, so a filling cell only ever comes LAST in a row -
+# the fixed-right convention is {-button_w, -1}, the same one the server
+# list's Join/Local row uses, and the friend-code label sits at a positive
+# width so the field fills the rest. The XRspades checkout now heads the
+# root candidates ahead of the game folder, whose stock lowercase "maps"
+# answered for "Maps" on Windows and put shot0560.vxl in the roster.
+hud_c7 = (root / 'src/hud.c').read_text()
+assert 'mu_layout_row(ctx, 2, (int[]) {-start_w, -1}, 0);' in hud_c7
+assert 'mu_layout_row(ctx, 2, (int[]) {-play_w, -1}, 0);' in hud_c7
+assert 'mu_layout_row(ctx, 2, (int[]) {code_w, -1}, 0);' in hud_c7
+assert '(int[]) {-1, -start_w}, 0);' not in hud_c7
+assert '(int[]) {-1, -play_w}, 0);' not in hud_c7
+assert 'if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {' in hud_c7

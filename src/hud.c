@@ -6753,26 +6753,25 @@ static void towerdefense_short_name(char* dst, size_t size, const char* path) {
                 *dot = '\0';
 }
 
-/* Where the training server lives: the one folder that holds both its Maps
+/* Where the training server lives: the one folder that holds its Maps
    directory and its record book. An explicit towerdefense_dir setting
-   names it outright; otherwise the game folder itself, then the usual
-   XRspades checkout. */
+   names it outright; otherwise the usual XRspades checkout - the folder
+   the training server runs from, beside its towerdefense.toml - and
+   only then the game folder itself, where a portable install keeps
+   things. The checkout comes first: on case-insensitive Windows the
+   game folder's stock bsresources "maps" also answers for "Maps", and
+   its shot0560.vxl would head the roster. */
 static void towerdefense_find_root(void) {
         towerdefense_root[0] = '\0';
-        const char* candidates[3];
-        int count = 0;
-        if(settings.towerdefense_dir[0])
-                candidates[count++] = settings.towerdefense_dir;
-        candidates[count++] = ".";
-        candidates[count++] = "C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx";
-        for(int k = 0; k < count; k++) {
-                char maps[300];
-                snprintf(maps, sizeof(maps), "%s/Maps", candidates[k]);
-                if(file_dir_exists(maps)) {
-                        snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", candidates[k]);
-                        return;
-                }
+        if(settings.towerdefense_dir[0] && file_dir_exists(settings.towerdefense_dir)) {
+                snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", settings.towerdefense_dir);
+                return;
         }
+        if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {
+                snprintf(towerdefense_root, sizeof(towerdefense_root), "C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx");
+                return;
+        }
+        snprintf(towerdefense_root, sizeof(towerdefense_root), ".");
 }
 
 /* The scan walks one folder at a time; the callback's only context beyond
@@ -6934,8 +6933,14 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_begin_panel(ctx, "Content");
                 hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
 
+                /* microui expands a negative width from where the cell
+                   sits, so a filling cell only ever comes LAST: the button
+                   cells name the space they leave, {-start_w, -1}, the
+                   same convention the server list's Join/Local row uses.
+                   The old {-1, -start_w} let the first cell eat the whole
+                   row and clipped the button outside the panel. */
                 int start_w = ctx->text_width(ctx->style->font, "Start", 0) * 2.0F;
-                mu_layout_row(ctx, 2, (int[]) {-1, -start_w}, 0);
+                mu_layout_row(ctx, 2, (int[]) {-start_w, -1}, 0);
                 mu_button_ex(ctx, "Hold your ground against endless waves of zombies.", 0, MU_OPT_NOINTERACT);
                 if(mu_button_ex(ctx, "Start", 0, MU_OPT_ALIGNRIGHT))
                         towerdefense_join_pending = true;
@@ -6945,7 +6950,7 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.42F);
                 mu_begin_panel(ctx, "Maps");
                 int play_w = ctx->text_width(ctx->style->font, "Play", 0) * 2.0F;
-                mu_layout_row(ctx, 2, (int[]) {-1, -play_w}, 0);
+                mu_layout_row(ctx, 2, (int[]) {-play_w, -1}, 0);
                 char selected_label[96];
                 snprintf(selected_label, sizeof(selected_label), "Selected: %s",
                          towerdefense_selected ? towerdefense_roster_name[towerdefense_selected - 1]
@@ -6976,7 +6981,7 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 /* the coop invite code: the field only holds it for now,
                    the feature that spends it arrives later */
                 int code_w = ctx->text_width(ctx->style->font, "Friend code:", 0) * 2.0F;
-                mu_layout_row(ctx, 2, (int[]) {-code_w, -1}, 0);
+                mu_layout_row(ctx, 2, (int[]) {code_w, -1}, 0);
                 mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
                 hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0);
 
