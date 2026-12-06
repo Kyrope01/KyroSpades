@@ -2542,3 +2542,18 @@ assert 'resources/news.json' in dev5
 news_json = (root / 'resources' / 'news.json').read_text()
 assert '"caption"' in news_json
 assert '"color"' in news_json
+
+
+# The picker owns the screen: the maps panel stands close to half the
+# window whatever the list holds, the public games list gets half the space
+# it used to fill, and a Play button joins the picker's selection. The join
+# itself runs after the frame is built - Start and Play only request it,
+# the one server_c call sits at the end of the render pass.
+hud_c6 = (root / 'src/hud.c').read_text()
+assert 'settings.window_height * 0.42F' in hud_c6
+assert 'settings.window_height * 0.14F' in hud_c6
+assert 'towerdefense_join_pending' in hud_c6
+assert 'if(mu_button(ctx, "Play"))' in hud_c6
+assert '"Selected: %s"' in hud_c6
+assert hud_c6.count('server_c("aos://16777343:32890", "Tower Defense", 0)') == 1
+assert hud_c6.count('towerdefense_join_pending') == 5

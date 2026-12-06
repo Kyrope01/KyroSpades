@@ -6737,6 +6737,10 @@ static int towerdefense_coop_count = 0;
    list stays empty and nothing is fetched. */
 static const char* towerdefense_coop_url = NULL;
 static http_t* towerdefense_coop_request = NULL;
+/* Joining waits for the end of the render pass: server_c() blocks until the
+   connection stands and switches huds, the same truncation the server list
+   defers. Both Start and Play only request the join here. */
+static bool towerdefense_join_pending = false;
 
 /* The short name of a map file: no folder, no suffix - the spelling the
    server writes into its record book. */
@@ -6934,10 +6938,21 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_layout_row(ctx, 2, (int[]) {-1, -start_w}, 0);
                 mu_button_ex(ctx, "Hold your ground against endless waves of zombies.", 0, MU_OPT_NOINTERACT);
                 if(mu_button_ex(ctx, "Start", 0, MU_OPT_ALIGNRIGHT))
-                        server_c("aos://16777343:32890", "Tower Defense", 0);
+                        towerdefense_join_pending = true;
 
-                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                /* the maps and their records: the panel the screen is about,
+                   close to half the window tall whatever the list holds */
+                mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.42F);
                 mu_begin_panel(ctx, "Maps");
+                int play_w = ctx->text_width(ctx->style->font, "Play", 0) * 2.0F;
+                mu_layout_row(ctx, 2, (int[]) {-1, -play_w}, 0);
+                char selected_label[96];
+                snprintf(selected_label, sizeof(selected_label), "Selected: %s",
+                         towerdefense_selected ? towerdefense_roster_name[towerdefense_selected - 1]
+                                               : "Termina Fields");
+                mu_button_ex(ctx, selected_label, 0, MU_OPT_NOINTERACT);
+                if(mu_button(ctx, "Play"))
+                        towerdefense_join_pending = true;
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
                 for(int i = 0; i <= towerdefense_roster_count; i++) {
                         const char* name = i ? towerdefense_roster_name[i - 1] : "Termina Fields";
@@ -6965,7 +6980,8 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
                 hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0);
 
-                mu_layout_row(ctx, 1, (int[]) {-1}, -1);
+                /* half the space it used to fill: the maps own the screen */
+                mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.14F);
                 mu_begin_panel(ctx, "Public games");
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
                 if(!towerdefense_coop_count) {
@@ -6985,6 +7001,12 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
 
                 mu_paint_reset(ctx);
                 mu_end_window(ctx);
+        }
+
+        /* the join the buttons requested runs now that the frame is built */
+        if(towerdefense_join_pending) {
+                towerdefense_join_pending = false;
+                server_c("aos://16777343:32890", "Tower Defense", 0);
         }
 }
 
