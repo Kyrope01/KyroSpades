@@ -1676,6 +1676,9 @@ assert 'resources/TowerDefense/' not in gitignore3
 assert 'resources/kv6/TowerDefense/' not in gitignore3
 
 # The mode's whole asset tree rides git: every folder stands as a skeleton
-# so the assets have a home on every clone, web upload or not.
-for sub in ('kv6/Turrets', 'kv6/Player', 'kv6/WeaponMods', 'store', 'wav'):
-    assert (root / 'resources' / 'TowerDefense' / sub / '.gitkeep').exists(), sub
+# so the assets have a home on every clone, web upload or not. A folder only
+# needs the marker while it is empty; once dev.sh or an upload fills it, git
+# keeps it on the strength of its files.
+for d in (root / 'resources' / 'TowerDefense').rglob('*'):
+    if d.is_dir() and not any(d.iterdir()):
+        assert (d / '.gitkeep').exists(), str(d)
