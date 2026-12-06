@@ -966,8 +966,8 @@ assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 assert 'chunk_refile_cell' in turrets_src
 assert 'TURRET_SPIN_KICK' in turrets_src
 assert 'matrix_rotate(matrix_model, a->roll * TURRET_RAD2DEG, 0.0F, 0.0F, 1.0F)' in turrets_src
-assert 'TowerDefense/wav/FireTurretMG%d%d.wav' in turrets_src
-assert 'TowerDefense/wav/SpinTick.wav' in turrets_src
+assert 'TowerDefense/wav/Turrets/FireTurretMG%d%d.wav' in turrets_src
+assert 'TowerDefense/wav/Turrets/SpinTick.wav' in turrets_src
 assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
 assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
 assert 'TowerDefense/kv6/Turrets/Casing.kv6' in turrets_src
@@ -1666,7 +1666,8 @@ assert 'smoke_ext_store.c' in cmake6
 # The mode's assets stand under one TowerDefense folder.
 dev4 = (root / 'dev.sh').read_text()
 assert 'MODS_ASSETS' in dev4 and 'resources/TowerDefense/kv6/WeaponMods' in dev4
-assert 'resources/TowerDefense/wav' in dev4 and 'FireTurretMG*.wav' in dev4
+assert 'resources/TowerDefense/wav/Turrets' in dev4 and 'FireTurretMG*.wav' in dev4
+assert 'resources/TowerDefense/wav/FireTurretMG*.wav' in dev4
 assert 'resources/TowerDefense/kv6/Turrets' in dev4
 assert 'resources/TowerDefense/kv6/Player' in dev4
 assert 'resources/TowerDefense/store' in dev4

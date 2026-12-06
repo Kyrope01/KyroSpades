@@ -99,22 +99,23 @@ else
 fi
 
 # The turret voices: the wav copies sat loose in the stock wav folders.
-# Move them into the mode's own folder; the stock shells stay put.
+# Move them into the mode's own turret folder; the stock shells stay put.
 echo "==> mode sounds"
-sounds_dir="resources/TowerDefense/wav"
+sounds_dir="resources/TowerDefense/wav/Turrets"
 mkdir -p "$sounds_dir"
 moved=0
 for f in resources/wav/FireTurretMG*.wav resources/wav/SpinTick.wav \
          build/KyroSpades/wav/FireTurretMG*.wav build/KyroSpades/wav/SpinTick.wav \
-         resources/TowerDefense/Sounds/*.wav; do
+         resources/TowerDefense/Sounds/*.wav \
+         resources/TowerDefense/wav/FireTurretMG*.wav resources/TowerDefense/wav/SpinTick.wav; do
         [ -f "$f" ] || continue
         mv -f "$f" "$sounds_dir/"
         moved=1
 done
 if [ "$moved" = 1 ]; then
-        echo "mode sounds moved into TowerDefense/wav"
+        echo "mode sounds moved into TowerDefense/wav/Turrets"
 elif ls "$sounds_dir"/FireTurretMG*.wav >/dev/null 2>&1; then
-        echo "turret wavs already in TowerDefense/wav"
+        echo "turret wavs already in TowerDefense/wav/Turrets"
 else
         echo "!! no turret wavs found to move, the turrets stay mute" >&2
 fi
