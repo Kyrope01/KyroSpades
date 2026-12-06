@@ -29,6 +29,7 @@
 
 #include "lodepng/lodepng.h"
 #include "aimtrainer.h"
+#include "td_server.h"
 #include "main.h"
 #include "file.h"
 #include "common.h"
@@ -7015,6 +7016,31 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
         /* the join the buttons requested runs now that the frame is built */
         if(towerdefense_join_pending) {
                 towerdefense_join_pending = false;
+                /* The mode's own ground: the embedded server hosts the picked
+                   map in-process on 127.0.0.1:32890 before the join walks the
+                   loopback to it - the same port the XRspades training host
+                   kept, so when an external host already owns the port the
+                   start call says so and the join below still finds that one. */
+                const char* td_map_path = NULL;
+                if(towerdefense_selected > 0 && towerdefense_selected <= towerdefense_roster_count)
+                        td_map_path = towerdefense_roster_path[towerdefense_selected - 1];
+                if(!td_map_path) {
+                        /* the default row: the field the mode was born on */
+                        for(int i = 0; i < towerdefense_roster_count; i++) {
+                                if(!strcmp(towerdefense_roster_name[i], "Termina_FieldsTD")) {
+                                        td_map_path = towerdefense_roster_path[i];
+                                        break;
+                                }
+                        }
+                }
+                if(!td_map_path && towerdefense_maps_dir[0]) {
+                        static char td_default_map[512];
+                        snprintf(td_default_map, sizeof(td_default_map), "%s/Termina_FieldsTD.vxl", towerdefense_maps_dir);
+                        if(file_exists(td_default_map))
+                                td_map_path = td_default_map;
+                }
+                if(td_map_path)
+                        td_server_start(td_map_path);
                 server_c("aos://16777343:32890", "Tower Defense", 0);
         }
 }

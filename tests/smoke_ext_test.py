@@ -2585,3 +2585,47 @@ assert 'Resources/TowerDefense/Maps' in hud_c8
 assert 'towerdefense_maps_dir' in hud_c8
 assert 'towerdefense_scan_dir' not in hud_c8
 assert 'else if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {' in hud_c8
+
+
+# The embedded server: the join the picker requests now starts an
+# in-process 0.75 host on 127.0.0.1:32890 - the port the XRspades
+# training host kept - hosting the picked map before the loopback join
+# walks to it. The host answers the client's own parsers: the handshake
+# (HandshakeInit, VersionGet), the map transfer (MapStart, the zlib
+# chunks, StateData), the spawn (SetColor then CreatePlayer), and the
+# echo of the player's own blocks, which the client paints only when
+# the server repeats them. An external host that already owns the port
+# is left to answer instead - the join still runs.
+hud_c9 = (root / 'src/hud.c').read_text()
+assert '#include "td_server.h"' in hud_c9
+assert 'td_server_start(td_map_path)' in hud_c9
+assert 'Termina_FieldsTD.vxl' in hud_c9
+assert hud_c9.count('server_c("aos://16777343:32890", "Tower Defense", 0)') == 1
+cmake8 = (root / 'src/CMakeLists.txt').read_text()
+assert 'list(APPEND CLIENT_SOURCES td_server.c)' in cmake8
+td_h = (root / 'src/td_server.h').read_text()
+assert 'int td_server_start(const char* map_path);' in td_h
+assert 'int td_server_running(void);' in td_h
+assert 'void td_server_stop(void);' in td_h
+td_c = (root / 'src/td_server.c').read_text()
+assert td_c.count('{') - td_c.count('}') == 0
+assert td_c.count('(') - td_c.count(')') == 0
+assert 'enet_host_create' in td_c
+assert '127.0.0.1' in td_c
+assert 'TD_SERVER_PORT 32890' in td_c
+assert 'pthread_create' in td_c
+assert 'pthread_join' in td_c
+assert 'libdeflate_zlib_compress(' in td_c
+assert 'PACKET_HANDSHAKEINIT_ID' in td_c
+assert 'PACKET_VERSIONGET_ID' in td_c
+assert 'PACKET_MAPSTART_ID' in td_c
+assert 'PACKET_MAPCHUNK_ID' in td_c
+assert 'PACKET_STATEDATA_ID' in td_c
+assert 'PACKET_EXISTINGPLAYER_ID' in td_c
+assert 'PACKET_CREATEPLAYER_ID' in td_c
+assert 'PACKET_SETCOLOR_ID' in td_c
+assert 'PACKET_BLOCKACTION_ID' in td_c
+assert 'PACKET_BLOCKLINE_ID' in td_c
+assert 'PACKET_CHANGETEAM_ID' in td_c
+assert 'PLAYER_ID_SERVER' in td_c
+assert 'request_news' not in td_c
