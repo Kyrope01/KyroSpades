@@ -28,4 +28,8 @@ enum smoke_outfit_part {
 struct kv6_t* smoke_ext_outfits_part(unsigned char outfit, int player_id, int part,
                                      struct kv6_t* undead, struct kv6_t* usual);
 
+/* One special's head for the mode's own page: the skin folder its
+   name points at, or NULL when the pak gives it none. */
+struct kv6_t* smoke_ext_outfits_intro_head(const char* name);
+
 #endif

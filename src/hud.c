@@ -75,6 +75,7 @@ extern float tactical_sprint_amount;
 #include "damagenumbers.h"
 #include "smoke_ext.h"
 #include "smoke_ext_intro.h"
+#include "smoke_ext_outfits.h"
 
 struct hud* hud_active;
 struct window_instance* hud_window;
@@ -2014,8 +2015,9 @@ static const char* td_phase_name(unsigned char phase) {
 }
 
 /* One source line wrapped at the width the page gives it: whole words
-   to a line, a word too long standing on its own. y advances one row
-   a line; rows off the page are skipped, not drawn. */
+   to a line, a word too long standing on its own. y drops one row a
+   line, the GL's own coordinates; rows off the page are skipped, not
+   drawn. */
 static void td_page_line(const char* text, size_t len, float x, float width,
                          float* y, float page_top, float page_bottom) {
         char line[160];
@@ -2033,9 +2035,9 @@ static void td_page_line(const char* text, size_t len, float x, float width,
                         if(font_length(16.0F, join) <= width) {
                                 snprintf(line, sizeof(line), "%s", join);
                         } else {
-                                if(*y >= page_top - 16.0F && *y <= page_bottom)
+                                if(*y <= page_top + 16.0F && *y >= page_bottom)
                                         font_render(x, *y, 16.0F, line);
-                                *y += 15.0F;
+                                *y -= 15.0F;
                                 snprintf(line, sizeof(line), "%.*s",
                                          (int)(word - i), text + i);
                         }
@@ -2044,15 +2046,58 @@ static void td_page_line(const char* text, size_t len, float x, float width,
                 }
                 i = word;
         }
-        if(*y >= page_top - 16.0F && *y <= page_bottom && line[0])
+        if(*y <= page_top + 16.0F && *y >= page_bottom && line[0])
                 font_render(x, *y, 16.0F, line);
-        *y += 15.0F; /* an empty source line keeps its blank row */
+        *y -= 15.0F; /* an empty source line keeps its blank row */
+}
+
+/* One head in its square: the world's own model renderer, borrowed for
+   the moment the square stands on the page. The scissor keeps the
+   square to itself; the depth it needs is cleared inside it. */
+static void td_head_render(struct kv6_t* head, float x, float y, float size) {
+        mat4 projection, view, model;
+        matrix_load(projection, matrix_projection);
+        matrix_load(view, matrix_view);
+        matrix_load(model, matrix_model);
+        int viewport[4];
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        int scissor[4];
+        glGetIntegerv(GL_SCISSOR_BOX, scissor);
+        int scissor_on = glIsEnabled(GL_SCISSOR_TEST);
+        int depth_on = glIsEnabled(GL_DEPTH_TEST);
+        glViewport((int)x, (int)(y - size), (int)size, (int)size);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor((int)x, (int)(y - size), (int)size, (int)size);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        /* The heads' own kv6 face away from the reader; half a turn
+           turns them round, a little sideways look besides. */
+        matrix_perspective(matrix_projection, 50.0F, 1.0F, 0.05F, 8.0F);
+        matrix_lookAt(matrix_view, 0.0, 0.85, -2.1, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+        matrix_identity(matrix_model);
+        matrix_rotate(matrix_model, 28.6478898F + 180.0F, 0.0F, 1.0F, 0.0F);
+        kv6_calclight((int)players[local_player_id].pos.x,
+                      (int)players[local_player_id].pos.y,
+                      (int)players[local_player_id].pos.z);
+        matrix_upload();
+        kv6_render(head, 0);
+        matrix_load(matrix_projection, projection);
+        matrix_load(matrix_view, view);
+        matrix_load(matrix_model, model);
+        matrix_upload();
+        matrix_upload_p();
+        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+        if(!scissor_on) glDisable(GL_SCISSOR_TEST);
+        if(!depth_on) glDisable(GL_DEPTH_TEST);
+        glColor3ub(255, 255, 255);
 }
 
 /* One piece of the page: a block of words, a heading, or one special's
-   card with its name on its own row. */
+   card, its head in its square and its words standing beside it. */
 static void td_page_piece(const struct smoke_intro_piece* piece, float x,
-                          float width, float* y, float page_top, float page_bottom) {
+                          float width, float* y, float page_top, float page_bottom,
+                          float scalef) {
         const char* text = piece->text;
         if(piece->kind == SMOKE_INTRO_CARD) {
                 const char* nl = strchr(text, '\n');
@@ -2061,18 +2106,48 @@ static void td_page_piece(const struct smoke_intro_piece* piece, float x,
                 if(name_len >= sizeof(name)) name_len = sizeof(name) - 1;
                 memcpy(name, text, name_len);
                 name[name_len] = '\0';
-                if(*y >= page_top - 16.0F && *y <= page_bottom) {
+                /* The card's head: the skin folder its name points at,
+                   a black square for the redacted one, no square at
+                   all for a name with no skin. */
+                float head_size = 48.0F * scalef;
+                struct kv6_t* head = smoke_ext_outfits_intro_head(name);
+                bool square = *y <= page_top + 16.0F
+                        && *y - head_size >= page_bottom;
+                if(square && head) {
+                        td_head_render(head, x, *y, head_size);
+                } else if(square && name[0] == '[') {
+                        glEnable(GL_BLEND);
+                        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                        glColor4f(0.0F, 0.0F, 0.0F, 0.8F);
+                        texture_draw_empty(x, *y, head_size, head_size);
+                        glDisable(GL_BLEND);
+                        glColor3ub(255, 255, 255);
+                }
+                float top = *y;
+                float text_x = x + head_size + 12.0F;
+                float text_w = width - head_size - 12.0F;
+                if(*y <= page_top + 16.0F && *y >= page_bottom) {
                         int ar, ag, ab;
                         hud_accent_rgb(&ar, &ag, &ab);
                         glColor3ub(ar, ag, ab);
-                        font_render(x, *y, 16.0F, name);
+                        font_render(text_x, *y, 16.0F, name);
                         glColor3ub(255, 255, 255);
                 }
-                *y += 15.0F;
+                *y -= 15.0F;
                 text = nl ? nl + 1 : "";
-        } else if(piece->kind == SMOKE_INTRO_HEADING) {
-                *y += 6.0F; /* a heading stands clear of the rows around it */
+                while(*text) {
+                        const char* dnl = strchr(text, '\n');
+                        size_t len = dnl ? (size_t)(dnl - text) : strlen(text);
+                        td_page_line(text, len, text_x, text_w, y, page_top, page_bottom);
+                        text = dnl ? dnl + 1 : text + len;
+                }
+                /* The row is never shorter than the head it shows. */
+                if(top - *y < head_size + 8.0F)
+                        *y = top - head_size - 8.0F;
+                return;
         }
+        if(piece->kind == SMOKE_INTRO_HEADING)
+                *y -= 6.0F; /* a heading stands clear of the rows around it */
         while(*text) {
                 const char* nl = strchr(text, '\n');
                 size_t len = nl ? (size_t)(nl - text) : strlen(text);
@@ -2118,40 +2193,44 @@ static void hud_td_render(float scalef) {
                                  (int)td_store->core_hp, (int)td_store->core_max_hp);
                         font_select(FONT_FIXEDSYS);
                         hud_font_render_centered(settings.window_width * 0.5F,
-                                                 30.0F * scalef, 16.0F, status, 1.0F);
+                                                 (float)settings.window_height - 30.0F * scalef,
+                                                 16.0F, status, 1.0F);
                 }
                 return;
         }
 
-        /* The page: a veil over the world, the mode's own words on it. */
+        /* The page: a veil over the world, the mode's own words on it.
+           The drawing calls take the GL's own coordinates, y up from
+           the window's floor, so the page is laid out from its ceiling. */
+        float page_h = (float)settings.window_height;
+        float page_w = (float)settings.window_width;
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glColor4f(0.0F, 0.0F, 0.0F, 0.8F);
-        texture_draw_empty(0.0F, 0.0F, (float)settings.window_width,
-                           (float)settings.window_height);
+        texture_draw_empty(0.0F, page_h, page_w, page_h);
         glDisable(GL_BLEND);
         glColor3ub(255, 255, 255);
         font_select(FONT_FIXEDSYS);
-        font_centered(settings.window_width * 0.5F, 16.0F * scalef, 16.0F,
+        font_centered(page_w * 0.5F, page_h - 16.0F * scalef, 16.0F,
                       "Tower Defense");
-        float page_top = 44.0F * scalef;
-        float page_bottom = (float)settings.window_height - 34.0F;
-        float page_width = fminf((float)settings.window_width - 64.0F, 560.0F);
-        float x = ((float)settings.window_width - page_width) * 0.5F;
-        float y = page_top - td_intro_scroll;
+        float page_top = page_h - 44.0F * scalef;
+        float page_bottom = 34.0F;
+        float page_width = fminf(page_w - 64.0F, 560.0F);
+        float x = (page_w - page_width) * 0.5F;
+        float y = page_top + td_intro_scroll;
         for(int k = 0;; ++k) {
                 const struct smoke_intro_piece* piece = smoke_ext_intro_get(k);
                 if(!piece) break;
-                td_page_piece(piece, x, page_width, &y, page_top, page_bottom);
+                td_page_piece(piece, x, page_width, &y, page_top, page_bottom,
+                              scalef);
         }
         /* The wheel's scroll is clamped to the words the page holds. */
-        float content = y + td_intro_scroll - page_top;
-        if(content < page_bottom - page_top)
+        float content = page_top + td_intro_scroll - y;
+        if(content < page_top - page_bottom)
                 td_intro_scroll = 0.0F;
-        else if(td_intro_scroll > content - (page_bottom - page_top))
-                td_intro_scroll = content - (page_bottom - page_top);
-        font_centered(settings.window_width * 0.5F,
-                      (float)settings.window_height - 26.0F, 16.0F,
+        else if(td_intro_scroll > content - (page_top - page_bottom))
+                td_intro_scroll = content - (page_top - page_bottom);
+        font_centered(page_w * 0.5F, 26.0F, 16.0F,
                       "Any key closes. The wheel turns the page.");
 }
 static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {

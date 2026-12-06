@@ -1465,3 +1465,19 @@ dev3 = (root / 'dev.sh').read_text()
 assert 'STORE_ASSETS' in dev3 and 'resources/store' in dev3 and 'intro.txt' in dev3
 gitignore2 = (root / '.gitignore').read_text()
 assert 'resources/store/' in gitignore2
+
+# The page stands upright in the GL's own coordinates and the cards
+# carry their heads.
+outfits_c2 = (root / 'src/smoke_ext_outfits.c').read_text()
+assert 'smoke_ext_outfits_intro_head' in outfits_c2
+assert '{"Healer", 5},' in outfits_c2
+hud_c3 = (root / 'src/hud.c').read_text()
+assert 'texture_draw_empty(0.0F, page_h, page_w, page_h);' in hud_c3
+assert 'static void td_head_render(' in hud_c3
+assert 'smoke_ext_outfits_intro_head(name);' in hud_c3
+assert 'matrix_perspective(matrix_projection, 50.0F, 1.0F, 0.05F, 8.0F);' in hud_c3
+assert 'float page_top = page_h - 44.0F * scalef;' in hud_c3
+assert 'font_centered(page_w * 0.5F, 26.0F, 16.0F,' in hud_c3
+assert 'window_height - 30.0F * scalef' in hud_c3
+outfits_h3 = (root / 'src/smoke_ext_outfits.h').read_text()
+assert 'smoke_ext_outfits_intro_head(const char* name);' in outfits_h3

@@ -112,3 +112,33 @@ struct kv6_t* smoke_ext_outfits_part(unsigned char outfit, int player_id, int pa
         return undead;
     return usual;
 }
+
+/* One special's head for the mode's own page: the skin folder its
+   name points at, the same reading XRspades' page gives the cards.
+   A name with no folder here keeps its square empty. */
+struct kv6_t* smoke_ext_outfits_intro_head(const char* name) {
+    if(!name) return NULL;
+    static const struct {
+        const char* name;
+        int set;
+    } heads[] = {
+        {"Grunt", 0},   {"Tank", 7},  {"Spitter", 3},
+        {"Leaper", 4},  {"Boomer", 8}, {"Breaker", 6},
+        {"Healer", 5},
+    };
+    char base[32];
+    size_t n = 0;
+    while(name[n] && name[n] != ' ' && n < sizeof(base) - 1) {
+        base[n] = name[n];
+        n++;
+    }
+    base[n] = '\0';
+    for(size_t k = 0; k < sizeof(heads) / sizeof(*heads); ++k) {
+        if(strcmp(base, heads[k].name) == 0) {
+            outfit_set_load(heads[k].set);
+            struct kv6_t* model = &sets[heads[k].set].parts[SMOKE_OUTFIT_HEAD];
+            return model->voxels ? model : NULL;
+        }
+    }
+    return NULL;
+}
