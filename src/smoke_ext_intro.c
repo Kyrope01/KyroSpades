@@ -77,7 +77,7 @@ static void flush_block(const char** lines, const size_t* lens, int count) {
     if(dash) {
         piece->kind = SMOKE_INTRO_CARD;
         piece_append(piece, '\n', first, (size_t)(dash - first));
-        piece_append(piece, ' ', dash + 3, first_len - (size_t)(dash - first) - 3);
+        piece_append(piece, '\n', dash + 3, first_len - (size_t)(dash - first) - 3);
         for(int k = 1; k < count; ++k) {
             const char* s = lines[k];
             size_t l = lens[k];
