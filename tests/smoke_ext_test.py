@@ -1475,7 +1475,8 @@ hud_c3 = (root / 'src/hud.c').read_text()
 assert 'texture_draw_empty(0.0F, page_h, page_w, page_h);' in hud_c3
 assert 'static void td_head_render(' in hud_c3
 assert 'smoke_ext_outfits_intro_head(name);' in hud_c3
-assert 'matrix_perspective(matrix_projection, 50.0F, 1.0F, 0.05F, 8.0F);' in hud_c3
+assert 'matrix_ortho(matrix_projection, 0.0, settings.window_width' in hud_c3
+assert 'matrix_translate(matrix_model, x + size * 0.5F, y - size * 0.5F, 0.0F);' in hud_c3
 assert 'float page_top = page_h - 44.0F * scalef;' in hud_c3
 assert 'font_centered(page_w * 0.5F, 26.0F, 16.0F,' in hud_c3
 assert 'window_height - 30.0F * scalef' in hud_c3
@@ -1483,4 +1484,4 @@ outfits_h3 = (root / 'src/smoke_ext_outfits.h').read_text()
 assert 'smoke_ext_outfits_intro_head(const char* name);' in outfits_h3
 assert 'glx_use_default_shader();' in hud_c3
 assert 'glx_batch2d_flush();' in hud_c3
-assert 'glDepthMask(GL_TRUE);' in hud_c3
+assert 'kv6_render(head, 0);' in hud_c3

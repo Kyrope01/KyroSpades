@@ -2055,42 +2055,45 @@ static void td_page_line(const char* text, size_t len, float x, float width,
    the moment the square stands on the page. The scissor keeps the
    square to itself; the depth it needs is cleared inside it. */
 static void td_head_render(struct kv6_t* head, float x, float y, float size) {
-        /* Any quads still waiting in the 2D batch must go out under
-           the page's own matrices, not the head's borrowed ones. */
+        /* The skins menu's own recipe: the page's ortho carries the
+           head whole, the model matrix stands it in its square, and
+           the mesh draws painter sorted, so no depth is borrowed
+           from the world. Any quads still waiting in the 2D batch
+           go out under the page's own matrices first. */
         glx_batch2d_flush();
-        mat4 projection, view, model;
-        matrix_load(projection, matrix_projection);
-        matrix_load(view, matrix_view);
-        matrix_load(model, matrix_model);
-        int viewport[4];
-        glGetIntegerv(GL_VIEWPORT, viewport);
-        int scissor[4];
-        glGetIntegerv(GL_SCISSOR_BOX, scissor);
-        int scissor_on = glIsEnabled(GL_SCISSOR_TEST);
         int depth_on = glIsEnabled(GL_DEPTH_TEST);
-        unsigned char depth_mask = 1;
-        glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
-        glViewport((int)x, (int)(y - size), (int)size, (int)size);
-        glEnable(GL_SCISSOR_TEST);
-        glScissor((int)x, (int)(y - size), (int)size, (int)size);
-        /* The clear only bites when depth writes are on; the HUD may
-           have left them off, and stale world depth would occlude
-           the head inside its square. */
-        glDepthMask(GL_TRUE);
-        glClear(GL_DEPTH_BUFFER_BIT);
-        glEnable(GL_DEPTH_TEST);
+        glDisable(GL_DEPTH_TEST);
+        mat4 saved_proj, saved_view, saved_model;
+        memcpy(saved_view, matrix_view, sizeof(mat4));
+        matrix_identity(matrix_view);
+        memcpy(saved_proj, matrix_projection, sizeof(mat4));
+        matrix_ortho(matrix_projection, 0.0, settings.window_width, 0.0,
+                     settings.window_height, -100.0, 100.0);
+        matrix_upload_p();
+        memcpy(saved_model, matrix_model, sizeof(mat4));
+        /* The square's own fit: the head's bounds through the whole
+           turn never leave its margins. */
+        float hx = head->xsiz * head->scale * 0.5F;
+        float hy = head->zsiz * head->scale * 0.5F;
+        float hz = head->ysiz * head->scale * 0.5F;
+        float s = size * 0.5F;
+        float horizontal = hypotf(hx, hz);
+        if(horizontal > 0.0F)
+                s = fminf(s, size * 0.45F / horizontal);
+        if(hy > 0.0F)
+                s = fminf(s, size * 0.45F / hy);
+        matrix_identity(matrix_model);
+        matrix_translate(matrix_model, x + size * 0.5F, y - size * 0.5F, 0.0F);
+        matrix_scale(matrix_model, s, s, s);
         /* The heads' own kv6 face away from the reader; half a turn
            turns them round, a little sideways look besides. */
-        matrix_perspective(matrix_projection, 50.0F, 1.0F, 0.05F, 8.0F);
-        matrix_lookAt(matrix_view, 0.0, 0.85, -2.1, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
-        matrix_identity(matrix_model);
         matrix_rotate(matrix_model, 28.6478898F + 180.0F, 0.0F, 1.0F, 0.0F);
-        kv6_calclight((int)players[local_player_id].pos.x,
-                      (int)players[local_player_id].pos.y,
-                      (int)players[local_player_id].pos.z);
-        /* The world's own shader: the page's borrowed view is uploaded
-           to it and the head's display list draws under it, whatever
-           program the HUD last left bound. */
+        matrix_translate(matrix_model,
+                         (head->xpiv - head->xsiz * 0.5F) * head->scale,
+                         (head->zpiv - head->zsiz * 0.5F) * head->scale,
+                         (head->ypiv - head->ysiz * 0.5F) * head->scale);
+        /* The world's own shader, whatever program the HUD last
+           left bound. */
 #ifdef GLX_PROGRAMMABLE
         glx_use_default_shader();
 #else
@@ -2098,17 +2101,12 @@ static void td_head_render(struct kv6_t* head, float x, float y, float size) {
 #endif
         matrix_upload();
         kv6_render(head, 0);
-        matrix_load(matrix_projection, projection);
-        matrix_load(matrix_view, view);
-        matrix_load(matrix_model, model);
+        memcpy(matrix_model, saved_model, sizeof(mat4));
+        memcpy(matrix_view, saved_view, sizeof(mat4));
+        memcpy(matrix_projection, saved_proj, sizeof(mat4));
         matrix_upload();
         matrix_upload_p();
-        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-        glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
-        if(!scissor_on) glDisable(GL_SCISSOR_TEST);
-        if(!depth_on) glDisable(GL_DEPTH_TEST);
-        glDepthMask(depth_mask ? GL_TRUE : GL_FALSE);
-        glColor3ub(255, 255, 255);
+        if(depth_on) glEnable(GL_DEPTH_TEST);
 }
 
 /* One piece of the page: a block of words, a heading, or one special's
