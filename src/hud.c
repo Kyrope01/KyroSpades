@@ -5633,6 +5633,10 @@ static char serverlist_join_name[32];
 static bool serverlist_join_has_name = false;
 static int serverlist_join_max = 0;
 
+/* The strip keeps at most this many tiles; whatever else the book holds is
+   read, not shown. */
+#define SERVERLIST_NEWS_MAX 7
+
 static struct serverlist_news_entry {
         struct texture image;
         char caption[65];
@@ -5659,27 +5663,36 @@ static void hud_serverlist_clear_news(void) {
         serverlist_news_exists = 0;
 }
 
-/* The news tiles ride a plain file in the game's own folder now, not the
-   defunct aos.party endpoint: news.json, one JSON array in the same shape
-   the old service served. Each object carries the caption to display
-   (caption), the link a click follows (url - an aos:// address joins that
-   server, anything else opens in the browser), the tile's width factor
-   (tilesize), the caption's color (color) and an optional base64 PNG
-   (image); the array's order is the tiles' left-to-right position. */
+/* The news strip rides a plain file in the game's own folder now, not the
+   defunct aos.party endpoint: Banner/news.json, one JSON object whose
+   "tiles" array carries the strip - the "_help" key beside it is the
+   book's own manual, read by people and skipped by the loader. A tile is
+   either a coloured card or a picture: the card names its caption and its
+   colour (color, the decimal form of 0xRRGGBB), the picture names a PNG
+   file that lives beside the book - "banner1.png" is Banner/banner1.png, a
+   living file, never base64 - and carries no caption. Both may carry the
+   link a click follows (url - an aos:// address joins that server,
+   anything else opens in the browser) and the tile's width factor
+   (tilesize, a multiple of the tile's height); the array's order is the
+   tiles' left-to-right position, and at most SERVERLIST_NEWS_MAX of them
+   load. */
 static void hud_serverlist_load_news(void) {
         size_t size = 0;
-        unsigned char* data = file_load_sized("news.json", &size);
+        unsigned char* data = file_load_sized("Banner/news.json", &size);
         if(!data)
                 return;
 
         JSON_Value* js = json_parse_string((char*)data);
-        JSON_Array* news = json_value_get_array(js);
+        JSON_Object* book = json_value_get_object(js);
+        JSON_Array* news = json_object_get_array(book, "tiles");
         int news_entries = json_array_get_count(news);
-        if(!js || !news || news_entries < 1) {
+        if(!js || !book || !news || news_entries < 1) {
                 json_value_free(js);
                 free(data);
                 return;
         }
+        if(news_entries > SERVERLIST_NEWS_MAX)
+                news_entries = SERVERLIST_NEWS_MAX;
 
         hud_serverlist_clear_news();
         struct serverlist_news_entry* current = &serverlist_news;
@@ -5691,21 +5704,30 @@ static void hud_serverlist_load_news(void) {
                 if(json_object_get_string(s, "url"))
                         strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
                 current->tile_size = json_object_get_number(s, "tilesize");
+                if(current->tile_size <= 0.0F)
+                        current->tile_size = 2.0F;
                 current->color = json_object_get_number(s, "color");
                 if(json_object_get_string(s, "image")) {
-                        char* img = (char*)json_object_get_string(s, "image");
-                        int img_size = base64_decode(img, strlen(img));
-                        unsigned char* buffer = NULL;
-                        unsigned width = 0, height = 0;
-                        unsigned err = img_size > 0
-                                ? lodepng_decode32(&buffer, &width, &height, (const unsigned char*)img, (size_t)img_size)
-                                : 1;
-                        if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
-                                texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
-                                texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
-                        } else {
-                                free(buffer);
+                        /* the picture is a living file beside the book: a plain
+                           PNG in the Banner folder, named in the entry */
+                        char path[256];
+                        snprintf(path, sizeof(path), "Banner/%s", json_object_get_string(s, "image"));
+                        size_t img_size = 0;
+                        unsigned char* img_data = file_load_sized(path, &img_size);
+                        if(img_data && img_size) {
+                                unsigned char* buffer = NULL;
+                                unsigned width = 0, height = 0;
+                                unsigned err = lodepng_decode32(&buffer, &width, &height, img_data, img_size);
+                                if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
+                                        texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
+                                        texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
+                                } else {
+                                        free(buffer);
+                                }
                         }
+                        free(img_data);
+                        log_debug("news tile picture %s: %s", path,
+                                  (current->image.texture_id || current->image.pixels) ? "loaded" : "missing");
                 }
                 current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
                 if(k < news_entries - 1 && !current->next) break;
@@ -6324,44 +6346,61 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
 
                 if(serverlist_news_exists && settings.show_news) {
                         mu_begin_panel(ctx, "News");
+                        mu_Container* news_cnt = mu_get_current_container(ctx);
+                        /* The tiles ride the panel's full height: the strip owns no
+                           vertical overflow of its own, so no vertical scrollbar
+                           ever grows, and the wheel over the panel walks the width
+                           instead - the stride that would scroll nowhere vertically
+                           goes to the horizontal axis, the panel's own horizontal
+                           scrollbar still drags, and other panels keep their wheel. */
+                        int tile_h = news_cnt->body.h - ctx->style->padding * 2;
+                        if(ctx->scroll_target == news_cnt && ctx->scroll_delta_y)
+                                mu_input_scroll(ctx, ctx->scroll_delta_y, -ctx->scroll_delta_y);
                         mu_layout_row(ctx, 0, NULL, 0);
 
                         struct serverlist_news_entry* current = &serverlist_news;
                         int index = 0;
                         while(current) {
-                                mu_layout_begin_column(ctx);
-                                float size = settings.window_height * 0.3F - ctx->text_height(ctx->style->font) * 4.125F;
-                                mu_layout_row(ctx, 1, (int[]) {size * current->tile_size}, size);
-                                if(mu_button_ex(ctx, NULL, 32 + index, MU_OPT_NOFRAME)) {
-                                        if(!strncmp("aos://", current->url, 6)) {
-                                                strncpy(serverlist_join_addr, current->url,
-                                                                sizeof(serverlist_join_addr) - 1);
-                                                serverlist_join_addr[sizeof(serverlist_join_addr) - 1] = '\0';
-                                                strncpy(serverlist_join_name, current->caption,
-                                                                sizeof(serverlist_join_name) - 1);
-                                                serverlist_join_name[sizeof(serverlist_join_name) - 1] = '\0';
-                                                serverlist_join_has_name = true;
-                                                serverlist_join_max = 0; /* news tiles carry no player counts */
-                                                serverlist_join_pending = true;
-                                        } else {
-                                                file_url(current->url);
+                                int has_image = current->image.texture_id || current->image.pixels;
+                                /* an entry shows either its picture or its coloured card:
+                                   a caption names the card, a file names the picture, and
+                                   an entry with neither is a note the strip skips */
+                                if((current->caption[0] || has_image) && tile_h > 0) {
+                                        mu_layout_begin_column(ctx);
+                                        mu_layout_row(ctx, 1, (int[]) {tile_h * current->tile_size}, tile_h);
+                                        if(mu_button_ex(ctx, NULL, 32 + index, MU_OPT_NOFRAME)) {
+                                                if(!strncmp("aos://", current->url, 6)) {
+                                                        strncpy(serverlist_join_addr, current->url,
+                                                                        sizeof(serverlist_join_addr) - 1);
+                                                        serverlist_join_addr[sizeof(serverlist_join_addr) - 1] = '\0';
+                                                        strncpy(serverlist_join_name, current->caption,
+                                                                        sizeof(serverlist_join_name) - 1);
+                                                        serverlist_join_name[sizeof(serverlist_join_name) - 1] = '\0';
+                                                        serverlist_join_has_name = true;
+                                                        serverlist_join_max = 0; /* news tiles carry no player counts */
+                                                        serverlist_join_pending = true;
+                                                } else {
+                                                        file_url(current->url);
+                                                }
                                         }
+                                        if(!has_image) {
+                                                /* The card's own coloured frame, and the caption inside
+                                                   it: the entry's colour paints the field as a wash and
+                                                   the border at full strength, and the caption rides
+                                                   centred over it in the same colour. A picture tile
+                                                   draws its file and nothing else - no caption, no
+                                                   frame, the picture is the tile. */
+                                                mu_Rect tile = ctx->last_rect;
+                                                mu_Color tile_color = mu_color(red(current->color), green(current->color), blue(current->color), 255);
+                                                mu_draw_rect(ctx, tile, mu_color(red(current->color), green(current->color), blue(current->color), 48));
+                                                mu_draw_box(ctx, tile, tile_color);
+                                                mu_Color old_text = ctx->style->colors[MU_COLOR_TEXT];
+                                                ctx->style->colors[MU_COLOR_TEXT] = tile_color;
+                                                mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+                                                ctx->style->colors[MU_COLOR_TEXT] = old_text;
+                                        }
+                                        mu_layout_end_column(ctx);
                                 }
-                                /* The tile's own coloured frame, and the caption inside
-                                   it: the entry's colour paints the field as a wash and
-                                   the border at full strength, and the caption rides
-                                   centred over it in the same colour. A tile without an
-                                   image is still the coloured card its entry asked for;
-                                   a tile with one keeps its caption over the picture. */
-                                mu_Rect tile = ctx->last_rect;
-                                mu_Color tile_color = mu_color(red(current->color), green(current->color), blue(current->color), 255);
-                                mu_draw_rect(ctx, tile, mu_color(red(current->color), green(current->color), blue(current->color), 48));
-                                mu_draw_box(ctx, tile, tile_color);
-                                mu_Color old_text = ctx->style->colors[MU_COLOR_TEXT];
-                                ctx->style->colors[MU_COLOR_TEXT] = tile_color;
-                                mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
-                                ctx->style->colors[MU_COLOR_TEXT] = old_text;
-                                mu_layout_end_column(ctx);
                                 index++;
                                 current = current->next;
                         }

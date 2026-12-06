@@ -2514,7 +2514,7 @@ for d in (root / 'resources' / 'TowerDefense').rglob('*'):
 # opens lists the course's maps with their best waves out of the server's
 # own record book, holds the friend code for the coop to come and leaves the
 # public games list empty until its endpoint exists. The news strip reads
-# news.json out of the game folder - caption, color, tile size and position
+# Banner/news.json out of the game folder - tiles, colours and position
 # (the array's order) - instead of the defunct aos.party endpoint.
 hud_c5 = (root / 'src/hud.c').read_text()
 assert 'hud_nav_button(ctx, &hud_towerdefense, "Tower Defense (beta)")' in hud_c5
@@ -2527,7 +2527,7 @@ assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_co
 assert 'towerdefense_coop_url' in hud_c5
 assert 'towerdefense_scan_maps' in hud_c5
 assert 'hud_serverlist_load_news' in hud_c5
-assert 'file_load_sized("news.json"' in hud_c5
+assert 'file_load_sized("Banner/news.json"' in hud_c5
 assert 'request_news' not in hud_c5
 assert 'http://aos.party' not in hud_c5
 hud_h2 = (root / 'src/hud.h').read_text()
@@ -2538,8 +2538,9 @@ config_c2 = (root / 'src/config.c').read_text()
 assert 'towerdefense_dir' in config_c2
 assert hud_c5.count('hud_towerdefense_init') >= 2
 dev5 = (root / 'dev.sh').read_text()
-assert 'resources/news.json' in dev5
-news_json = (root / 'resources' / 'news.json').read_text()
+assert 'resources/Banner' in dev5
+assert 'resources/news.json' not in dev5
+news_json = (root / 'resources' / 'Banner' / 'news.json').read_text()
 assert '"caption"' in news_json
 assert '"color"' in news_json
 
@@ -2646,5 +2647,33 @@ assert 'mu_draw_rect(ctx, tile, mu_color(red(current->color)' in hud_c10
 assert 'mu_text(ctx, current->caption)' not in hud_c10
 assert 'mu_layout_height(ctx, 0);' not in hud_c10
 assert '(current->image.texture_id || current->image.pixels) ? &current->image : NULL' in hud_c10
-news3 = (root / 'resources' / 'news.json').read_text()
+news3 = (root / 'resources' / 'Banner' / 'news.json').read_text()
 assert news3.count('"caption": "placeholder"') == 3
+
+
+# The banner moves into its own folder and grows a manual: the book is
+# Banner/news.json now, an object whose "tiles" array is the strip and
+# whose "_help" key is the how-to, read by people and skipped by the
+# loader. A tile is a coloured card (caption + color) or a picture
+# ("image" = a PNG file name, a living file in the same Banner folder,
+# never base64); at most 7 tiles load, the tiles ride the panel's exact
+# body height so no vertical scrollbar ever grows, and the wheel over
+# the strip walks the width instead - the stride that would scroll
+# nowhere vertically goes to the horizontal axis, while the panel's own
+# horizontal scrollbar still drags.
+hud_c11 = (root / 'src/hud.c').read_text()
+assert 'SERVERLIST_NEWS_MAX 7' in hud_c11
+assert 'file_load_sized("Banner/news.json"' in hud_c11
+assert 'json_object_get_array(book, "tiles")' in hud_c11
+assert '"Banner/%s"' in hud_c11 or "'Banner/%s'" in hud_c11
+assert 'base64_decode' not in hud_c11
+assert 'int tile_h = news_cnt->body.h - ctx->style->padding * 2;' in hud_c11
+assert 'mu_input_scroll(ctx, ctx->scroll_delta_y, -ctx->scroll_delta_y)' in hud_c11
+assert 'int has_image = current->image.texture_id || current->image.pixels;' in hud_c11
+assert 'if(!has_image) {' in hud_c11
+banner_json = (root / 'resources' / 'Banner' / 'news.json').read_text()
+assert '"_help"' in banner_json
+assert '"tiles"' in banner_json
+assert '\\"image\\"' in banner_json
+assert 'json_object_get_string(s, "image")' in hud_c11
+assert not (root / 'resources' / 'news.json').exists()

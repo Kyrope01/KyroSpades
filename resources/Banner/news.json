@@ -1,0 +1,18 @@
+{
+        "_help": [
+                "The news banner: the tiles of the server list's News strip. This file is the banner's book; its \"tiles\" array is the strip, laid out left to right in the array's order, at most 7 tiles (the rest is read, not shown).",
+                "A tile is either a COLOURED CARD or a PICTURE.",
+                "Coloured card: { \"caption\": \"...\", \"color\": 7923320, \"tilesize\": 2.2, \"url\": \"\" }. The caption is drawn centred inside the card, in the colour \"color\" - an integer, the decimal form of 0xRRGGBB (7923320 is 0x78F178, a green).",
+                "Picture: { \"image\": \"banner1.png\", \"tilesize\": 2.2, \"url\": \"\" }. The image is a living PNG file in this same Banner folder, named here by its file name; it is drawn stretched to the whole tile, with no caption.",
+                "Pictures: PNG format (RGB or RGBA), any resolution - they are stretched, so a banner-like ratio around tilesize:1 fits; keep files light (a few hundred KB at most).",
+                "\"tilesize\" is the tile's width as a multiple of its height (2.2 = a little wider than tall); the tile's height is the strip's height, the same for every tile.",
+                "\"url\" is what a click on the tile follows: an aos:// address joins that server, an http(s) address opens the browser, an empty string is a tile that only informs.",
+                "The strip scrolls horizontally when the tiles overflow its width (mouse wheel over it, or drag its scrollbar); it never needs vertical scrolling."
+        ],
+        "tiles": [
+                { "caption": "Tower Defense (beta): its own home screen in the menu", "url": "", "tilesize": 2.2, "color": 7923320 },
+                { "caption": "placeholder", "url": "", "tilesize": 1.2, "color": 5217279 },
+                { "caption": "placeholder", "url": "", "tilesize": 1.2, "color": 16756815 },
+                { "caption": "placeholder", "url": "", "tilesize": 1.2, "color": 11554815 }
+        ]
+}

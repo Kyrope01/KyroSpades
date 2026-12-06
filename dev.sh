@@ -136,10 +136,12 @@ if [ -d "build/KyroSpades" ] && [ -d "resources/TowerDefense" ]; then
         cp -rf "resources/TowerDefense" "build/KyroSpades/"
 fi
 
-# The news tiles ride one plain file in the repo; the post-build copy only
-# runs on a relink, so mirror it here too, the same way.
-if [ -f resources/news.json ] && [ -d build/KyroSpades ]; then
-        cp -f resources/news.json build/KyroSpades/news.json
+# The banner's book and its pictures live in the repo's Banner folder; the
+# post-build copy only runs on a relink, so mirror the whole folder here too,
+# the same way, keeping the strip's pictures fresh without a rebuild.
+if [ -d resources/Banner ] && [ -d build/KyroSpades ]; then
+        mkdir -p build/KyroSpades/Banner
+        cp -f resources/Banner/* build/KyroSpades/Banner/
 fi
 
 
