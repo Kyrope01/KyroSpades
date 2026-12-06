@@ -25,7 +25,7 @@ fi
 # overrides the default checkout path.
 echo "==> turret models"
 models_src="${TURRET_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Models/Turrets}"
-models_dir="resources/kv6/turrets"
+models_dir="resources/TowerDefense/Models/Turrets"
 if [ -f "$models_src/TurretBaseMG.kv6" ]; then
         mkdir -p "$models_dir"
         for f in TurretBaseMG.kv6 TurretHeadMG1.kv6 TurretHeadMG2.kv6 TurretHeadMG3.kv6 TurretMG3Barrels.kv6 Casing.kv6; do
@@ -41,7 +41,7 @@ fi
 # checkout every run, never git. SKIN_ASSETS overrides the default path.
 echo "==> player outfit models"
 skins_src="${SKIN_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/Models/Player/Custom}"
-skins_dir="resources/kv6/player_custom"
+skins_dir="resources/TowerDefense/Models/Player"
 if [ -f "$skins_src/ZombieGrunt1/Head.kv6" ]; then
         for d in ZombieGrunt1 ZombieGrunt2 ZombieGrunt3 ZombieSpitter ZombieLeaper ZombiePurple ZombieYellow ZombieTank ZombieBoomer; do
                 mkdir -p "$skins_dir/$d"
@@ -57,19 +57,18 @@ else
         echo "!! set SKIN_ASSETS or the outfits stay hidden" >&2
 fi
 
-# The build's post-build copy only runs on a relink, so an asset-only
-# change would sit in resources/ unseen by the game. Mirror the skins
-# into the live build folder when one exists.
-if [ -d "build/KyroSpades/kv6" ] && [ -d "$skins_dir" ]; then
-        cp -rf "$skins_dir" "build/KyroSpades/kv6/"
-fi
+# The mode's assets used to sit scattered through the stock folders;
+# drop the old copies so no stale file outranks the new tree.
+rm -rf "resources/kv6/turrets" "resources/kv6/player_custom" "resources/store" \
+       "build/KyroSpades/kv6/turrets" "build/KyroSpades/kv6/player_custom" \
+       "build/KyroSpades/store"
 
 # The store's own words ride the same rule: the mode's intro and the
 # shelf's card texts come from the local XRSpades checkout, never git.
 # STORE_ASSETS overrides the default path.
 echo "==> store texts"
 store_src="${STORE_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Store}"
-store_dir="resources/store"
+store_dir="resources/TowerDefense/Store"
 if [ -f "$store_src/intro.txt" ]; then
         mkdir -p "$store_dir"
         for f in intro.txt items.txt; do
@@ -78,19 +77,43 @@ if [ -f "$store_src/intro.txt" ]; then
                 fi
         done
         echo "store texts copied from $store_src"
-        if [ -d "build/KyroSpades" ]; then
-                mkdir -p "build/KyroSpades/store"
-                for f in intro.txt items.txt; do
-                        if [ -f "$store_src/$f" ]; then
-                                cp -f "$store_src/$f" "build/KyroSpades/store/$f"
-                        fi
-                done
-        fi
 else
         echo "!! no store texts under $store_src" >&2
-        echo "!! set STORE_ASSETS or the mode intro stays hidden" >&2
+        echo "!! set STORE_ASSETS or the mode intro stays hidden" fi
+
+# The shelf's dresses: the weapon models the cards stand for, copied
+# from the local XRspades checkout every run, never git. MODS_ASSETS
+# overrides the default path.
+echo "==> weapon mods"
+mods_src="${MODS_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/WeaponMods}"
+mods_dir="resources/TowerDefense/WeaponMods"
+if [ -f "$mods_src/RifleLvl1/Models/Weapons/Rifle/Weapon.kv6" ]; then
+        mkdir -p "$mods_dir"
+        cp -rf "$mods_src/." "$mods_dir/"
+        echo "weapon mods copied from $mods_src"
+else
+        echo "!! no weapon mods under $mods_src, the cards stand without them" >&2
 fi
 
+# The mode's own sounds, copied for the day the client speaks opus.
+# Kyro's ears take wav only, so these stand as reference.
+echo "==> mode sounds"
+sounds_src="${SOUNDS_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Sounds}"
+sounds_dir="resources/TowerDefense/Sounds"
+if [ -d "$sounds_src/Turrets" ]; then
+        mkdir -p "$sounds_dir"
+        cp -rf "$sounds_src/." "$sounds_dir/"
+        echo "mode sounds copied from $sounds_src"
+else
+        echo "!! no mode sounds under $sounds_src" >&2
+fi
+
+# The build's post-build copy only runs on a relink, so an asset-only
+# change would sit in resources/ unseen by the game. Mirror the mode's
+# whole folder into the live build folder when one exists.
+if [ -d "build/KyroSpades" ] && [ -d "resources/TowerDefense" ]; then
+        cp -rf "resources/TowerDefense" "build/KyroSpades/"
+fi
 
 
 

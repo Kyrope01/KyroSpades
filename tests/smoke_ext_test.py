@@ -958,8 +958,8 @@ assert 'smoke_ext_turrets_render();' in main_c2
 assert 'apply_smoke_core();' in main_c2
 assert main_c2.index('static void apply_smoke_core(void)') < main_c2.index('static void render_objective_models(void)')
 turrets_src = (root / 'src/smoke_ext_turrets.c').read_text()
-assert 'kv6/turrets/TurretBaseMG.kv6' in turrets_src
-assert 'kv6/turrets/TurretMG3Barrels.kv6' in turrets_src
+assert 'TowerDefense/Models/Turrets/TurretBaseMG.kv6' in turrets_src
+assert 'TowerDefense/Models/Turrets/TurretMG3Barrels.kv6' in turrets_src
 assert 'chunk_set_cell_hidden' in turrets_src
 assert 'particle_create_flash' in turrets_src
 assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
@@ -970,7 +970,7 @@ assert 'wav/FireTurretMG%d%d.wav' in turrets_src
 assert 'wav/SpinTick.wav' in turrets_src
 assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my, mz);' in turrets_src
 assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
-assert 'kv6/turrets/Casing.kv6' in turrets_src
+assert 'TowerDefense/Models/Turrets/Casing.kv6' in turrets_src
 assert 'TURRET_CASINGS_MAX' in turrets_src
 assert 'wav/ShellDrop1.wav' in turrets_src
 assert 'wav/ShellDrop2.wav' in turrets_src
@@ -1072,11 +1072,11 @@ int main(void) {
        parts once, on first use. */
     struct kv6_t* m = smoke_ext_outfits_part(64, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 502 && reload_calls == 9);
-    assert(strcmp(reload_paths[1], "kv6/player_custom/ZombieGrunt1/Head.kv6") == 0);
+    assert(strcmp(reload_paths[1], "TowerDefense/Models/Player/ZombieGrunt1/Head.kv6") == 0);
     assert(log_calls == 1 && strcmp(log_last, "Outfit set ZombieGrunt1: 9/9 parts") == 0);
     m = smoke_ext_outfits_part(64, 1, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 511 && reload_calls == 18);
-    assert(strcmp(reload_paths[10], "kv6/player_custom/ZombieGrunt2/Head.kv6") == 0);
+    assert(strcmp(reload_paths[10], "TowerDefense/Models/Player/ZombieGrunt2/Head.kv6") == 0);
     m = smoke_ext_outfits_part(64, 2, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 520 && reload_calls == 27);
     m = smoke_ext_outfits_part(64, 3, SMOKE_OUTFIT_HEAD, &undead, &usual);
@@ -1088,7 +1088,7 @@ int main(void) {
     /* The named outfits load their own sets, once. */
     m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
     assert(m && m->voxel_count == 530 && reload_calls == 36);
-    assert(strcmp(reload_paths[29], "kv6/player_custom/ZombieBoomer/Torso.kv6") == 0);
+    assert(strcmp(reload_paths[29], "TowerDefense/Models/Player/ZombieBoomer/Torso.kv6") == 0);
     m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
     assert(m && m->voxel_count == 530 && reload_calls == 36);
     assert(log_calls == 4 && strcmp(log_last, "Outfit set ZombieBoomer: 9/9 parts") == 0);
@@ -1097,10 +1097,10 @@ int main(void) {
     missing_hint = "LegRight";
     m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHT, &undead, &usual);
     assert(m && m->voxel_count == 542 && reload_calls == 45);
-    assert(strcmp(reload_paths[41], "kv6/player_custom/ZombieSpitter/Leg.kv6") == 0);
+    assert(strcmp(reload_paths[41], "TowerDefense/Models/Player/ZombieSpitter/Leg.kv6") == 0);
     m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
     assert(m && m->voxel_count == 543);
-    assert(strcmp(reload_paths[42], "kv6/player_custom/ZombieSpitter/LegCrouch.kv6") == 0);
+    assert(strcmp(reload_paths[42], "TowerDefense/Models/Player/ZombieSpitter/LegCrouch.kv6") == 0);
     assert(log_calls == 5 && strcmp(log_last, "Outfit set ZombieSpitter: 7/9 parts") == 0);
 
     /* A part with no stand-in falls back to the usual model. */
@@ -1305,7 +1305,7 @@ int main(void) {
     assert(smoke_ext_intro_available());
     /* The parse speaks once, when the pak file is first read. */
     assert(log_calls == 1);
-    assert(strcmp(log_last, "Mode intro: 4 blocks read from store/intro.txt") == 0);
+    assert(strcmp(log_last, "Mode intro: 4 blocks read from TowerDefense/Store/intro.txt") == 0);
     const struct smoke_intro_piece* p = smoke_ext_intro_get(0);
     assert(p && p->kind == SMOKE_INTRO_WORDS);
     assert(strcmp(p->text, "First words block.\nSecond line of it.") == 0);
@@ -1381,7 +1381,7 @@ int main(void) {
     assert(!smoke_ext_intro_take_request());
     /* The missing file speaks once too. */
     assert(log_calls == 1);
-    assert(strcmp(log_last, "Mode intro: no store/intro.txt, the page stays down") == 0);
+    assert(strcmp(log_last, "Mode intro: no TowerDefense/Store/intro.txt, the page stays down") == 0);
     puts("Mode intro without a pak tests passed");
     return 0;
 }
@@ -1471,7 +1471,7 @@ int main(void) {
     assert(it->category == SMOKE_STORE_GUNS);
     assert(smoke_ext_store_item(38) == NULL && smoke_ext_store_item(-1) == NULL);
     assert(log_calls == 1);
-    assert(strcmp(log_last, "Mode store: 3 cards read from store/items.txt") == 0);
+    assert(strcmp(log_last, "Mode store: 3 cards read from TowerDefense/Store/items.txt") == 0);
     puts("Mode store cards tests passed");
     return 0;
 }
@@ -1534,7 +1534,7 @@ int main(void) {
     assert(it->price == 120);
     assert(smoke_ext_store_item(-1) == NULL);
     assert(log_calls == 1);
-    assert(strcmp(log_last, "Mode store: no store/items.txt, the catalogue stands") == 0);
+    assert(strcmp(log_last, "Mode store: no TowerDefense/Store/items.txt, the catalogue stands") == 0);
     puts("Mode store without a pak tests passed");
     return 0;
 }
@@ -1571,7 +1571,7 @@ corpse_entry = player_h[player_h.index('struct CorpseEntry'): ]
 corpse_entry = corpse_entry[: corpse_entry.index('};')]
 assert 'unsigned char outfit;' in corpse_entry
 outfits_c = (root / 'src/smoke_ext_outfits.c').read_text()
-assert 'kv6/player_custom/%s/%s' in outfits_c
+assert 'TowerDefense/Models/Player/%s/%s' in outfits_c
 assert 'ZombieGrunt1' in outfits_c and 'ZombieBoomer' in outfits_c
 assert outfits_c.count('0.1F') == 1
 assert 'log_info("Outfit set %s: %d/%d parts"' in outfits_c
@@ -1584,9 +1584,9 @@ assert 'p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2]' in ne
 cmake4 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_outfits.c' in cmake4
 dev2 = (root / 'dev.sh').read_text()
-assert 'SKIN_ASSETS' in dev2 and 'player_custom' in dev2 and 'ZombieGrunt1' in dev2
+assert 'SKIN_ASSETS' in dev2 and 'TowerDefense/Models/Player' in dev2 and 'ZombieGrunt1' in dev2
 gitignore = (root / '.gitignore').read_text()
-assert 'resources/kv6/player_custom/' in gitignore
+assert 'resources/TowerDefense/' in gitignore
 
 # The store phase: the sixth sub lights the HUD, and the pak's own words
 # ride the /tips command off the wire.
@@ -1600,7 +1600,7 @@ intro_h2 = (root / 'src/smoke_ext_intro.h').read_text()
 assert 'SMOKE_INTRO_CARD' in intro_h2 and 'SMOKE_INTRO_HEADING' in intro_h2
 assert 'smoke_ext_intro_intercept_chat' in intro_h2
 intro_c2 = (root / 'src/smoke_ext_intro.c').read_text()
-assert 'store/intro.txt' in intro_c2
+assert 'TowerDefense/Store/intro.txt' in intro_c2
 assert '"/tips"' in intro_c2
 hud_c2 = (root / 'src/hud.c').read_text()
 assert '#include "smoke_ext_intro.h"' in hud_c2
@@ -1614,9 +1614,9 @@ assert 'smoke_ext_intro_intercept_chat(text)) return;' in network_c2
 cmake5 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_intro.c' in cmake5
 dev3 = (root / 'dev.sh').read_text()
-assert 'STORE_ASSETS' in dev3 and 'resources/store' in dev3 and 'intro.txt' in dev3
+assert 'STORE_ASSETS' in dev3 and 'resources/TowerDefense/Store' in dev3 and 'intro.txt' in dev3
 gitignore2 = (root / '.gitignore').read_text()
-assert 'resources/store/' in gitignore2
+assert 'resources/TowerDefense/' in gitignore2
 
 # The page stands upright in the GL's own coordinates and the cards
 # carry their heads.
@@ -1644,9 +1644,9 @@ store_h2 = (root / 'src/smoke_ext_store.h').read_text()
 assert '#define SMOKE_STORE_CATALOG 38' in store_h2
 assert 'SMOKE_STORE_GUNS = 0' in store_h2
 store_c2 = (root / 'src/smoke_ext_store.c').read_text()
-assert 'store/items.txt' in store_c2
-assert 'Mode store: %d cards read from store/items.txt' in store_c2
-assert 'Mode store: no store/items.txt, the catalogue stands' in store_c2
+assert 'TowerDefense/Store/items.txt' in store_c2
+assert 'Mode store: %d cards read from TowerDefense/Store/items.txt' in store_c2
+assert 'Mode store: no TowerDefense/Store/items.txt, the catalogue stands' in store_c2
 hud_c4 = (root / 'src/hud.c').read_text()
 assert '#include "smoke_ext_store.h"' in hud_c4
 assert 'td_store_render(scalef);' in hud_c4
@@ -1662,3 +1662,14 @@ assert "the store stands up in the pie's place" in hud_c4
 assert 'td_store_close();' in hud_c4
 cmake6 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_store.c' in cmake6
+
+# The mode's assets stand under one TowerDefense folder.
+dev4 = (root / 'dev.sh').read_text()
+assert 'MODS_ASSETS' in dev4 and 'resources/TowerDefense/WeaponMods' in dev4
+assert 'SOUNDS_ASSETS' in dev4 and 'resources/TowerDefense/Sounds' in dev4
+assert 'resources/TowerDefense/Models/Turrets' in dev4
+assert 'resources/TowerDefense/Models/Player' in dev4
+assert 'resources/TowerDefense/Store' in dev4
+assert 'cp -rf "resources/TowerDefense" "build/KyroSpades/"' in dev4
+gitignore3 = (root / '.gitignore').read_text()
+assert 'resources/TowerDefense/' in gitignore3

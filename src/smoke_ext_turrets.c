@@ -3,7 +3,7 @@
    file only draws what the wire says, the way SentryEntity.cpp does in
    XRSpades. The two pillar blocks stay solid in the map: the terrain
    mesh hides them and the model stands in their place, its feet on the
-   ground face under the pillar. The models load from kv6/turrets/ the
+   ground face under the pillar. The models load from TowerDefense/Models/Turrets/ the
    first time a gun stands; a missing file leaves the gun that much
    less visible, never the game down. KyroSpades is GPL-3.0-or-later.
    See LICENSE.
@@ -97,12 +97,12 @@ static bool turret_models_tried = false;
 static void turret_models_load(void) {
     if(turret_models_tried) return;
     turret_models_tried = true;
-    kv6_reload(&turret_base, "kv6/turrets/TurretBaseMG.kv6", 0.1F);
-    kv6_reload(&turret_head1, "kv6/turrets/TurretHeadMG1.kv6", 0.1F);
-    kv6_reload(&turret_head2, "kv6/turrets/TurretHeadMG2.kv6", 0.1F);
-    kv6_reload(&turret_head3, "kv6/turrets/TurretHeadMG3.kv6", 0.075F);
-    kv6_reload(&turret_barrels, "kv6/turrets/TurretMG3Barrels.kv6", 0.065F);
-    kv6_reload(&turret_casing, "kv6/turrets/Casing.kv6", 0.0125F);
+    kv6_reload(&turret_base, "TowerDefense/Models/Turrets/TurretBaseMG.kv6", 0.1F);
+    kv6_reload(&turret_head1, "TowerDefense/Models/Turrets/TurretHeadMG1.kv6", 0.1F);
+    kv6_reload(&turret_head2, "TowerDefense/Models/Turrets/TurretHeadMG2.kv6", 0.1F);
+    kv6_reload(&turret_head3, "TowerDefense/Models/Turrets/TurretHeadMG3.kv6", 0.075F);
+    kv6_reload(&turret_barrels, "TowerDefense/Models/Turrets/TurretMG3Barrels.kv6", 0.065F);
+    kv6_reload(&turret_casing, "TowerDefense/Models/Turrets/Casing.kv6", 0.0125F);
 }
 
 /* Where the head pivots: on top of the base, the manual seat of
