@@ -1016,8 +1016,16 @@ struct kv6_t {
 int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);
 #endif
 ''')
+    (stub / 'log.h').write_text('''#ifndef LOG_H
+#define LOG_H
+void log_stub_info(const char* fmt, ...);
+#define log_info(...) log_stub_info(__VA_ARGS__)
+#define log_warn(...) log_stub_info(__VA_ARGS__)
+#endif
+''')
     harness = r'''
 #include <assert.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -1045,6 +1053,17 @@ int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
     return 0;
 }
 
+/* The log stub: the last line lands where the test can read it. */
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
 static struct kv6_t undead = { (void*)1, 9501, 0.1F };
 static struct kv6_t usual = { (void*)1, 9502, 0.1F };
 
@@ -1054,6 +1073,7 @@ int main(void) {
     struct kv6_t* m = smoke_ext_outfits_part(64, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 502 && reload_calls == 9);
     assert(strcmp(reload_paths[1], "kv6/player_custom/ZombieGrunt1/Head.kv6") == 0);
+    assert(log_calls == 1 && strcmp(log_last, "Outfit set ZombieGrunt1: 9/9 parts") == 0);
     m = smoke_ext_outfits_part(64, 1, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m && m->voxel_count == 511 && reload_calls == 18);
     assert(strcmp(reload_paths[10], "kv6/player_custom/ZombieGrunt2/Head.kv6") == 0);
@@ -1071,6 +1091,7 @@ int main(void) {
     assert(strcmp(reload_paths[29], "kv6/player_custom/ZombieBoomer/Torso.kv6") == 0);
     m = smoke_ext_outfits_part(70, 0, SMOKE_OUTFIT_TORSO, &undead, &usual);
     assert(m && m->voxel_count == 530 && reload_calls == 36);
+    assert(log_calls == 4 && strcmp(log_last, "Outfit set ZombieBoomer: 9/9 parts") == 0);
 
     /* A missing right leg borrows the set's left one. */
     missing_hint = "LegRight";
@@ -1080,11 +1101,13 @@ int main(void) {
     m = smoke_ext_outfits_part(65, 0, SMOKE_OUTFIT_LEGRIGHTC, &undead, &usual);
     assert(m && m->voxel_count == 543);
     assert(strcmp(reload_paths[42], "kv6/player_custom/ZombieSpitter/LegCrouch.kv6") == 0);
+    assert(log_calls == 5 && strcmp(log_last, "Outfit set ZombieSpitter: 7/9 parts") == 0);
 
     /* A part with no stand-in falls back to the usual model. */
     missing_hint = "Head.kv6";
     m = smoke_ext_outfits_part(66, 0, SMOKE_OUTFIT_HEAD, &undead, &usual);
     assert(m == &usual);
+    assert(log_calls == 6 && strcmp(log_last, "Outfit set ZombieLeaper: 8/9 parts") == 0);
 
     /* Unknown outfits and the undead keep the caller's models. */
     missing_hint = NULL;
@@ -1107,6 +1130,7 @@ int main(void) {
                     '-I' + str(stub), '-I' + str(root / 'src'),
                     '-include', str(stub / 'common.h'),
                     '-include', str(stub / 'model.h'),
+                    '-include', str(stub / 'log.h'),
                     str(c), str(root / 'src/smoke_ext_outfits.c'),
                     '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
@@ -1135,6 +1159,7 @@ outfits_c = (root / 'src/smoke_ext_outfits.c').read_text()
 assert 'kv6/player_custom/%s/%s' in outfits_c
 assert 'ZombieGrunt1' in outfits_c and 'ZombieBoomer' in outfits_c
 assert outfits_c.count('0.1F') == 1
+assert 'log_info("Outfit set %s: %d/%d parts"' in outfits_c
 network_c = (root / 'src/network.c').read_text()
 assert '#define PACKET_CRUSH_KICK_ID 40' in network_c
 assert 'static void read_PacketCrushKick' in network_c

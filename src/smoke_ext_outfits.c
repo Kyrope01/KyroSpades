@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "common.h"
+#include "log.h"
 #include "model.h"
 #include "smoke_ext_outfits.h"
 
@@ -71,6 +72,13 @@ static void outfit_set_load(int idx) {
         snprintf(path, sizeof(path), "kv6/player_custom/%s/%s", set_folders[idx], part_files[i]);
         kv6_reload(&set->parts[i], path, 0.1F);
     }
+    /* One line in the log names what the folder gave: a set that loaded
+       nothing falls back part by part. */
+    int parts = 0;
+    for(int i = 0; i < SMOKE_OUTFIT_PARTS; i++)
+        if(set->parts[i].voxels)
+            parts++;
+    log_info("Outfit set %s: %d/%d parts", set_folders[idx], parts, SMOKE_OUTFIT_PARTS);
 }
 
 static struct outfit_set* outfit_set_for(unsigned char outfit, int player_id) {
