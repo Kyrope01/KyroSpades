@@ -1265,6 +1265,18 @@ int main(void) {
 #include <string.h>
 #include "smoke_ext_intro.h"
 
+/* The log stub: the parse line lands where the test can read it. */
+#include <stdarg.h>
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
 /* The loader stub: the canned pak's own file, or no file at all. */
 static const char* stub_file = NULL;
 unsigned char* file_load_sized(const char* name, size_t* size) {
@@ -1291,6 +1303,9 @@ int main(void) {
         "\r\n"
         "Good luck out there.\n";
     assert(smoke_ext_intro_available());
+    /* The parse speaks once, when the pak file is first read. */
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode intro: 4 blocks read from store/intro.txt") == 0);
     const struct smoke_intro_piece* p = smoke_ext_intro_get(0);
     assert(p && p->kind == SMOKE_INTRO_WORDS);
     assert(strcmp(p->text, "First words block.\nSecond line of it.") == 0);
@@ -1339,6 +1354,19 @@ int main(void) {
 #include <stdio.h>
 #include "smoke_ext_intro.h"
 
+/* The log stub: the parse speaks even when the file is missing. */
+#include <stdarg.h>
+#include <string.h>
+static char log_last[160];
+static int log_calls;
+void log_stub_info(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_last, sizeof(log_last), fmt, ap);
+    va_end(ap);
+    log_calls++;
+}
+
 /* The loader stub: a pak without the file. */
 unsigned char* file_load_sized(const char* name, size_t* size) {
     (void)name; (void)size;
@@ -1351,6 +1379,9 @@ int main(void) {
     /* Without a page the /tips command goes to the wire. */
     assert(!smoke_ext_intro_intercept_chat("/tips"));
     assert(!smoke_ext_intro_take_request());
+    /* The missing file speaks once too. */
+    assert(log_calls == 1);
+    assert(strcmp(log_last, "Mode intro: no store/intro.txt, the page stays down") == 0);
     puts("Mode intro without a pak tests passed");
     return 0;
 }
