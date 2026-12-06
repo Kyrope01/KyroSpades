@@ -2,7 +2,8 @@
 
 Spec: XRSpades docs/extensions/smoke.md (version 3): extension 0x3F, packet
 0x7F, subs 0 (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot),
-5 (Core) and 6 (Store). The boss subs are dropped until their phase lands.
+5 (Core), 6 (Store), 7 (BossFull), 8 (BossMove) and 9 (BossDamage,
+shelved for the damage numbers).
 Run: python3 tests/smoke_ext_test.py
 """
 from pathlib import Path
@@ -142,7 +143,7 @@ int main(void) {
 
     /* Unknown subs are dropped, never fatal: the server sends the store
        and boss subs to every client that claims the extension. */
-    pkt[0] = 7;
+    pkt[0] = 10;
     assert(!smoke_ext_receive(pkt, 8) && smoke_ext_path_count() == 0);
 
     /* Sub 3: the whole set replaces everything. Ten bytes per gun; id 0
@@ -216,6 +217,76 @@ int main(void) {
     assert(!smoke_ext_receive(pkt, 5)); /* short: refused */
     assert(smoke_ext_core(&cx, &cy, &cz) && cx == 1000); /* the core stands */
 
+    /* Sub 7: the boss whole. Two balls; the set replaces the list and
+       a short ball is refused whole, leaving the standing set alone. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_FULL;
+    pkt[m++] = 2;
+    pkt[m++] = 3;                 /* id 3 */
+    pkt[m++] = 32; pkt[m++] = 0;  /* x: 32 eighths = 4 blocks */
+    pkt[m++] = 16; pkt[m++] = 0;  /* y: 16 eighths = 2 blocks */
+    pkt[m++] = 24;                /* z: 24 quarters = 6 blocks */
+    pkt[m++] = 32;                /* yaw: pack 32 = -pi/2 */
+    pkt[m++] = 8;                 /* roll: pack 8 = 0.25 rad/s */
+    pkt[m++] = 0x02;              /* fury, no chase */
+    pkt[m++] = 50; pkt[m++] = 0; /* hp */
+    pkt[m++] = 50; pkt[m++] = 0; /* hp_max */
+    pkt[m++] = 1;                 /* one piece */
+    pkt[m++] = 0x40;              /* variant 4, part 0 (Torso), dead */
+    pkt[m++] = 64;                /* theta: pack 64 = pi/2 */
+    pkt[m++] = 127;               /* phi: about the equator */
+    pkt[m++] = 128;               /* orient: pack 128 = pi */
+    pkt[m++] = 7;                 /* id 7, all zero, no pieces */
+    for(int f = 0; f < 13; ++f) pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m));
+    assert(smoke_ext_boss_count() == 2);
+    const struct smoke_boss* boss = smoke_ext_boss_get(0);
+    assert(boss && boss->id == 3);
+    assert(boss->x == 4.0f && boss->y == 2.0f && boss->z == 6.0f);
+    assert(boss->omega == 0.25f && boss->fury && !boss->chase);
+    assert(boss->hp == 50 && boss->hp_max == 50);
+    assert(boss->piece_count == 1);
+    assert(boss->pieces[0].variant == 4 && boss->pieces[0].part == 0);
+    assert(!boss->pieces[0].alive);
+    assert(smoke_ext_boss_get(1)->id == 7);
+    assert(smoke_ext_boss_get(2) == NULL);
+    pkt[0] = SMOKE_SUB_BOSS_FULL;
+    assert(!smoke_ext_receive(pkt, 3)); /* short: refused whole */
+    assert(smoke_ext_boss_count() == 2);
+
+    /* Sub 8: the moves, ten bytes a ball. A move for a ball the last
+       full sub did not name waits for the refresh that will. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_MOVE;
+    pkt[m++] = 2;
+    pkt[m++] = 3;                 /* ball 3 moves to x 8, z 2, hp 40 */
+    pkt[m++] = 64; pkt[m++] = 0;  /* x: 64 eighths = 8 blocks */
+    pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 8;                 /* z: 8 quarters = 2 blocks */
+    pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
+    pkt[m++] = 40; pkt[m++] = 0;  /* hp */
+    pkt[m++] = 9;                 /* never named: shelved, not fatal */
+    for(int f = 0; f < 9; ++f) pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m));
+    assert(smoke_ext_boss_count() == 2);
+    assert(smoke_ext_boss_get(0)->x == 8.0f && smoke_ext_boss_get(0)->z == 2.0f);
+    assert(smoke_ext_boss_get(0)->hp == 40);
+    pkt[0] = SMOKE_SUB_BOSS_MOVE;
+    assert(!smoke_ext_receive(pkt, 5)); /* short: refused */
+    assert(smoke_ext_boss_get(0)->x == 8.0f);
+
+    /* Sub 9: the shooter's own number, eight bytes, shelved whole. */
+    pkt[0] = SMOKE_SUB_BOSS_DAMAGE;
+    for(int f = 1; f <= 8; ++f) pkt[f] = 0;
+    assert(smoke_ext_receive(pkt, 9));
+    assert(!smoke_ext_receive(pkt, 8)); /* short: refused */
+    assert(smoke_ext_boss_get(0)->x == 8.0f);
+
+    /* A count of 0 is a valid whole wipe. */
+    pkt[0] = SMOKE_SUB_BOSS_FULL; pkt[1] = 0;
+    assert(smoke_ext_receive(pkt, 2));
+    assert(smoke_ext_boss_count() == 0);
+
     /* update() ages smokes out; a path stays until replaced. */
     n = put_smoke(pkt, 9, SMOKE_STYLE_GROUND, 0, 0, 0, 1, 0, 0, 0, 0, 5, 0, 0);
     assert(smoke_ext_receive(pkt, n) && smoke_ext_count() == 1);
@@ -231,6 +302,7 @@ int main(void) {
     assert(!smoke_ext_negotiated() && smoke_ext_count() == 0);
     assert(smoke_ext_path_count() == 0);
     assert(smoke_ext_turret_count() == 0);
+    assert(smoke_ext_boss_count() == 0);
     assert(!smoke_ext_shot_pop(&sid));
     assert(!smoke_ext_core(&cx, &cy, &cz));
     smoke_ext_set_negotiated(true);
@@ -1662,6 +1734,29 @@ assert "the store stands up in the pie's place" in hud_c4
 assert 'td_store_close();' in hud_c4
 cmake6 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_store.c' in cmake6
+
+# The boss phase: the wire's balls drawn as their parts. The parse rides
+# the main parser, the models sit in the TowerDefense tree, and the
+# wiring is one line each in main.c. The tentacles, the blood, the death
+# burst and the damage numbers wait on their own passes.
+assert '#define SMOKE_SUB_BOSS_FULL 7' in smoke_h2
+assert 'struct smoke_boss {' in smoke_h2
+assert 'void smoke_ext_boss_update(float dt);' in smoke_h2
+assert 'void smoke_ext_boss_render(void);' in smoke_h2
+assert 'case SMOKE_SUB_BOSS_FULL: return parse_boss_full(data + 1, len - 1);' in smoke_c2
+assert 'case SMOKE_SUB_BOSS_MOVE: return parse_boss_move(data + 1, len - 1);' in smoke_c2
+assert 'case SMOKE_SUB_BOSS_DAMAGE: return parse_boss_damage(data + 1, len - 1);' in smoke_c2
+boss_c = (root / 'src/smoke_ext_boss.c').read_text()
+assert 'TowerDefense/kv6/Player/%s/%s' in boss_c
+assert '"ZombieGrunt1", "ZombieGrunt2", "ZombieGrunt3", "ZombieBoomer",' in boss_c
+assert 'matrix_pointAt(matrix_model, ox, oy, oz);' in boss_c
+assert 'map_object_visible' in boss_c
+assert 'BOSS_RADIUS = 2.8f' in boss_c
+main_c3 = (root / 'src/main.c').read_text()
+assert main_c3.count('smoke_ext_boss_update(PHYSICS_STEP_TIME);') == 1
+assert main_c3.count('smoke_ext_boss_render();') == 1
+cmake7 = (root / 'src/CMakeLists.txt').read_text()
+assert 'smoke_ext_boss.c' in cmake7
 
 # The mode's assets stand under one TowerDefense folder.
 dev4 = (root / 'dev.sh').read_text()
