@@ -58,6 +58,9 @@ extern struct kv6_t model_playerhead;
 extern struct kv6_t model_playertorso;
 extern struct kv6_t model_playertorsoc;
 extern struct kv6_t model_playerarms;
+extern struct kv6_t model_playerupperarm;
+extern struct kv6_t model_playerforearm;
+extern struct kv6_t model_playerhand;
 extern struct kv6_t model_playerleg;
 extern struct kv6_t model_playerlegc;
 

@@ -22,7 +22,7 @@ struct PacketMapStart076 {unsigned int map_size,crc32;char map_name[64];};
 struct PacketMapCached {unsigned char cached;};
 void* compressed_chunk_data; int compressed_chunk_data_size,compressed_chunk_data_offset,compressed_chunk_data_estimate;
 int network_logged_in,network_map_transfer,network_map_transfer_end,network_map_cached,camera_mode,resets,sends,seen_cached, seeking,cache_file;
-void flashlight_ext_reset_map(void){resets++;} void player_outfit_ext_reset_map(void){} int demo_is_seeking(void){return seeking;}
+void flashlight_ext_reset_map(void){resets++;} void vr_presence_ext_reset_map(void){} void player_outfit_ext_reset_map(void){} int demo_is_seeking(void){return seeking;}
 void teamplay_reset_map(void){} void lighting_flashlight_reset(void){} void player_clear_corpses(void){} void bloodmarks_clear(void){} void damagenumbers_clear(void){}
 int file_exists(const char* f){(void)f;return cache_file;} void* file_load_sized(const char* f,size_t* n){(void)f;*n=0;return NULL;}
 void map_vxl_load(void* p,size_t n){(void)p;(void)n;assert(0);} void chunk_rebuild_all(void){assert(0);}

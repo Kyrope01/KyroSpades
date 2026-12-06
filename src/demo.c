@@ -17,6 +17,7 @@
 #endif
 
 #include "demo.h"
+#include "vr_presence_ext.h"
 #include "file.h"
 #include "window.h"
 #include "network.h"
@@ -418,6 +419,7 @@ bool demo_playback_open(const char* filename) {
 
 void demo_playback_close(void) {
     teamplay_reset_connection();
+    vr_presence_ext_reset_connection();
     free_packets();
     memset(&DemoPlaybackState, 0, sizeof(DemoPlaybackState));
     demo_seeking = false;
@@ -545,6 +547,8 @@ static int demo_reset_world(float time) {
     chunk_rebuild_all();
     player_init();
     teamplay_reset_connection();
+    /* A backward seek skips MapStart, so its resets happen here. */
+    vr_presence_ext_reset_map();
     /* The Time is per map, so a seek replays it from the packets. */
     daytime_weather_reset_world();
 
