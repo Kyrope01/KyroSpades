@@ -287,6 +287,7 @@ void config_save() {
 
         config_sets("client", "name", settings.name);
         config_sets("client", "last_address", settings.last_address);
+        config_sets("client", "towerdefense_dir", settings.towerdefense_dir);
         /* xres/yres mean "the size of the window when it is NOT fullscreen", so
            persist the windowed size rather than settings.window_width/height:
            those track the LIVE drawable, which is the monitor's resolution while
@@ -530,6 +531,7 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.chat_mention_g, chat_mention_g, max(0, min(255, atoi(value))));
                 IMPORT_SETTING(settings.chat_mention_b, chat_mention_b, max(0, min(255, atoi(value))));
                 IMPORT_SETTING_STR(settings.last_address, last_address);
+                IMPORT_SETTING_STR(settings.towerdefense_dir, towerdefense_dir);
                 IMPORT_SETTING(settings.bg_tile, bg_tile, atoi(value));
                 IMPORT_SETTING(settings.show_names_in_spec, show_names_in_spec, atoi(value));
                 IMPORT_SETTING(settings.esp_in_spec, esp_in_spec, atoi(value));

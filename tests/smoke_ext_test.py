@@ -2507,3 +2507,38 @@ assert 'resources/kv6/TowerDefense/' not in gitignore3
 for d in (root / 'resources' / 'TowerDefense').rglob('*'):
     if d.is_dir() and not any(d.iterdir()):
         assert (d / '.gitkeep').exists(), str(d)
+
+
+# The mode's own home screen and the repo's news tiles: the sidebar gains a
+# Tower Defense (beta) tile between Aim Trainer and Settings; the screen it
+# opens lists the course's maps with their best waves out of the server's
+# own record book, holds the friend code for the coop to come and leaves the
+# public games list empty until its endpoint exists. The news strip reads
+# news.json out of the game folder - caption, color, tile size and position
+# (the array's order) - instead of the defunct aos.party endpoint.
+hud_c5 = (root / 'src/hud.c').read_text()
+assert 'hud_nav_button(ctx, &hud_towerdefense, "Tower Defense (beta)")' in hud_c5
+assert 'struct hud hud_towerdefense = {' in hud_c5
+assert 'server_c("aos://16777373:32890", "Tower Defense", 0)' not in hud_c5
+assert 'server_c("aos://16777343:32890", "Tower Defense", 0)' in hud_c5
+assert 'towerdefense_scores.txt' in hud_c5
+assert 'Termina_FieldsTD' in hud_c5
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c5
+assert 'towerdefense_coop_url' in hud_c5
+assert 'towerdefense_scan_maps' in hud_c5
+assert 'hud_serverlist_load_news' in hud_c5
+assert 'file_load_sized("news.json"' in hud_c5
+assert 'request_news' not in hud_c5
+assert 'http://aos.party' not in hud_c5
+hud_h2 = (root / 'src/hud.h').read_text()
+assert 'extern struct hud hud_towerdefense;' in hud_h2
+config_h2 = (root / 'src/config.h').read_text()
+assert 'char towerdefense_dir[256];' in config_h2
+config_c2 = (root / 'src/config.c').read_text()
+assert 'towerdefense_dir' in config_c2
+assert hud_c5.count('hud_towerdefense_init') >= 2
+dev5 = (root / 'dev.sh').read_text()
+assert 'resources/news.json' in dev5
+news_json = (root / 'resources' / 'news.json').read_text()
+assert '"caption"' in news_json
+assert '"color"' in news_json

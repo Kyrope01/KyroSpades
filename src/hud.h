@@ -83,6 +83,7 @@ extern struct hud hud_skins;
 extern struct hud hud_macros;
 extern struct hud hud_recording;
 extern struct hud hud_replay;
+extern struct hud hud_towerdefense;
 
 extern struct hud* hud_active;
 extern struct window_instance* hud_window;

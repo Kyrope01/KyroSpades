@@ -97,6 +97,7 @@ struct hud { int unused; };
 static struct hud hud_ingame, hud_serverlist, hud_settings, hud_controls;
 static struct hud hud_skins, hud_macros, hud_recording, hud_replay;
 static struct hud hud_demolist, hud_chatlog;
+static struct hud hud_towerdefense;
 static struct hud* hud_active = &hud_serverlist;
 
 static int network_connected = 0;

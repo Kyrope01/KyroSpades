@@ -198,10 +198,12 @@ void hud_init() {
         hud_macros.ctx = malloc(sizeof(mu_Context));
         hud_recording.ctx = malloc(sizeof(mu_Context));
         hud_replay.ctx = malloc(sizeof(mu_Context));
+        hud_towerdefense.ctx = malloc(sizeof(mu_Context));
 
         if(!hud_serverlist.ctx || !hud_settings.ctx || !hud_controls.ctx ||
            !hud_chatlog.ctx || !hud_demolist.ctx || !hud_skins.ctx ||
-           !hud_macros.ctx || !hud_recording.ctx || !hud_replay.ctx) {
+           !hud_macros.ctx || !hud_recording.ctx || !hud_replay.ctx ||
+           !hud_towerdefense.ctx) {
                 log_error("hud_init: failed to allocate microui contexts");
                 free(hud_serverlist.ctx);
                 free(hud_settings.ctx);
@@ -212,9 +214,11 @@ void hud_init() {
                 free(hud_macros.ctx);
                 free(hud_recording.ctx);
                 free(hud_replay.ctx);
+                free(hud_towerdefense.ctx);
                 hud_serverlist.ctx = hud_settings.ctx = hud_controls.ctx = NULL;
                 hud_chatlog.ctx = hud_demolist.ctx = hud_skins.ctx = NULL;
                 hud_macros.ctx = hud_recording.ctx = hud_replay.ctx = NULL;
+                hud_towerdefense.ctx = NULL;
                 return;
         }
 
@@ -5597,7 +5601,6 @@ struct hud hud_ingame = {
 
 static http_t* request_serverlist = NULL;
 static http_t* request_version = NULL;
-static http_t* request_news = NULL;
 static int server_count = 0;
 static int player_count = 0;
 static struct serverlist_entry* serverlist;
@@ -5655,8 +5658,65 @@ static void hud_serverlist_clear_news(void) {
         serverlist_news_exists = 0;
 }
 
+/* The news tiles ride a plain file in the game's own folder now, not the
+   defunct aos.party endpoint: news.json, one JSON array in the same shape
+   the old service served. Each object carries the caption to display
+   (caption), the link a click follows (url - an aos:// address joins that
+   server, anything else opens in the browser), the tile's width factor
+   (tilesize), the caption's color (color) and an optional base64 PNG
+   (image); the array's order is the tiles' left-to-right position. */
+static void hud_serverlist_load_news(void) {
+        size_t size = 0;
+        unsigned char* data = file_load_sized("news.json", &size);
+        if(!data)
+                return;
+
+        JSON_Value* js = json_parse_string((char*)data);
+        JSON_Array* news = json_value_get_array(js);
+        int news_entries = json_array_get_count(news);
+        if(!js || !news || news_entries < 1) {
+                json_value_free(js);
+                free(data);
+                return;
+        }
+
+        hud_serverlist_clear_news();
+        struct serverlist_news_entry* current = &serverlist_news;
+
+        for(int k = 0; k < news_entries; k++) {
+                JSON_Object* s = json_array_get_object(news, k);
+                if(json_object_get_string(s, "caption"))
+                        strncpy(current->caption, json_object_get_string(s, "caption"), sizeof(current->caption) - 1);
+                if(json_object_get_string(s, "url"))
+                        strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
+                current->tile_size = json_object_get_number(s, "tilesize");
+                current->color = json_object_get_number(s, "color");
+                if(json_object_get_string(s, "image")) {
+                        char* img = (char*)json_object_get_string(s, "image");
+                        int img_size = base64_decode(img, strlen(img));
+                        unsigned char* buffer = NULL;
+                        unsigned width = 0, height = 0;
+                        unsigned err = img_size > 0
+                                ? lodepng_decode32(&buffer, &width, &height, (const unsigned char*)img, (size_t)img_size)
+                                : 1;
+                        if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
+                                texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
+                                texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
+                        } else {
+                                free(buffer);
+                        }
+                }
+                current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
+                if(k < news_entries - 1 && !current->next) break;
+                current = current->next;
+        }
+
+        json_value_free(js);
+        free(data);
+        serverlist_news_exists = 1;
+}
+
 void hud_deinit(void) {
-        if(request_news) http_release(request_news);
         if(request_serverlist) http_release(request_serverlist);
 #ifdef JENKINS_BUILD
         if(request_version) http_release(request_version);
@@ -5673,6 +5733,7 @@ void hud_deinit(void) {
         free(hud_macros.ctx);
         free(hud_recording.ctx);
         free(hud_replay.ctx);
+        free(hud_towerdefense.ctx);
 }
 
 static char serverlist_input[128];
@@ -5734,12 +5795,10 @@ static void hud_serverlist_init() {
                 serverlist_checked_for_updates = 1;
         }
 #endif
-#ifndef OS_IOS
-        /* The aos.party news endpoint is defunct; skip it on iOS. Other
-           platforms keep the request (it fails gracefully if the host is gone). */
+        /* The news tiles come from the game's own folder now, a file the
+           repo ships: nothing leaves the machine for them anymore. */
         if(!serverlist_news_exists)
-                request_news = http_get("http://aos.party/bs/news/", NULL);
-#endif
+                hud_serverlist_load_news();
 
         serverlist_con_established = request_serverlist != NULL;
         memcpy(serverlist_input, settings.last_address, sizeof settings.last_address);
@@ -6037,6 +6096,7 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
                 hud_nav_button(ctx, &hud_serverlist, "Servers");
                 if(mu_button(ctx, "Aim Trainer"))
                         aimtrainer_requested = true;
+                hud_nav_button(ctx, &hud_towerdefense, "Tower Defense (beta)");
         }
         if(aimtrainer_active() && mu_button(ctx, "Resume training")) {
                 show_exit = 0;
@@ -6510,60 +6570,6 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_end_window(ctx);
         }
 
-        if(request_news) {
-                switch(http_process(request_news)) {
-                        case HTTP_STATUS_PENDING:
-                                break;
-                        case HTTP_STATUS_COMPLETED: {
-                                JSON_Value* js = json_parse_string(request_news->response_data);
-                                JSON_Array* news = json_value_get_array(js);
-                                int news_entries = json_array_get_count(news);
-
-                                hud_serverlist_clear_news();
-                                struct serverlist_news_entry* current = &serverlist_news;
-
-                                for(int k = 0; k < news_entries; k++) {
-                                        JSON_Object* s = json_array_get_object(news, k);
-                                        if(json_object_get_string(s, "caption"))
-                                                strncpy(current->caption, json_object_get_string(s, "caption"), sizeof(current->caption) - 1);
-                                        if(json_object_get_string(s, "url"))
-                                                strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
-                                        current->tile_size = json_object_get_number(s, "tilesize");
-                                        current->color = json_object_get_number(s, "color");
-                                        if(json_object_get_string(s, "image")) {
-                                                char* img = (char*)json_object_get_string(s, "image");
-                                                int size = base64_decode(img, strlen(img));
-                                                unsigned char* buffer = NULL;
-                                                unsigned width = 0, height = 0;
-                                                unsigned err = size > 0
-                                                        ? lodepng_decode32(&buffer, &width, &height, (const unsigned char*)img,
-                                                                          (size_t)size)
-                                                        : 1;
-                                                if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
-                                                        texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
-                                                        texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
-                                                } else {
-                                                        free(buffer);
-                                                }
-                                        }
-                                        current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
-                                        if(k < news_entries - 1 && !current->next) break;
-                                        current = current->next;
-                                }
-
-                                json_value_free(js);
-                                http_release(request_news);
-                                serverlist_news_exists = 1;
-                                request_news = NULL;
-                                break;
-                        }
-                        case HTTP_STATUS_FAILED:
-                                http_release(request_news);
-                                request_news = NULL;
-                                break;
-                }
-        }
-
 #ifdef JENKINS_BUILD
         if(request_version) {
                 switch(http_process(request_version)) {
@@ -6692,6 +6698,315 @@ struct hud hud_serverlist = {
         NULL,
         hud_serverlist_touch,
         hud_serverlist_ui_images,
+        0,
+        0,
+        NULL,
+        /* render_2D_overlay */ NULL,
+};
+
+/*         HUD_TOWERDEFENSE START        */
+
+/* The mode's own home screen, opened by the sidebar's Tower Defense (beta)
+   tile. The course it plays against is the XRspades training server on
+   127.0.0.1:32890; its maps are the .vxl files of the Maps folder that
+   server runs beside, headed by the built-in Termina Fields course, and
+   its record book is towerdefense_scores.txt, one "mapname wave" line per
+   map - the same book XRspades reads its best waves from. The friend code
+   and the public games list are the coop plumbing: the code only sits in
+   its field for now, and the list stays empty until its lookup endpoint
+   exists. */
+
+#define TOWERDEFENSE_MAX_MAPS 48
+#define TOWERDEFENSE_MAX_SCORES 128
+#define TOWERDEFENSE_MAX_COOP_GAMES 32
+
+static char towerdefense_roster_path[TOWERDEFENSE_MAX_MAPS][256];
+static char towerdefense_roster_name[TOWERDEFENSE_MAX_MAPS][80];
+static int towerdefense_roster_count = 0;
+static int towerdefense_selected = 0;
+static char towerdefense_root[256] = "";
+static char towerdefense_friend_code[24] = "";
+static char towerdefense_score_name[TOWERDEFENSE_MAX_SCORES][80];
+static int towerdefense_score_wave[TOWERDEFENSE_MAX_SCORES];
+static int towerdefense_score_count = 0;
+static char towerdefense_coop_name[TOWERDEFENSE_MAX_COOP_GAMES][48];
+static char towerdefense_coop_code[TOWERDEFENSE_MAX_COOP_GAMES][16];
+static int towerdefense_coop_players[TOWERDEFENSE_MAX_COOP_GAMES];
+static int towerdefense_coop_count = 0;
+/* The public games endpoint arrives with the coop feature; until then the
+   list stays empty and nothing is fetched. */
+static const char* towerdefense_coop_url = NULL;
+static http_t* towerdefense_coop_request = NULL;
+
+/* The short name of a map file: no folder, no suffix - the spelling the
+   server writes into its record book. */
+static void towerdefense_short_name(char* dst, size_t size, const char* path) {
+        const char* name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        snprintf(dst, size, "%s", name);
+        char* dot = strrchr(dst, '.');
+        if(dot)
+                *dot = '\0';
+}
+
+/* Where the training server lives: the one folder that holds both its Maps
+   directory and its record book. An explicit towerdefense_dir setting
+   names it outright; otherwise the game folder itself, then the usual
+   XRspades checkout. */
+static void towerdefense_find_root(void) {
+        towerdefense_root[0] = '\0';
+        const char* candidates[3];
+        int count = 0;
+        if(settings.towerdefense_dir[0])
+                candidates[count++] = settings.towerdefense_dir;
+        candidates[count++] = ".";
+        candidates[count++] = "C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx";
+        for(int k = 0; k < count; k++) {
+                char maps[300];
+                snprintf(maps, sizeof(maps), "%s/Maps", candidates[k]);
+                if(file_dir_exists(maps)) {
+                        snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", candidates[k]);
+                        return;
+                }
+        }
+}
+
+/* The scan walks one folder at a time; the callback's only context beyond
+   its user pointer is the folder being walked, so it rides a static. */
+static const char* towerdefense_scan_dir;
+
+static void towerdefense_roster_cb(const char* name, void* user) {
+        int* count = user;
+        if(*count >= TOWERDEFENSE_MAX_MAPS)
+                return;
+        char lowered[256];
+        snprintf(lowered, sizeof(lowered), "%s", name);
+        for(char* p = lowered; *p; p++)
+                *p = (char)tolower((unsigned char)*p);
+        size_t len = strlen(lowered);
+        if(len < 5 || strcmp(lowered + len - 4, ".vxl"))
+                return;
+        if(!strcmp(lowered, "termina_fieldstd.vxl") || !strcmp(lowered, "title.vxl"))
+                return;
+        snprintf(towerdefense_roster_path[*count], sizeof(towerdefense_roster_path[*count]),
+                 "%s/%s", towerdefense_scan_dir, name);
+        towerdefense_short_name(towerdefense_roster_name[*count],
+                                sizeof(towerdefense_roster_name[*count]), name);
+        (*count)++;
+}
+
+static void towerdefense_scan_maps(void) {
+        towerdefense_roster_count = 0;
+        if(!towerdefense_root[0])
+                return;
+        char maps[300];
+        snprintf(maps, sizeof(maps), "%s/Maps", towerdefense_root);
+        towerdefense_scan_dir = maps;
+        file_dir_list(maps, towerdefense_roster_cb, &towerdefense_roster_count);
+        /* alphabetical, the order XRspades lists them in */
+        for(int i = 1; i < towerdefense_roster_count; i++) {
+                char path[256];
+                char name[80];
+                memcpy(path, towerdefense_roster_path[i], sizeof(path));
+                memcpy(name, towerdefense_roster_name[i], sizeof(name));
+                int j = i - 1;
+                while(j >= 0 && strcmp(towerdefense_roster_name[j], name) > 0) {
+                        memcpy(towerdefense_roster_path[j + 1], towerdefense_roster_path[j], sizeof(path));
+                        memcpy(towerdefense_roster_name[j + 1], towerdefense_roster_name[j], sizeof(name));
+                        j--;
+                }
+                memcpy(towerdefense_roster_path[j + 1], path, sizeof(path));
+                memcpy(towerdefense_roster_name[j + 1], name, sizeof(name));
+        }
+}
+
+static void towerdefense_scan_scores(void) {
+        towerdefense_score_count = 0;
+        char path[300];
+        if(towerdefense_root[0])
+                snprintf(path, sizeof(path), "%s/towerdefense_scores.txt", towerdefense_root);
+        else
+                snprintf(path, sizeof(path), "towerdefense_scores.txt");
+        size_t size = 0;
+        unsigned char* data = file_load_sized(path, &size);
+        if(!data)
+                return;
+        char* line = (char*)data;
+        while(line && towerdefense_score_count < TOWERDEFENSE_MAX_SCORES) {
+                char* end = strchr(line, '\n');
+                if(end)
+                        *end = '\0';
+                char* hash = strchr(line, '#');
+                if(hash)
+                        *hash = '\0';
+                char name[80] = "";
+                int wave = -1;
+                if(sscanf(line, "%79s %d", name, &wave) == 2 && name[0] && wave >= 0) {
+                        snprintf(towerdefense_score_name[towerdefense_score_count],
+                                 sizeof(towerdefense_score_name[towerdefense_score_count]), "%s", name);
+                        towerdefense_score_wave[towerdefense_score_count] = wave;
+                        towerdefense_score_count++;
+                }
+                line = end ? end + 1 : NULL;
+        }
+        free(data);
+}
+
+/* The best wave a map stood: the record book's key is the map's short
+   name, and the built-in course keeps its waves under Termina_FieldsTD. */
+static int towerdefense_best_wave(const char* map) {
+        const char* key = map && map[0] ? map : "Termina_FieldsTD";
+        for(int k = 0; k < towerdefense_score_count; k++)
+                if(!strcmp(towerdefense_score_name[k], key))
+                        return towerdefense_score_wave[k];
+        return -1;
+}
+
+/* The public games list: polled in the render pass like the server list,
+   parsed into the roster above. Stays empty while no endpoint is set. */
+static void towerdefense_coop_poll(void) {
+        if(!towerdefense_coop_request)
+                return;
+        switch(http_process(towerdefense_coop_request)) {
+                case HTTP_STATUS_PENDING:
+                        break;
+                case HTTP_STATUS_COMPLETED: {
+                        JSON_Value* js = json_parse_string(towerdefense_coop_request->response_data);
+                        JSON_Array* games = json_value_get_array(js);
+                        int entries = json_array_get_count(games);
+                        towerdefense_coop_count = 0;
+                        for(int k = 0; k < entries && towerdefense_coop_count < TOWERDEFENSE_MAX_COOP_GAMES; k++) {
+                                JSON_Object* g = json_array_get_object(games, k);
+                                const char* name = json_object_get_string(g, "name");
+                                const char* code = json_object_get_string(g, "code");
+                                if(!name || !code)
+                                        continue;
+                                snprintf(towerdefense_coop_name[towerdefense_coop_count],
+                                         sizeof(towerdefense_coop_name[towerdefense_coop_count]), "%s", name);
+                                snprintf(towerdefense_coop_code[towerdefense_coop_count],
+                                         sizeof(towerdefense_coop_code[towerdefense_coop_count]), "%s", code);
+                                towerdefense_coop_players[towerdefense_coop_count] = (int)json_object_get_number(g, "players");
+                                towerdefense_coop_count++;
+                        }
+                        json_value_free(js);
+                        http_release(towerdefense_coop_request);
+                        towerdefense_coop_request = NULL;
+                        break;
+                }
+                case HTTP_STATUS_FAILED:
+                        http_release(towerdefense_coop_request);
+                        towerdefense_coop_request = NULL;
+                        break;
+        }
+}
+
+static void hud_towerdefense_init() {
+        window_title(NULL);
+        window_mousemode(WINDOW_CURSOR_ENABLED);
+        towerdefense_find_root();
+        towerdefense_scan_maps();
+        towerdefense_scan_scores();
+        if(towerdefense_selected > towerdefense_roster_count)
+                towerdefense_selected = 0;
+        if(towerdefense_coop_url && !towerdefense_coop_request) {
+                towerdefense_coop_count = 0;
+                towerdefense_coop_request = http_get(towerdefense_coop_url, NULL);
+        }
+}
+
+static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley) {
+        hud_common_render(ctx);
+
+        towerdefense_coop_poll();
+
+        mu_Rect frame = mu_rect(0, 0, settings.window_width, settings.window_height);
+        if(mu_begin_window_ex(ctx, "TowerDefense", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
+                mu_Container* cnt = mu_get_current_container(ctx);
+                cnt->rect = frame;
+
+                hud_common_sidebar(ctx, scalex, scaley);
+
+                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
+                mu_begin_panel(ctx, "Content");
+                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
+
+                int start_w = ctx->text_width(ctx->style->font, "Start", 0) * 2.0F;
+                mu_layout_row(ctx, 2, (int[]) {-1, -start_w}, 0);
+                mu_button_ex(ctx, "Hold your ground against endless waves of zombies.", 0, MU_OPT_NOINTERACT);
+                if(mu_button_ex(ctx, "Start", 0, MU_OPT_ALIGNRIGHT))
+                        server_c("aos://16777343:32890", "Tower Defense", 0);
+
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                mu_begin_panel(ctx, "Maps");
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                for(int i = 0; i <= towerdefense_roster_count; i++) {
+                        const char* name = i ? towerdefense_roster_name[i - 1] : "Termina Fields";
+                        int wave = towerdefense_best_wave(i ? towerdefense_roster_name[i - 1] : "");
+                        char caption[160];
+                        if(wave >= 0)
+                                snprintf(caption, sizeof(caption), "%s   (best wave %d)", name, wave);
+                        else
+                                snprintf(caption, sizeof(caption), "%s   - no wave survived yet", name);
+                        if(i == towerdefense_selected) {
+                                mu_Color old_button_bg = ctx->style->colors[MU_COLOR_BUTTON];
+                                ctx->style->colors[MU_COLOR_BUTTON] = ctx->style->colors[MU_COLOR_BORDER];
+                                mu_button_ex(ctx, caption, 0, MU_OPT_NOINTERACT);
+                                ctx->style->colors[MU_COLOR_BUTTON] = old_button_bg;
+                        } else if(mu_button(ctx, caption)) {
+                                towerdefense_selected = i;
+                        }
+                }
+                mu_end_panel(ctx);
+
+                /* the coop invite code: the field only holds it for now,
+                   the feature that spends it arrives later */
+                int code_w = ctx->text_width(ctx->style->font, "Friend code:", 0) * 2.0F;
+                mu_layout_row(ctx, 2, (int[]) {-code_w, -1}, 0);
+                mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
+                hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0);
+
+                mu_layout_row(ctx, 1, (int[]) {-1}, -1);
+                mu_begin_panel(ctx, "Public games");
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                if(!towerdefense_coop_count) {
+                        mu_button_ex(ctx, "No public games right now.", 0,
+                                     MU_OPT_NOFRAME | MU_OPT_ALIGNCENTER | MU_OPT_NOINTERACT);
+                }
+                for(int i = 0; i < towerdefense_coop_count; i++) {
+                        char caption[96];
+                        snprintf(caption, sizeof(caption), "%s   [%s]   %d player%s",
+                                 towerdefense_coop_name[i], towerdefense_coop_code[i],
+                                 towerdefense_coop_players[i], towerdefense_coop_players[i] == 1 ? "" : "s");
+                        mu_button_ex(ctx, caption, 0, MU_OPT_NOINTERACT);
+                }
+                mu_end_panel(ctx);
+
+                mu_end_panel(ctx);
+
+                mu_paint_reset(ctx);
+                mu_end_window(ctx);
+        }
+}
+
+static void hud_towerdefense_keyboard(int key, int action, int mods, int internal) {
+        (void)key; (void)action; (void)mods; (void)internal;
+}
+
+static void hud_towerdefense_touch(void* finger, int action, float x, float y, float dx, float dy) {
+        (void)finger; (void)action; (void)dx; (void)dy;
+        window_setmouseloc(x, y);
+}
+
+struct hud hud_towerdefense = {
+        hud_towerdefense_init,
+        NULL,
+        hud_towerdefense_render,
+        hud_towerdefense_keyboard,
+        NULL,
+        NULL,
+        NULL,
+        hud_towerdefense_touch,
+        NULL,
         0,
         0,
         NULL,

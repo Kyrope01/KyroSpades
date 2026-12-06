@@ -37,6 +37,7 @@ extern int settings_windowed_width, settings_windowed_height;
 extern struct RENDER_OPTIONS {
         char name[16];
         char last_address[128];
+        char towerdefense_dir[256];
         int ambient_occlusion;
         float render_distance;
         int window_width;
