@@ -45,6 +45,12 @@ struct entity_system grenades;
 static struct kv6_t grenade_acid_model, grenade_head_model;
 static bool grenade_models_tried = false;
 
+/* The spit's own splash: the set's impact sample, loaded once. A
+   file the folder does not ship stays an empty buffer, and an empty
+   buffer never plays: a missing sample is silence, never a crash. */
+static struct Sound_wav grenade_acid_sound;
+static bool grenade_sounds_tried = false;
+
 static struct kv6_t* grenade_face(const struct Grenade* g) {
 	if(!grenade_models_tried) {
 		grenade_models_tried = true;
@@ -201,10 +207,25 @@ bool grenade_update_single(void* obj, void* user) {
 
 	if(window_time() - g->created > g->fuse_length) {
 		/* The acid lands as a pool, never a crater: no burst, no
-		   thud, no flash - the wire paints the ground and its beds
-		   of vapour on its own. */
-		if(g->acid)
+		   flash - the wire paints the ground and its beds of vapour
+		   on its own. The spit lands quiet, except the impact sound
+		   its own pak provides: the sound of steel would imply
+		   powder that is not there. */
+		if(g->acid) {
+			if(!grenade_sounds_tried) {
+				grenade_sounds_tried = true;
+				sound_load(&grenade_acid_sound, "TowerDefense/wav/AcidSpitImpact.wav", 8.0f, 96.0f);
+			}
+			sound_create(SOUND_WORLD, &grenade_acid_sound, g->pos.x, g->pos.y, g->pos.z);
 			return true;
+		}
+
+		/* The fury's thrown head ends in the grenade's whole show,
+		   plus a small plume of black smoke over it first - dark and
+		   brief, emitted once at the burst and left to rise. The
+		   burst below covers the rest, the way any grenade's does. */
+		if(g->head)
+			particle_create_smoke(0x0F0F0D, g->pos.x, g->pos.y + 0.5F, g->pos.z, 0.55F, 6);
 
 		sound_create(SOUND_WORLD, grenade_inwater(g) ? &sound_explode_water : &sound_explode, g->pos.x, g->pos.y,
 					 g->pos.z);

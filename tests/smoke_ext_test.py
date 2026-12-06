@@ -1954,6 +1954,484 @@ assert main_c3.count('smoke_ext_boss_render();') == 1
 cmake7 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_boss.c' in cmake7
 
+# The boss's own passes ride the same module: the tentacles grow out
+# of the wire ids the way XRSpades seeds its pulses, tinted with the
+# Boomer's own reds; the two seekers aim at the near local player;
+# and the blood pours while it rolls and gushes when the wire's hp
+# falls. Compile the module against stub headers and recorders, then
+# check the chain's seats, the fury blink, the seekers' gate and the
+# blood's paces.
+with tempfile.TemporaryDirectory() as d:
+    stub = Path(d) / 'stub'
+    stub.mkdir()
+    (stub / 'common.h').write_text(
+        '#ifndef COMMON_H\n#define COMMON_H\n'
+        '#define min(a, b) ((a) < (b) ? (a) : (b))\n'
+        '#define max(a, b) ((a) > (b) ? (a) : (b))\n'
+        '#define rgba(r, g, b, a) ((((unsigned)(a) & 0xFFU) << 24) | (((unsigned)(b) & 0xFFU) << 16) \\\n'
+        '                        | (((unsigned)(g) & 0xFFU) << 8) | ((unsigned)(r) & 0xFFU))\n'
+        '#endif\n')
+    (stub / 'map.h').write_text(
+        '#ifndef MAP_H\n#define MAP_H\n'
+        '#include <stdbool.h>\n'
+        'int map_object_visible(float x, float y, float z);\n'
+        '#endif\n')
+    (stub / 'matrix.h').write_text(
+        '#ifndef MATRIX_H\n#define MATRIX_H\n'
+        'typedef float mat4[16];\n'
+        'extern mat4 matrix_model;\n'
+        'void matrix_push(mat4 m);\n'
+        'void matrix_pop(mat4 m);\n'
+        'void matrix_translate(mat4 m, float x, float y, float z);\n'
+        'void matrix_rotate(mat4 m, float angle, float x, float y, float z);\n'
+        'void matrix_pointAt(mat4 m, float dx, float dy, float dz);\n'
+        'void matrix_upload(void);\n'
+        'void matrix_scale3(mat4 m, float s);\n'
+        '#endif\n')
+    (stub / 'model.h').write_text(
+        '#ifndef MODEL_H\n#define MODEL_H\n'
+        '#include <stdint.h>\n'
+        'struct kv6_voxel { uint16_t x, y, z; uint8_t visfaces; uint32_t color; };\n'
+        'struct kv6_t { uint16_t xsiz, ysiz, zsiz; float xpiv, ypiv, zpiv; float scale; '
+        'int voxel_count; struct kv6_voxel* voxels; };\n'
+        'int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale);\n'
+        'void kv6_render(struct kv6_t* kv6, unsigned char team);\n'
+        'void kv6_calclight(int x, int y, int z);\n'
+        '#endif\n')
+    (stub / 'particle.h').write_text(
+        '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
+        'void particle_create(unsigned int color, float x, float y, float z, float velocity, '
+        'float velocity_y, int amount, float min_size, float max_size);\n'
+        '#endif\n')
+    (stub / 'player.h').write_text(
+        '#ifndef PLAYER_H\n#define PLAYER_H\n'
+        'struct Position { float x, y, z; };\n'
+        'struct Player { unsigned char alive, connected; '
+        'struct { struct Position eye; } physics; };\n'
+        'extern struct Player players[256];\n'
+        'extern unsigned char local_player_id;\n'
+        '#endif\n')
+    harness = r'''
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "smoke_ext.h"
+#include "common.h"
+#include "map.h"
+#include "matrix.h"
+#include "model.h"
+#include "particle.h"
+#include "player.h"
+
+/* The recorders stand in for the engine: the transforms remember
+   their arguments, every load stands a small model up, and
+   kv6_render snapshots each model and the seat it drew at. */
+mat4 matrix_model;
+static int pushes, pops;
+static float last_tx, last_ty, last_tz;
+void matrix_push(mat4 m) { (void)m; pushes++; }
+void matrix_pop(mat4 m) { (void)m; pops++; }
+void matrix_translate(mat4 m, float x, float y, float z) { (void)m; last_tx = x; last_ty = y; last_tz = z; }
+void matrix_rotate(mat4 m, float angle, float x, float y, float z) { (void)m; (void)angle; (void)x; (void)y; (void)z; }
+void matrix_pointAt(mat4 m, float x, float y, float z) { (void)m; (void)x; (void)y; (void)z; }
+void matrix_upload(void) {}
+static float scales[80];
+static int scale_calls;
+void matrix_scale3(mat4 m, float s) { (void)m; if(scale_calls < 80) scales[scale_calls] = s; scale_calls++; }
+int map_object_visible(float x, float y, float z) { (void)x; (void)y; (void)z; return 1; }
+
+/* Every load stands the same two-voxel model up: the boss outfits for
+   the pieces, and the two tentacle copies, told apart by name. */
+static int reloads;
+static struct kv6_t* tent_a;
+static struct kv6_t* tent_b;
+int kv6_reload(struct kv6_t* kv6, const char* path, float orig_scale) {
+    (void)path;
+    kv6->xsiz = 12; kv6->ysiz = 24; kv6->zsiz = 20;
+    kv6->scale = orig_scale;
+    kv6->xpiv = 6.0F; kv6->ypiv = 12.0F; kv6->zpiv = 10.0F;
+    kv6->voxel_count = 2;
+    kv6->voxels = malloc(sizeof(struct kv6_voxel) * 2);
+    assert(kv6->voxels);
+    kv6->voxels[0].x = 0; kv6->voxels[0].y = 0; kv6->voxels[0].z = 0;
+    kv6->voxels[0].visfaces = 0x3F; kv6->voxels[0].color = 0x80040404U;
+    kv6->voxels[1].x = 2; kv6->voxels[1].y = 2; kv6->voxels[1].z = 9;
+    kv6->voxels[1].visfaces = 0x3F; kv6->voxels[1].color = 0x80d4d4d4U;
+    if(strstr(path, "Tentacle") != NULL) {
+        if(!tent_a) tent_a = kv6;
+        else if(!tent_b) tent_b = kv6;
+    }
+    reloads++;
+    return 0;
+}
+
+static int render_calls;
+static struct kv6_t* render_model[80];
+static float render_x[80], render_y[80], render_z[80];
+void kv6_render(struct kv6_t* kv6, unsigned char team) {
+    (void)team;
+    assert(render_calls < 80);
+    render_model[render_calls] = kv6;
+    render_x[render_calls] = last_tx;
+    render_y[render_calls] = last_ty;
+    render_z[render_calls] = last_tz;
+    render_calls++;
+}
+void kv6_calclight(int x, int y, int z) { (void)x; (void)y; (void)z; }
+
+/* The blood's recorder: every drop's colour, seat and shape. */
+static int particle_calls;
+static unsigned int part_color;
+static float part_x, part_y, part_z, part_vel, part_vy, part_min, part_max;
+void particle_create(unsigned int color, float x, float y, float z, float velocity, float velocity_y,
+                     int amount, float min_size, float max_size) {
+    (void)amount;
+    particle_calls++;
+    part_color = color;
+    part_x = x; part_y = y; part_z = z;
+    part_vel = velocity; part_vy = velocity_y;
+    part_min = min_size; part_max = max_size;
+}
+
+struct Player players[256];
+unsigned char local_player_id = 0;
+
+/* The module's own dice, mirrored: the xorshift the pulses keep. */
+static unsigned int xs(unsigned int* s) {
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    return *s;
+}
+
+int main(void) {
+    const float TAU = 6.28318530718f;
+    uint8_t pkt[1024];
+
+    /* Nothing on the wire: nothing draws. */
+    smoke_ext_boss_update(1.0F);
+    smoke_ext_boss_render();
+    assert(render_calls == 0 && particle_calls == 0);
+    smoke_ext_set_negotiated(true);
+
+    /* One live arm on a still ball (roll 0): the tentacle the arm
+       grows pulses on its own seeded beat out of the sunk centre. */
+    size_t m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_FULL;
+    pkt[m++] = 1;
+    pkt[m++] = 3;                 /* id 3 */
+    pkt[m++] = 32; pkt[m++] = 0;  /* x: 4 blocks */
+    pkt[m++] = 16; pkt[m++] = 0;  /* y: 2 blocks */
+    pkt[m++] = 24;                /* z: 6 blocks -> client y 57 */
+    pkt[m++] = 32;                /* yaw: pack 32 */
+    pkt[m++] = 0;                 /* roll 0: no spin, no pour */
+    pkt[m++] = 0;                 /* no fury, no chase */
+    pkt[m++] = 50; pkt[m++] = 0;  /* hp */
+    pkt[m++] = 50; pkt[m++] = 0;  /* hp_max */
+    pkt[m++] = 1;                 /* one piece */
+    pkt[m++] = 0x05;              /* variant 0, part 2 (Arm), alive */
+    pkt[m++] = 64;                /* theta: pack 64 = pi/2 */
+    pkt[m++] = 127;               /* phi: about the equator */
+    pkt[m++] = 0;                 /* orient */
+    assert(smoke_ext_receive(pkt, m));
+
+    /* the pulse the arm's tentacle keeps: the same seed the module
+       draws, aged onto the pulse's own swell (u = 0.05) */
+    unsigned int s = 0x9E3779B9u * 3u + 0x85EBCA6Bu;
+    const float period = 8.0f + (float)(xs(&s) >> 8) * (7.0f / 16777216.0f);
+    const float phase = (float)(xs(&s) >> 8) * (1.0f / 16777216.0f);
+    const float bow_a = (float)(xs(&s) >> 8) * (TAU / 16777216.0f);
+    const float age = (1.0f + 0.05f - phase) * period;
+    float aged = 0.0f;
+    while(aged < age) {
+        const float step = age - aged > 0.1f ? 0.1f : age - aged;
+        smoke_ext_boss_update(step);
+        aged += step;
+    }
+    smoke_ext_boss_render();
+
+    /* The loads: fifty-four outfit parts, then the two tinted
+       tentacle copies. The kv6 ships neutral greys; the copies wear
+       the Boomer's own red and dim red, each voxel's alpha byte
+       kept, and the pivots stand on the measured box centre - the
+       two voxels at (0,0,0) and (2,2,9) box to (1, 4.5, 1) in the
+       model's own axes (the file's z the model's y, its y the z). */
+    assert(reloads == 56);
+    assert(tent_a && tent_b && tent_a != tent_b);
+    assert(tent_a->voxels[0].color == 0x80FF2020U);
+    assert(tent_a->voxels[1].color == 0x80FF2020U);
+    assert(tent_b->voxels[0].color == 0x808F1010U);
+    assert(tent_b->voxels[1].color == 0x808F1010U);
+    assert(tent_a->xpiv == 1.0f && tent_a->zpiv == 4.5f && tent_a->ypiv == 1.0f);
+    assert(tent_b->xpiv == 1.0f && tent_b->zpiv == 4.5f && tent_b->ypiv == 1.0f);
+
+    /* the chain: the harness mirrors the module's own arithmetic -
+       the bearing, the seeded bow, the strand, the grown share - and
+       counts and seats the segments it should draw */
+    const float theta = 64.0f * (TAU / 256.0f);
+    const float phi = (127.0f * (180.0f / 255.0f) - 90.0f) * (TAU / 360.0f);
+    const float st = sinf(theta), ct = cosf(theta);
+    const float cp = cosf(phi), sp = sinf(phi);
+    const float dx = st * cp, dy = sp, dz = ct * cp;
+    const float limb_len = 20.0f * 0.1f; /* the stub's zsiz at the parts' scale */
+    const float strand = 2.8f + limb_len;
+    float b1x = dz, b1y = 0.0f, b1z = -dx;
+    float b1l2 = b1x * b1x + b1y * b1y + b1z * b1z;
+    if(b1l2 < 0.001f) { b1x = 1.0f; b1l2 = 1.0f; }
+    const float b1l = sqrtf(b1l2);
+    b1x /= b1l; b1z /= b1l;
+    const float b2x = dy * b1z - dz * b1y, b2y = dz * b1x - dx * b1z, b2z = dx * b1y - dy * b1x;
+    const float b2l = sqrtf(b2x * b2x + b2y * b2y + b2z * b2z);
+    const float bwd = b2l > 0.0001f ? b2l : 1.0f;
+    const float bc = cosf(bow_a) * 0.35f / bwd, bs = sinf(bow_a) * 0.35f / bwd;
+    const float bwx = b1x * bc + b2x * bs, bwy = b1y * bc + b2y * bs, bwz = b1z * bc + b2z * bs;
+    const int n = (int)(strand / 0.25f + 0.5f) > 16 ? 16
+        : ((int)(strand / 0.25f + 0.5f) < 6 ? 6 : (int)(strand / 0.25f + 0.5f));
+    float u = fmodf(age / period + phase, 1.0f);
+    if(u < 0.0f) u += 1.0f;
+    const float g = u >= 0.22f ? 0.0f : sinf(0.5f * TAU * (u / 0.22f));
+    int expect = 0;
+    while(expect < n && ((float)expect / n + (float)(expect + 1) / n) * 0.5f <= g) ++expect;
+    /* the piece first, then the chain, at every seat the spine names */
+    assert(render_calls == 1 + expect);
+    assert(render_model[0] != tent_a && render_model[0] != tent_b);
+    const float base_x = 4.0f, base_y = 57.0f - 1.0f, base_z = 2.0f;
+    assert(scale_calls == expect);   /* the chain alone wears the scale */
+    for(int i = 0; i < expect; ++i) {
+        const float s0 = (float)i / n, s1 = (float)(i + 1) / n;
+        const float p0x = dx * (strand * s0) + bwx * (strand * s0 * s0);
+        const float p0y = dy * (strand * s0) + bwy * (strand * s0 * s0);
+        const float p0z = dz * (strand * s0) + bwz * (strand * s0 * s0);
+        const float p1x = dx * (strand * s1) + bwx * (strand * s1 * s1);
+        const float p1y = dy * (strand * s1) + bwy * (strand * s1 * s1);
+        const float p1z = dz * (strand * s1) + bwz * (strand * s1 * s1);
+        assert(fabsf(render_x[1 + i] - (base_x + (p0x + p1x) * 0.5f)) < 1e-3f);
+        assert(fabsf(render_y[1 + i] - (base_y + (p0y + p1y) * 0.5f)) < 1e-3f);
+        assert(fabsf(render_z[1 + i] - (base_z + (p0z + p1z) * 0.5f)) < 1e-3f);
+        assert(render_model[1 + i] == tent_a);   /* at rest: the Boomer's red */
+        const float size = 1.0f - 0.45f * (s0 + s1) * 0.5f;
+        assert(fabsf(scales[i] - (0.25f * 1.8f * size / 10.0f)) < 1e-5f);
+    }
+    assert(pushes == pops);
+
+    /* Past the grown share the chain is gone: age onto u = 0.30,
+       where the pulse has already drawn the tentacle back in. */
+    const float age2 = (1.0f + 0.30f - phase) * period;
+    while(aged < age2) {
+        const float step = age2 - aged > 0.1f ? 0.1f : age2 - aged;
+        smoke_ext_boss_update(step);
+        aged += step;
+    }
+    render_calls = 0;
+    scale_calls = 0;
+    smoke_ext_boss_render();
+    assert(render_calls == 1 && scale_calls == 0);   /* the piece alone */
+
+    /* The fury blinks the tentacles between its reds: the move's flag
+       lights it, and a sweep of the beat shows both shades drawn. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_MOVE;
+    pkt[m++] = 1;
+    pkt[m++] = 3;
+    pkt[m++] = 32; pkt[m++] = 0;
+    pkt[m++] = 16; pkt[m++] = 0;
+    pkt[m++] = 24;
+    pkt[m++] = 32;
+    pkt[m++] = 0;
+    pkt[m++] = 0x02;              /* fury */
+    pkt[m++] = 50; pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m));
+    int saw_red = 0, saw_dark = 0;
+    for(int t = 0; t < 100 && !(saw_red && saw_dark); ++t) {
+        smoke_ext_boss_update(0.02f);
+        aged += 0.02f;
+        render_calls = 0;
+        smoke_ext_boss_render();
+        for(int i = 0; i < render_calls; ++i) {
+            if(render_model[i] == tent_a) saw_red = 1;
+            if(render_model[i] == tent_b) saw_dark = 1;
+        }
+    }
+    assert(saw_red && saw_dark);
+
+    /* The two seekers aim at the local player while they stand
+       within the trigger range, and back out once they leave: a
+       ball with no limbs draws the pair alone, both in the resting
+       red, every chain of the pulse drawn. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_FULL;
+    pkt[m++] = 1;
+    pkt[m++] = 3;
+    pkt[m++] = 32; pkt[m++] = 0;
+    pkt[m++] = 16; pkt[m++] = 0;
+    pkt[m++] = 24;
+    pkt[m++] = 32;
+    pkt[m++] = 0;
+    pkt[m++] = 0;                 /* fury off again */
+    pkt[m++] = 50; pkt[m++] = 0;
+    pkt[m++] = 50; pkt[m++] = 0;
+    pkt[m++] = 0;                 /* no pieces */
+    assert(smoke_ext_receive(pkt, m));
+    players[0].connected = 1;
+    players[0].alive = 1;
+    players[0].physics.eye.x = 9.0f;   /* 5, 3, 0 off the sunk centre */
+    players[0].physics.eye.y = 59.0f;
+    players[0].physics.eye.z = 2.0f;
+    smoke_ext_boss_update(1.0f);  /* the growth swells to full */
+    int saw_pair = 0;
+    for(int t = 0; t < 120 && !saw_pair; ++t) {
+        smoke_ext_boss_update(0.02f);
+        render_calls = 0;
+        smoke_ext_boss_render();
+        /* the pair's full pulse: two chains of nine segments, both
+           tentacles, every one of them the resting red */
+        if(render_calls == 18) {
+            saw_pair = 1;
+            for(int i = 0; i < 18; ++i) assert(render_model[i] == tent_a);
+        }
+    }
+    assert(saw_pair);
+    /* out of range: the growth drains, and a second of frames draws
+       nothing at all */
+    players[0].physics.eye.x = 200.0f;
+    players[0].physics.eye.y = 200.0f;
+    players[0].physics.eye.z = 200.0f;
+    smoke_ext_boss_update(1.0f);
+    for(int t = 0; t < 50; ++t) {
+        smoke_ext_boss_update(0.02f);
+        render_calls = 0;
+        smoke_ext_boss_render();
+        assert(render_calls == 0);
+    }
+
+    /* The blood. The pour rides the roll: eighty drops a second
+       while it rolls, out of the eased centre, none at rest. The
+       gush rides the wire's hp: a fall between two moves draws it,
+       a rise or a first word draws none, and its size is clamped to
+       its bounds. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_FULL;
+    pkt[m++] = 1;
+    pkt[m++] = 3;
+    pkt[m++] = 32; pkt[m++] = 0;
+    pkt[m++] = 16; pkt[m++] = 0;
+    pkt[m++] = 24;
+    pkt[m++] = 32;
+    pkt[m++] = 8;                 /* roll pack 8 = 0.25 rad/s: it rolls */
+    pkt[m++] = 0;
+    pkt[m++] = 232; pkt[m++] = 3; /* hp 1000 */
+    pkt[m++] = 232; pkt[m++] = 3; /* hp_max */
+    pkt[m++] = 0;
+    assert(smoke_ext_receive(pkt, m));
+    particle_calls = 0;
+    smoke_ext_boss_update(1.0f);
+    assert(particle_calls == 80);   /* the pour alone: the hp rose */
+    assert(part_x == 4.0f && part_y == 57.0f && part_z == 2.0f);
+    assert(part_vel == 8.0f && part_vy == 0.5f);
+    assert(part_min == 0.3f && part_max == 0.4f);
+    /* the wound's dark red, jittered: r alone carries, alpha opaque */
+    assert((part_color & 0xFFU) >= 112 && (part_color & 0xFFU) <= 143);
+    assert(((part_color >> 8) & 0xFFFFU) == 0);
+    assert((part_color & 0xFF000000U) == 0xFF000000U);
+    /* a fall of 200 hp: fifty drops by the per-point share, clamped to 48 */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_MOVE;
+    pkt[m++] = 1;
+    pkt[m++] = 3;
+    pkt[m++] = 32; pkt[m++] = 0;
+    pkt[m++] = 16; pkt[m++] = 0;
+    pkt[m++] = 24;
+    pkt[m++] = 32;
+    pkt[m++] = 0;                 /* at rest: the pour stops */
+    pkt[m++] = 0;
+    pkt[m++] = 32; pkt[m++] = 3;  /* hp 800 */
+    assert(smoke_ext_receive(pkt, m));
+    particle_calls = 0;
+    smoke_ext_boss_update(1.0f);
+    assert(particle_calls == 48);
+    assert(part_vel == 9.0f && part_min == 0.35f && part_max == 0.5f);
+    /* a hit at all is three drops */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_MOVE;
+    pkt[m++] = 1;
+    pkt[m++] = 3;
+    pkt[m++] = 32; pkt[m++] = 0;
+    pkt[m++] = 16; pkt[m++] = 0;
+    pkt[m++] = 24;
+    pkt[m++] = 32;
+    pkt[m++] = 0;
+    pkt[m++] = 0;
+    pkt[m++] = 22; pkt[m++] = 3;  /* hp 790 */
+    assert(smoke_ext_receive(pkt, m));
+    particle_calls = 0;
+    smoke_ext_boss_update(1.0f);
+    assert(particle_calls == 3);
+    /* a rise draws nothing */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_MOVE;
+    pkt[m++] = 1;
+    pkt[m++] = 3;
+    pkt[m++] = 32; pkt[m++] = 0;
+    pkt[m++] = 16; pkt[m++] = 0;
+    pkt[m++] = 24;
+    pkt[m++] = 32;
+    pkt[m++] = 0;
+    pkt[m++] = 0;
+    pkt[m++] = 132; pkt[m++] = 3; /* hp 900 */
+    assert(smoke_ext_receive(pkt, m));
+    particle_calls = 0;
+    smoke_ext_boss_update(1.0f);
+    assert(particle_calls == 0);
+
+    puts("Smoke boss tentacle, seeker and blood tests passed");
+    return 0;
+}
+'''
+    c = Path(d) / 'boss_test.c'
+    exe = Path(d) / 'boss_test'
+    c.write_text(harness)
+    # The stubs shadow the real headers by preinclude, the way the
+    # phases before them do: the module's own includes resolve to the
+    # stubs' guards first.
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                     '-I' + str(stub), '-I' + str(root / 'src'),
+                     '-include', str(stub / 'common.h'),
+                     '-include', str(stub / 'particle.h'),
+                     '-include', str(stub / 'player.h'),
+                     '-include', str(stub / 'map.h'),
+                     '-include', str(stub / 'matrix.h'),
+                     '-include', str(stub / 'model.h'),
+                     str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_boss.c'),
+                     '-lm', '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+# The boss's own numbers ride the module's words: every constant the
+# tentacles, the seekers and the blood keep is XRspades' own.
+assert 'TowerDefense/kv6/Boss/Tentacle.kv6' in boss_c
+assert boss_c.count('kv6_reload(&boss_tent') == 2
+assert '0xFF2020U' in boss_c
+assert '0x8F1010U' in boss_c
+assert '(i == 0 ? BOSS_TENT_RED : BOSS_TENT_DARK)' in boss_c
+assert '(boss_tent[i].voxels[k].color & 0xFF000000U)' in boss_c
+assert '0x9E3779B9u * ball->id' in boss_c
+assert 'BOSS_TENT_SHOW = 0.22f' in boss_c
+assert 'BOSS_TENT_SPACING = 0.25f' in boss_c
+assert 'BOSS_TENT_OVERLAP = 1.8f' in boss_c
+assert 'BOSS_SEEK_RANGE = 15.0f' in boss_c
+assert 'BOSS_SEEK_RATE = 1.7f' in boss_c
+assert 'BOSS_SEEK_PULSE = 1.2f' in boss_c
+assert 'BOSS_BLOOD_RATE = 80.0f' in boss_c
+assert 'BOSS_HURT_PER_HP = 0.25f' in boss_c
+assert 'BOSS_HURT_MAX = 48' in boss_c
+assert 'particle_create(rgba(r, 0, 0, 255)' in boss_c
+assert 'matrix_rotate(matrix_model, -90.0F, 0.0F, 0.0F, 1.0F);' in boss_c
+assert 'matrix_scale3(matrix_model, kv);' in boss_c
+assert 'boss_tentacles_render(ball, a);' in boss_c
+assert 'physics.eye.x - a->x' in boss_c
+
 # The Tower Defense projectiles: the wire's grenades read their kind off
 # the thrower - the boss's acid bolt and its fury's head by the ids no
 # slot holds, a zombie-team thrower's breath by its team. The acid flies
@@ -1972,6 +2450,11 @@ assert ', 0.1F);' in grenade_c2
 assert 'if(g->acid)' in grenade_c2
 assert 'return &model_grenade;' in grenade_c2
 assert 'kv6_render(face, g->team);' in grenade_c2
+
+assert 'TowerDefense/wav/AcidSpitImpact.wav' in grenade_c2
+assert 'sound_create(SOUND_WORLD, &grenade_acid_sound' in grenade_c2
+assert 'particle_create_smoke(0x0F0F0D' in grenade_c2
+assert 'g->pos.y + 0.5F' in grenade_c2
 network_c2 = (root / 'src/network.c').read_text()
 assert 'p->player_id == GRENADE_THROWER_BOSS_BOLT' in network_c2
 assert 'p->player_id == GRENADE_THROWER_BOSS_HEAD' in network_c2
