@@ -2987,12 +2987,15 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 			char line[128];
 			size_t n = 0;
 			size_t k;
-			if(len < 3)
+			if(len < 4)
 				break;
 			{
-				size_t off = 2; /* past the player and the team */
-				if((unsigned char)data[2] == 0xFFu)
-					off = 3; /* the UTF-8 chat's own prefix */
+				/* the wire's own walk: the id stands at data[0],
+				   the player and the team after it, so the
+				   message begins at the fourth byte */
+				size_t off = 3; /* past the id, the player and the team */
+				if((unsigned char)data[3] == 0xFFu)
+					off = 4; /* the UTF-8 chat's own prefix */
 				for(k = 0; off + k < len && n < sizeof(line) - 1; ++k) {
 					char c = (char)data[off + k];
 					if(!c)

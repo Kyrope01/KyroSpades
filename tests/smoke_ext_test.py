@@ -2999,6 +2999,13 @@ assert 'The sentries stand with a later stone.' in td_c21
 # the /buy word rides the chat the client already sends
 assert 'case PACKET_CHATMESSAGE_ID:' in td_c21
 assert 'td_store_command(line);' in td_c21
+# the chat's message stands past the id, the player and the team: the
+# byte the first read called the word's start was the team's own 0 and
+# every /buy died in silence, a click with no answer
+assert 'size_t off = 3; /* past the id, the player and the team */' in td_c21
+assert 'if((unsigned char)data[3] == 0xFFu)' in td_c21
+assert "off = 4; /* the UTF-8 chat's own prefix */" in td_c21
+assert 'if(len < 4)' in td_c21
 # the store's own sub rides the wire on change and every five seconds
 assert 'SMOKE_SUB_STORE' in td_c21
 assert 'if(td_ext_smoke)\n\t\ttd_store_state_send(now);' in td_c21
