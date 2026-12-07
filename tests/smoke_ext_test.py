@@ -3016,7 +3016,7 @@ int main(void) {
         ++guard;
         at += 0.25;
         td_horde_tick(at);
-        got += td_horde_take_due(due, TD_H_MAX_ZOMBIES, at);
+        got += td_horde_take_due(due + got, TD_H_MAX_ZOMBIES - got, at);
     }
     assert(guard <= 200);
     assert(got == 5);
