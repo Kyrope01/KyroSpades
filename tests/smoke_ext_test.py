@@ -2871,6 +2871,12 @@ assert 'memcpy(&sx, data + 2, 4);' in td_c16
 # spellings, and says so in the log when nothing is found.
 hud_c_td = (root / 'src/hud.c').read_text()
 assert '#include <SDL.h>' in hud_c_td
+# SDL is only linked on the SDL platforms (Android/macOS); on GLFW desktops
+# the same job is done by the OS, and the include must stay guarded.
+assert '#if defined(USE_SDL)' in hud_c_td
+assert 'GetModuleFileNameA(NULL' in hud_c_td
+assert 'readlink("/proc/self/exe"' in hud_c_td
+assert '_NSGetExecutablePath' in hud_c_td
 assert 'char* base = SDL_GetBasePath();' in hud_c_td
 assert 'SDL_free(base);' in hud_c_td
 assert "base[n - 1] == '\\\\'" in hud_c_td

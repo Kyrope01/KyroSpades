@@ -775,7 +775,7 @@ static void td_set_player_hp(int value, int kill_type, float sx, float sy, float
 		value = 100;
 	td_player.hp = value;
 	if(td_player.hp <= 0) {
-		td_kill_player(NULL, kill_type);
+		td_kill_player(-1, kill_type);
 		return;
 	}
 	buf[0] = PACKET_SETHP_ID;
@@ -1128,7 +1128,6 @@ static void td_spade_cell(td_zombie* z, int x, int y, int zz) {
 static int td_dig_lead(td_zombie* p, int leg_led) {
 	static const double kStuckDigWindup = 2.0;
 	static const double kDigWatchSeconds = 8.0;
-	static const int kDigWatchGain = 3;
 	static const double kDigDetourSeconds = 2.0;
 	static const double kDigStaySeconds = 2.0;
 	static const int kDigDetour = 50;
@@ -1579,6 +1578,7 @@ static void td_steer_zombie(td_zombie* p) {
 	static const float kDeadPounce = -0.45F;
 	static const float kStuckRadius = 6.0F;
 	static const int kZombieYoyoWindows = 6;
+	static const int kDigWatchGain = 3;
 
 	const double now = td_world_time;
 	int cx, cy, fz;

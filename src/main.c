@@ -2774,7 +2774,7 @@ int main(int argc, char** argv) {
                 window_swapping(0);
 
         if(connect_arg) {
-                if(!network_connect_string(connect_arg)) {
+                if(!network_connect_string((char*)connect_arg)) {
                         log_error("Error: Connection failed (use --help for instructions)");
                         exit(1);
                 } else {

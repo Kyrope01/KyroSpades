@@ -27,10 +27,20 @@
 #include <limits.h>
 #include <ctype.h>
 #include <pthread.h>
+#if defined(USE_SDL)
 #include <SDL.h> /* SDL_GetBasePath: the TD maps travel with the exe */
+#endif
 
 #ifdef _WIN32
 #include <direct.h>
+/* Local prototype only: windows.h would drag min/max macros everywhere */
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void* module, char* out, unsigned long cap);
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#include <sys/stat.h>
 #else
 #include <sys/stat.h>
 #endif
@@ -6949,6 +6959,53 @@ static void towerdefense_short_name(char* dst, size_t size, const char* path) {
    shot0560.vxl would head the roster. The maps themselves live under
    Resources/TowerDefense/Maps in the checkout; a runtime install keeps
    a plain Maps folder beside the server. Either answers. */
+/* Where the executable itself lives: shortcuts and launchers start the
+   game from working directories that are not the install folder, and the
+   maps travel with the exe. SDL answers this on the platforms that use it;
+   otherwise the OS does. */
+static void td_exe_dir(char* out, size_t cap) {
+        out[0] = '\0';
+#if defined(USE_SDL)
+        char* base = SDL_GetBasePath();
+        if(base) {
+                size_t n = strlen(base);
+                while(n > 0 && (base[n - 1] == '/' || base[n - 1] == '\\'))
+                        base[--n] = '\0';
+                snprintf(out, cap, "%s", base);
+                SDL_free(base);
+        }
+#elif defined(_WIN32)
+        if(GetModuleFileNameA(NULL, out, (unsigned long)cap)) {
+                char* slash = strrchr(out, '/');
+                char* bslash = strrchr(out, '\\');
+                char* cut = slash && bslash ? (slash > bslash ? slash : bslash) : (slash ? slash : bslash);
+                if(cut)
+                        cut[0] = '\0';
+        }
+#elif defined(__APPLE__)
+        {
+                unsigned int n = (unsigned int)cap;
+                if(_NSGetExecutablePath(out, &n) == 0) {
+                        char* slash = strrchr(out, '/');
+                        if(slash)
+                                slash[0] = '\0';
+                } else
+                        out[0] = '\0';
+        }
+#elif defined(__linux__)
+        {
+                ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+                if(n > 0) {
+                        out[n] = '\0';
+                        char* slash = strrchr(out, '/');
+                        if(slash)
+                                slash[0] = '\0';
+                } else
+                        out[0] = '\0';
+        }
+#endif
+}
+
 static void towerdefense_find_root(void) {
         towerdefense_root[0] = '\0';
         towerdefense_maps_dir[0] = '\0';
@@ -6966,14 +7023,7 @@ static void towerdefense_find_root(void) {
         char roots[2][512];
         snprintf(roots[0], sizeof(roots[0]), "%s", towerdefense_root);
         roots[1][0] = '\0';
-        char* base = SDL_GetBasePath();
-        if(base) {
-                size_t n = strlen(base);
-                while(n > 0 && (base[n - 1] == '/' || base[n - 1] == '\\'))
-                        base[--n] = '\0';
-                snprintf(roots[1], sizeof(roots[1]), "%s", base);
-                SDL_free(base);
-        }
+        td_exe_dir(roots[1], sizeof(roots[1]));
         /* Both spellings: Windows matches any case, the case-sensitive Linux
            and macOS file systems do not. */
         static const char* maps_subdirs[] = {"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps", "Maps"};
