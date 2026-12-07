@@ -1,16 +1,16 @@
 {
         "_help": [
-                "The news banner: the tiles of the server list's News strip. This file is the banner's book; its \"tiles\" array is the strip, laid out left to right in the array's order, at most 7 tiles (the rest is read, not shown).",
-                "The client fetches this file at every launch, from the folder this book names in its \"source\" key: the game's local copy shows first, the fresh one replaces it seconds later, and it is the fallback when the machine is offline.",
-                "\"source\" is the base URL this book and its pictures are fetched from - point it at your own repository to serve your own news; absent or empty, the client's built-in home is used.",
-                "A tile is either a COLOURED CARD or a PICTURE.",
-                "Coloured card: { \"caption\": \"...\", \"color\": 7923320, \"tilesize\": 2.2, \"url\": \"\" }. The caption is drawn centred inside the card, in the colour \"color\" - an integer, the decimal form of 0xRRGGBB (7923320 is 0x78F178, a green).",
-                "A picture downloads again at every launch, and the strip keeps showing the old one until the new has landed - no need to rename files.",
-                "Picture: { \"image\": \"banner1.png\", \"tilesize\": 2.2, \"url\": \"\" }. The image is a living PNG file in this same Banner folder, named here by its file name; it is drawn stretched to the whole tile, with no caption.",
-                "Pictures: PNG format (RGB or RGBA), any resolution - they are stretched, so a banner-like ratio around tilesize:1 fits; keep files light (a few hundred KB at most).",
+                "This .json file is used to set up news banner. It is organized under \"tiles\" arrays, laid out left to right in the arrays' order (first in list = leftmost in client). 7 tiles max (the rest is read, not shown).",
+                "The client fetches this file at every launch, from the \"source\" url (point it to this .json in your main branch): the game's local copy shows first, the fresh one replaces it seconds later. Fallback to local when the machine is offline.",
+                "\"source\" is the base URL this .json file and its pictures are fetched from. Point it at your own repository to serve your own news; absent or empty, the client's built-in placeholder is used.",
+                "A tile can either be a COLOURED CARD or a PICTURE.",
+                "Coloured card: { \"caption\": \"...\", \"color\": 7923320, \"tilesize\": 2.2, \"url\": \"\" }. The caption is drawn centred inside the card. The \"color\" in this lines control the text color(decimal form of 0xRRGGBB (7923320 is 0x78F178=green).",
+                "Pictures download again at every launch, and the strip keeps showing the old one until the new has landed, this way clients always get the freshest news.",
+                "Picture: { \"image\": \"banner1.png\", \"tilesize\": 2.2, \"url\": \"\" }. The image is a PNG file located in this same Banner folder, named here by its file name; it is drawn stretched to the whole tile, with no caption.",
+                "IMPORTANT for pictures: PNG format (RGB or RGBA), any resolution - they are stretched, so a banner-like ratio around tilesize:1 fits; keep files light (a few hundred KB at most).",
                 "\"tilesize\" is the tile's width as a multiple of its height (2.2 = a little wider than tall); the tile's height is the strip's height, the same for every tile.",
-                "\"url\" is what a click on the tile follows: an aos:// address joins that server, an http(s) address opens the browser, an empty string is a tile that only informs.",
-                "The strip scrolls horizontally when the tiles overflow its width (mouse wheel over it, or drag its scrollbar); it never needs vertical scrolling."
+                "\"url\" is what a click on the tile follows: an aos:// address joins a server, an http(s) address opens the browser, an empty string means non-clickable tile.",
+                "The strip gets horizontally scrollable when the tiles overflow its width (mouse wheel over it, or drag its scrollbar); it never needs vertical scrolling."
         ],
         "source": "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner",
         "tiles": [
