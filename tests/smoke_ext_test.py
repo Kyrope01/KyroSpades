@@ -2779,3 +2779,49 @@ assert 'inbound.destroy = enet_range_coder_destroy;' in td_c15
 assert 'enet_host_compress_with_range_coder(td_host);' in td_c15
 net_c15 = (root / 'src/network.c').read_text()
 assert 'enet_host_compress_with_range_coder(client);' in net_c15
+
+# The embedded server's third stone: the core. The served map carries the
+# column now - a libvxl copy of the file, the column's blocks set in the
+# builders' green read off the real ground at the map's heart (the
+# nearest land, ring by ring, when the heart is open air), written back
+# out and zlib'd for the transfer - and the StateData's CTF union points
+# team 1's intel and tent at it, so the client draws the objective
+# itself. The smoke extension is offered alone (an extension offered is
+# an obligation served, and this stone serves but the core's own wire)
+# and its fifth sub - the core's own word - rides at the claim and every
+# five seconds after, the trail's own rhythm. A sphere of five voxels
+# around the column vetoes builds and digs in silence: no echo, no
+# paint, so neither a tower walls the marker in nor a trench undermines
+# the floor it stands on.
+td_c16 = (root / 'src/td_server.c').read_text()
+assert '#include "libvxl.h"' in td_c16
+assert '#include "smoke_ext.h"' in td_c16
+assert 'TD_CORE_ZONE_RADIUS 5' in td_c16
+assert 'TD_CORE_HEIGHT 3' in td_c16
+assert 'TD_CORE_RESEND_SECONDS 5' in td_c16
+assert 'libvxl_size(&side, &depth' in td_c16
+assert 'libvxl_create(&td_world, side, side, depth' in td_c16
+assert 'libvxl_write(&td_world, written, &written_size);' in td_c16
+assert 'libvxl_map_gettop(&td_world' in td_c16
+assert 'libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0xFF309B4Fu);' in td_c16
+assert 'libvxl_map_setair(&td_world' in td_c16
+assert 'libvxl_free(&td_world)' in td_c16
+assert 'td_build_core();' in td_c16
+assert 'offer[2] = SMOKE_EXT_ID;' in td_c16
+assert 'offer[3] = SMOKE_IMPLEMENTED_VERSION;' in td_c16
+assert td_c16.count('case PACKET_EXTINFO_ID:') == 1
+assert 'data[2 + k * 2u] == SMOKE_EXT_ID' in td_c16
+assert 'td_ext_smoke = 1;' in td_c16
+assert 'SMOKE_PACKET_ID' in td_c16 and 'SMOKE_SUB_CORE' in td_c16
+assert 'td_put_u16le(core + 2, (unsigned)td_core_x);' in td_c16
+assert 'core[6] = (unsigned char)td_core_top_z;' in td_c16
+assert 'td_core_zone_cell' in td_c16
+assert 'dx * dx + dy * dy + dz * dz <= TD_CORE_ZONE_RADIUS * TD_CORE_ZONE_RADIUS' in td_c16
+assert 'state[pos++] = 10;' in td_c16
+assert td_c16.count('td_put_f32le(state + pos + 20, 62.9F);') == 1
+assert td_c16.count('td_put_f32le(state + pos + 44, 62.9F);') == 1
+assert '(float)td_core_top_z + 1.0F' in td_c16
+# the echo still stands outside the zone, and the live world keeps it
+assert td_c16.count('td_send_raw(data, len);') == 2
+assert 'memcpy(&x, data + 3, 4);' in td_c16
+assert 'memcpy(&sx, data + 2, 4);' in td_c16
