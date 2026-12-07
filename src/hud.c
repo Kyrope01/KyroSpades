@@ -33,8 +33,12 @@
 
 #ifdef _WIN32
 #include <direct.h>
-/* Local prototype only: windows.h would drag min/max macros everywhere */
-__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void* module, char* out, unsigned long cap);
+/* Local prototype only: windows.h would drag min/max macros everywhere.
+   It must match winbase.h exactly (HMODULE = struct HINSTANCE__*,
+   DWORD = unsigned long, WINAPI = __stdcall), because ENet pulls the
+   real windows.h in later through winsock2.h. */
+struct HINSTANCE__;
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(struct HINSTANCE__* module, char* out, unsigned long cap);
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
 #include <sys/stat.h>
@@ -2519,7 +2523,7 @@ static void td_store_render(float scalef) {
                                         glColor3ub(255, 255, 255);
                                 font_render(text_x,
                                             page_h - (y_row + 10.0F), 16.0F,
-                                            it->name);
+                                            (char*)it->name);
                                 font_render(wx + w - 170.0F,
                                             page_h - (y_row + 10.0F), 16.0F,
                                             price_text);
