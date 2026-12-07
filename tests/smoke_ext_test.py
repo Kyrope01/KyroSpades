@@ -2952,6 +2952,27 @@ cm19 = (root / 'src/CMakeLists.txt').read_text()
 assert 'list(APPEND CLIENT_SOURCES td_horde.c)' in cm19
 assert 'list(APPEND CLIENT_SOURCES td_physics.c)' in cm19
 
+# td_c20: the settings parser reads the txt the maps actually ship. The
+# AoS map files quote their keys and space them away from the colon
+# ('core_position' : [52, 267, 56]), and the commas inside the brackets
+# are part of the value, not its end. Neither was ever read: every
+# shipped txt's core stood at the map's heart instead of its named cell.
+td_c20 = (root / 'src/td_server.c').read_text()
+# blanks may stand between a key word and its colon
+assert 'while(probe < len && td_is_blank((unsigned char)text[probe]))' in td_c20
+assert "if(probe < len && text[probe] == ':')" in td_c20
+# the key's quotes are skin: 'core_position' reads as core_position
+assert "while(k0 < kn && (td_is_blank((unsigned char)key[k0]) || key[k0] == '\\'' || key[k0] == '\"'))" in td_c20
+assert "while(kend > k0 && (td_is_blank((unsigned char)key[kend - 1]) || key[kend - 1] == '\\'' || key[kend - 1] == '\"'))" in td_c20
+# a bracketed value runs to its own closing bracket, commas and all
+assert "if(i < len && text[i] == '[') {" in td_c20
+assert 'if(depth == 0) {' in td_c20
+# the core's own brackets are skin too: [52, 267, 56] parses whole
+assert "if(a <= e && text[a] == '[')" in td_c20
+assert "if(a <= e && text[e] == ']')" in td_c20
+# the walk always moves, even at the dict's closing brace
+assert 'may be the dict' in td_c20
+
 harness_c19 = r'''
 #include <assert.h>
 #include <math.h>

@@ -395,37 +395,87 @@ static void td_load_settings(const char* map_path) {
 	}
 
 	while(i < len && guard++ < 4096) {
-		/* the next key: a word, then a colon */
+		/* the next key: a word, then a colon - the file may quote
+		   the word and may space it away from its colon */
 		size_t ks = i;
 		while(i < len && text[i] != ':' && text[i] != '}' && !td_is_blank((unsigned char)text[i]))
 			++i;
+		if((i >= len || text[i] != ':') && i < len) {
+			/* blanks may stand between the word and its colon */
+			size_t probe = i;
+			while(probe < len && td_is_blank((unsigned char)text[probe]))
+				++probe;
+			if(probe < len && text[probe] == ':')
+				i = probe;
+		}
 		if(i >= len || text[i] != ':') {
-			/* not a key: skip to the next word's edge */
+			/* not a key: skip to the next word's edge - the edge
+			   may be the dict's closing brace, and the walk must
+			   always move, or the guard burns for nothing */
 			while(i < len && text[i] != ',' && text[i] != '}' && td_is_blank((unsigned char)text[i]))
 				++i;
-			if(i < len && text[i] != '}')
+			if(i < len)
 				++i;
 			continue;
 		}
 		{
 			char key[64];
 			size_t kn = i - ks;
+			size_t k0 = 0;
+			size_t kend;
 			size_t vstart;
 			if(kn > sizeof(key) - 1)
 				kn = sizeof(key) - 1;
 			memcpy(key, text + ks, kn);
 			key[kn] = 0;
+			/* the file quotes its keys and spaces them away from
+			   their colon: 'core_position' : [x, y, z] */
+			while(k0 < kn && (td_is_blank((unsigned char)key[k0]) || key[k0] == '\'' || key[k0] == '"'))
+				++k0;
+			kend = kn;
+			while(kend > k0 && (td_is_blank((unsigned char)key[kend - 1]) || key[kend - 1] == '\'' || key[kend - 1] == '"'))
+				--kend;
+			memmove(key, key + k0, kend - k0);
+			key[kend - k0] = 0;
 			++i; /* the colon */
 			while(i < len && td_is_blank((unsigned char)text[i]))
 				++i;
 			vstart = i;
-			/* the value runs to the comma that ends it */
-			while(i < len && text[i] != ',' && text[i] != '}')
-				++i;
+			/* the value runs to the comma that ends it - a bracketed
+			   value runs to its own closing bracket, commas and all */
+			if(i < len && text[i] == '[') {
+				int depth = 0;
+				while(i < len) {
+					if(text[i] == '[') {
+						++depth;
+					} else if(text[i] == ']') {
+						--depth;
+						if(depth == 0) {
+							++i;
+							break;
+						}
+					}
+					++i;
+				}
+				while(i < len && text[i] != ',' && text[i] != '}' && td_is_blank((unsigned char)text[i]))
+					++i;
+			} else {
+				while(i < len && text[i] != ',' && text[i] != '}')
+					++i;
+			}
 
 			if(strcmp(key, "core_position") == 0 || strcmp(key, "core") == 0) {
 				int v[3];
-				int n = td_parse_row(text, vstart, i > vstart ? i - 1 : vstart, v, 3);
+				/* the value's own brackets are its skin, not its
+				   numbers: [52, 267, 56] parses as 52, 267, 56 */
+				size_t a = vstart;
+				size_t e = i > vstart ? i - 1 : vstart;
+				int n;
+				if(a <= e && text[a] == '[')
+					++a;
+				if(a <= e && text[e] == ']')
+					--e;
+				n = td_parse_row(text, a, e, v, 3);
 				if(n >= 2) {
 					td_map_core_x = v[0];
 					td_map_core_y = v[1];
