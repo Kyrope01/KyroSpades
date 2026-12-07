@@ -3032,6 +3032,20 @@ assert 'memcmp(line, "/dosh", 5)' in td_c22
 assert 'strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0' in td_c22
 assert 'Commands here: /dosh, /money, /buy' in td_c22
 
+# td_c23: the fallen rise again on the host's own clock. The first
+# resurrection waited for an EXISTINGPLAYER the client never sends - a
+# dead seat stayed dead forever. The reference schedules the respawn
+# server-side; the coin the client counts is only a countdown beside it.
+td_c23 = (root / 'src/td_server.c').read_text()
+assert '#define TD_RESPAWN_SECONDS 5.0' in td_c23
+assert 'static double td_respawn_at = -1.0;' in td_c23
+assert 'td_respawn_at = td_world_time + TD_RESPAWN_SECONDS;' in td_c23
+assert 'if(!td_player.alive && td_respawn_at >= 0.0 && now >= td_respawn_at) {' in td_c23
+assert 'td_respawn_at = -1.0;\n\t\ttd_spawn_player();' in td_c23
+assert 'buf[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);' in td_c23
+# a fresh seat and a stopped world both cancel the clock
+assert td_c23.count('td_respawn_at = -1.0;') == 4
+
 harness_c19 = r'''
 #include <assert.h>
 #include <math.h>

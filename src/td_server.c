@@ -300,6 +300,12 @@ static double td_world_time = 0.0;
 static double td_tick_last = 0.0;
 static double td_update_last = 0.0;
 
+/* The fallen rise again on the host's own clock: the respawn the
+   reference schedules server-side too, the word the client never
+   sends. -1 stands for "nobody waits". */
+static double td_respawn_at = -1.0;
+#define TD_RESPAWN_SECONDS 5.0
+
 static ENetHost* td_host = NULL;
 static ENetPeer* td_peer = NULL;
 static pthread_t td_thread;
@@ -1122,9 +1128,12 @@ static void td_kill_player(int killer_id, int kill_type) {
 	buf[1] = 0;
 	buf[2] = (unsigned char)(killer_id >= 0 ? killer_id : 0);
 	buf[3] = (unsigned char)kill_type;
-	buf[4] = (unsigned char)(3 + 1);
+	buf[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
 	td_send_raw(buf, sizeof(buf));
 	td_flush();
+	/* the seat rises again on the host's own clock, the reference's
+	   own way: the client counts the coin, the server keeps the word */
+	td_respawn_at = td_world_time + TD_RESPAWN_SECONDS;
 }
 
 /* The fallen keep their slot a moment so their fall is seen, then
@@ -2871,6 +2880,13 @@ static void td_world_update(void) {
 static void td_world_tick(void) {
 	const double now = td_world_time;
 
+	/* the fallen rise again on their own clock: the spawn's own word,
+	   the client's coin only a countdown beside it */
+	if(!td_player.alive && td_respawn_at >= 0.0 && now >= td_respawn_at) {
+		td_respawn_at = -1.0;
+		td_spawn_player();
+	}
+
 	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
 		td_zombie* z = &td_zombies[k];
 		if(!z->used || !z->alive)
@@ -3092,7 +3108,8 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 				td_player.tool = data[2] <= 3 ? data[2] : td_player.tool;
 			break;
 		case PACKET_KILLACTION_ID:
-			/* the client's own respawn rides its EXISTINGPLAYER */
+			/* the client's own echo of its death; the respawn itself
+			   is the host's own clock, td_respawn_at */
 			break;
 		case PACKET_EXISTINGPLAYER_ID: {
 			/* the join (or the respawn): id, team, weapon, held,
@@ -3287,7 +3304,9 @@ static void* td_server_thread(void* arg) {
 					td_peer = event.peer;
 					td_player.spawned = 0;
 					/* a fresh seat: the claims of the peer before are
-					   worth nothing to this one */
+					   worth nothing to this one, and nobody's clock
+					   waits for it */
+					td_respawn_at = -1.0;
 					td_ext_smoke = 0;
 					td_ext_outfit = 0;
 					td_core_last_sent = 0;
@@ -3384,6 +3403,7 @@ void td_server_stop(void) {
 	td_store_sent_zc = td_store_sent_wave = td_store_sent_phase = -1;
 	td_store_sent_core = td_store_sent_core_max = -1;
 	td_store_sent_weapon = td_store_sent_grenades = td_store_sent_blocks = -1;
+	td_respawn_at = -1.0;
 	td_release_map();
 }
 
