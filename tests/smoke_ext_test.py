@@ -2610,8 +2610,45 @@ assert 'int td_server_start(const char* map_path);' in td_h
 assert 'int td_server_running(void);' in td_h
 assert 'void td_server_stop(void);' in td_h
 td_c = (root / 'src/td_server.c').read_text()
-assert td_c.count('{') - td_c.count('}') == 0
-assert td_c.count('(') - td_c.count(')') == 0
+# The braces balance only outside comments, strings and char literals: the
+# settings parser reads the map's own {} dicts, and its '}' char literals
+# unbalance a naive count. Strip the non-code first, then count.
+def strip_c_text(t):
+    out, i, n = [], 0, len(t)
+    while i < n:
+        if t.startswith('/*', i):
+            j = t.find('*/', i + 2)
+            i = n if j < 0 else j + 2
+        elif t.startswith('//', i):
+            j = t.find('\n', i)
+            i = n if j < 0 else j
+        elif t[i] == '"':
+            j = i + 1
+            while j < n:
+                if t[j] == '\\':
+                    j += 2
+                    continue
+                if t[j] == '"':
+                    break
+                j += 1
+            i = j + 1
+        elif t[i] == "'":
+            j = i + 1
+            while j < n:
+                if t[j] == '\\':
+                    j += 2
+                    continue
+                if t[j] == "'":
+                    break
+                j += 1
+            i = j + 1
+        else:
+            out.append(t[i])
+            i += 1
+    return ''.join(out)
+td_c_code = strip_c_text(td_c)
+assert td_c_code.count('{') - td_c_code.count('}') == 0
+assert td_c_code.count('(') - td_c_code.count(')') == 0
 assert 'enet_host_create' in td_c
 assert '127.0.0.1' in td_c
 assert 'TD_SERVER_PORT 32890' in td_c
