@@ -2,7 +2,7 @@
 on:
   workflow_dispatch:
   push:
-    branches: [ci/beta-build]
+    branches: [ci/beta-build, main]
 
 jobs:
   build:
@@ -63,17 +63,19 @@ jobs:
           cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ..
           make -j$(nproc)
 
-      # The whole test suite, the same loop dev.sh runs, on the same MSYS2
-      # toolchain the players' builds use: a harness that compiles or an
-      # assert that holds on a dev machine must hold here too. A failed
-      # test reddens the job (the release still ships whatever built, its
-      # own job runs even on failure), and the log names the failures.
-      - name: Run test suite (Windows)
+      # The smoke suite, the same test dev.sh runs by default, on the same
+      # MSYS2 toolchain the players' builds use. The rest of tests/ stays a
+      # local dev.sh "test" mode affair: many harnesses need a desktop
+      # machine (audio, local servers, dev-only libs), so CI gates on the
+      # smoke suite only. A failed test reddens the job (the release still
+      # ships whatever built, its own job runs even on failure), and the
+      # log names the failures.
+      - name: Run smoke test (Windows)
         if: matrix.platform == 'windows'
         shell: msys2 {0}
         run: |
           failed=""
-          for t in tests/*_test.py; do
+          for t in tests/smoke_ext_test.py; do
             echo "-- $t"
             if python3 "$t"; then :; else echo "!! FAILED: $t"; failed="$failed $t"; fi
           done
