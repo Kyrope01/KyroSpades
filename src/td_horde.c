@@ -47,7 +47,6 @@ static td_horde_config h_cfg;
 static int h_phase = TD_HORDE_PREP, h_wave = 0, h_up = 0, h_placed = 0, h_core_hp = 0;
 static double h_phase_until = 0.0, h_deadline = -1.0, h_field_at = 0.0;
 static int h_net_fired = 0, h_dirty = 0, h_scouted = 0;
-static double h_spawn_clock = 0.0;
 
 static int h_anchor_x[TD_H_SITES], h_anchor_y[TD_H_SITES], h_anchor_z[TD_H_SITES];
 static int h_rank[TD_H_SITES], h_roam_x[TD_H_SITES], h_roam_y[TD_H_SITES];
@@ -151,6 +150,8 @@ static int h_surface(int x, int y, int k) {
 int td_horde_ground(int x, int y) {
 	return h_surface(x, y, 0);
 }
+
+static int h_best_state(const int32_t* dist, int x, int y);
 
 /* The ground the last resort lands on: the floor the legs count,
    opened under the birth clearing - a carried pack stands only on
@@ -1205,7 +1206,7 @@ static int h_scout_pass(const int32_t* fld, int dig_read) {
 	/* the ranking: the way in that arrives beats one that dies against a
 	   cliff, the shorter way walks first of all, no anchor waits last */
 	{
-		struct {
+		struct h_way {
 			int corner, end, dist, anchored;
 		} ways[TD_H_SITES];
 		td_horde_cell trace[4096];
@@ -1237,14 +1238,10 @@ static int h_scout_pass(const int32_t* fld, int dig_read) {
 			}
 		}
 		for(int i = 1; i < pool; ++i) {
-			struct {
-				int corner, end, dist, anchored;
-			} v = ways[i];
+			struct h_way v = ways[i];
 			int j = i - 1;
 			while(j >= 0) {
-				const struct {
-					int corner, end, dist, anchored;
-				}* a = &ways[j];
+				const struct h_way* a = &ways[j];
 				int a_first = 0;
 				if(a->anchored != v.anchored)
 					a_first = a->anchored;
