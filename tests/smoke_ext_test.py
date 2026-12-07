@@ -3046,6 +3046,68 @@ assert 'buf[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);' in td_c23
 # a fresh seat and a stopped world both cancel the clock
 assert td_c23.count('td_respawn_at = -1.0;') == 4
 
+# td_c24: the sentries. The store once turned a sentry card away with a
+# polite word; now the pillar is the server's own play: two real map
+# blocks placed, aimed and fired on the host's clock, told on the
+# wire's third sub whole and its fourth sub a shot at a time.
+td_c24 = (root / 'src/td_server.c').read_text()
+assert '#define TD_TURRET_MAX 32' in td_c24
+assert '#define TD_TURRET_RANGE 48' in td_c24
+assert '#define TD_TURRET_PRICE_BASE 5' in td_c24
+assert '#define TD_TURRET_PRICE_STEP 2' in td_c24
+assert '#define TD_TURRET_REFUND_PCT 70' in td_c24
+# the tuning tables, the reference's own numbers
+assert 'td_turret_damage[3] = {2, 5, 5}' in td_c24
+assert 'td_turret_interval[3] = {0.17, 0.17, 0.066}' in td_c24
+assert 'td_turret_upgrade[2] = {10, 30}' in td_c24
+assert 'td_turret_colour[3] = {0x00BE00u, 0x008C00u, 0x005000u}' in td_c24
+# the pillar's own blocks are the game's own map
+assert 'static void td_turret_block_cell(int x, int y, int z, unsigned rgb)' in td_c24
+assert 'td_horde_map_edit(x, y, z, 1);' in td_c24
+assert 'static void td_turret_erase(int index)' in td_c24
+# the verdicts, said in the reference's own words
+assert 'static void td_turret_place(int level)' in td_c24
+assert 'Spawn in before placing sentries.' in td_c24
+assert 'Aim at a block to place the sentry on it.' in td_c24
+assert 'Sentry level %d placed for %d Zedcreds; %d in hand.' in td_c24
+assert 'The pillar is raised to level %d for %d Zedcreds; %d in hand.' in td_c24
+assert 'That pillar already stands at level %d.' in td_c24
+assert 'A pillar is not undone: dig the blocks out instead.' in td_c24
+assert 'Not enough room above that block.' in td_c24
+assert "The core's column is not for sentries." in td_c24
+assert 'That place would seal the last way in.' in td_c24
+assert 'Not enough Zedcreds: %d asked, %d in hand.' in td_c24
+# the aim: the ray's first solid cell within the placing's reach
+assert 'static int td_turret_aim_hit(int* hx, int* hy, int* hz)' in td_c24
+assert 'static int td_turret_sight(' in td_c24
+assert 'for(int k = 6; k < steps; ++k)' in td_c24  # the pillar's own head stepped over
+assert 'static int td_turret_targets(const td_turret* t, int* out)' in td_c24
+# the wire's third sub: the set whole, ten bytes a gun
+assert 'static void td_turret_state_send(double now)' in td_c24
+assert 'SMOKE_SUB_TURRETS' in td_c24
+assert 'td_put_u16le(buf + pos, (unsigned)(unsigned short)t->x);' in td_c24
+# the beat: scan, lock, fire, the fourth sub a shot at a time
+assert 'static void td_turret_tick(double now)' in td_c24
+assert 'SMOKE_SUB_TURRET_SHOT' in td_c24
+assert 'td_hurt_zombie(&td_zombies[t->aim],' in td_c24
+assert 'td_turret_tick(now);' in td_c24
+# the builder's words: /turret, /sentry, and the taking-down
+assert 'static void td_turret_command(const char* line)' in td_c24
+assert 'usage: /turret [1-3]' in td_c24
+assert 'memcmp(line, "/turret", 7) == 0' in td_c24
+assert 'memcmp(line, "/sentry", 7) == 0' in td_c24
+assert 'strcmp(line, "/turretremove") == 0 || strcmp(line, "/sentryremove") == 0' in td_c24
+assert 'You have no sentries.' in td_c24
+assert '%d sentries taken down; %d Zedcreds back, %d in hand.' in td_c24
+# the store hands a sentry card to the pillar's own price and verdict
+assert 'if(item->effect == TD_STORE_TURRET) {' in td_c24
+# the price is one however the word arrives: base and step by guns owned
+assert 'price = TD_TURRET_PRICE_BASE + TD_TURRET_PRICE_STEP * owned;' in td_c24
+# the seat's own words now name the builder's own gun
+assert 'Commands here: /dosh, /money, /buy, /turret' in td_c24
+# a stopped world stands the sentries down with it
+assert 'memset(td_turrets, 0, sizeof(td_turrets));' in td_c24
+
 harness_c19 = r'''
 #include <assert.h>
 #include <math.h>

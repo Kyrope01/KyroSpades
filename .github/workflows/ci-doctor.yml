@@ -6,7 +6,7 @@ name: CI failure report
 # re-run never opens a second page for the same failure.
 on:
   workflow_run:
-    workflows: ["Build KS-Beta"]
+    workflows: ["Build KS-Beta.yml", "Build KS-Beta"]
     types: [completed]
 
 permissions:

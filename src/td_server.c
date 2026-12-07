@@ -220,6 +220,22 @@ static const td_store_item td_store_catalog[TD_STORE_ITEMS] = {
 #define TD_STORE_START 24
 #define TD_STORE_WAVE_BONUS 10
 
+/* The sentries' own tables, the source's own numbers: how far the gun
+   looks and how often, what its word costs and what taking it down
+   returns. A pillar of two real blocks the server aims and fires -
+   the entity only the play upon them. */
+#define TD_TURRET_MAX 32
+#define TD_TURRET_RANGE 48.0f
+#define TD_TURRET_SCAN 0.25
+#define TD_TURRET_PLACE_RANGE 8.0f
+#define TD_TURRET_PRICE_BASE 5
+#define TD_TURRET_PRICE_STEP 2
+#define TD_TURRET_REFUND_PCT 70
+static const int td_turret_damage[3] = {2, 5, 5};
+static const double td_turret_interval[3] = {0.17, 0.17, 0.066};
+static const int td_turret_upgrade[2] = {10, 30};
+static const unsigned td_turret_colour[3] = {0x00BE00u, 0x008C00u, 0x005000u};
+
 static int td_zc = 0;              /* Zedcreds in hand */
 static int td_zc_staked = 0;       /* the purse opens once, at the first rise */
 static unsigned char td_store_level[TD_STORE_ITEMS];
@@ -275,6 +291,27 @@ typedef struct {
 } td_zombie;
 
 static td_zombie td_zombies[TD_ZOMBIE_MAX];
+
+/* One placed gun: a pillar of two real blocks the server aims and
+   fires. The blocks are the game's own map - walked on, shot at, torn
+   down like any wall - and the entity is only the server's own play
+   upon them. */
+typedef struct {
+	int used;
+	unsigned char id;   /* the wire's own name for it, 1..255 */
+	int level;         /* 1..3: an index of the tuning tables */
+	int x, y;          /* the pillar's own column */
+	int z;             /* the pillar's LOWER block; the upper is z - 1 */
+	int aim;           /* the walker it is on, -1 none */
+	int locked;
+	unsigned char yaw_pack, pitch_pack;
+	double next_scan, next_fire;
+	int spent;         /* what its builder sank into it, for the refund */
+} td_turret;
+static td_turret td_turrets[TD_TURRET_MAX];
+static unsigned char td_turret_next_id = 1;
+static double td_turret_resend_next = 0.0;
+static int td_turret_dirty = 0;
 
 /* the horde's clock: armed at the first rise of a person - a world
    nobody defends holds no waves */
@@ -410,6 +447,11 @@ static void td_flush(void) {
 
 /* The falls, both kinds. */
 static void td_kill_player(int killer_id, int kill_type);
+
+/* The sentries: placed by the store's cards and the builder's own
+   word, fired on the host's clock. */
+static void td_turret_place(int level);
+static void td_turret_command(const char* line);
 static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type);
 
 /* The server's own line, the system chat the client centres. */
@@ -2367,6 +2409,13 @@ static void td_store_command(const char* line) {
 		return;
 	}
 	item = &td_store_catalog[index];
+	/* a sentry is not a card to buy but a word to say at a block: the
+	   pillar's own price and verdict take over here, and a take that
+	   fails costs nothing */
+	if(item->effect == TD_STORE_TURRET) {
+		td_turret_place(item->arg);
+		return;
+	}
 	/* already bought to its cap? a consumable at the cap is a card
 	   that may always be bought another of */
 	if(item->max_level != TD_STORE_NONE && (int)td_store_level[index] >= (int)item->max_level) {
@@ -2426,6 +2475,503 @@ static void td_dosh_command(const char* line) {
 		snprintf(text, sizeof(text), "%d more Zedcreds in hand.", give);
 		td_send_chat(text);
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* the sentries: the builder's word made good                          */
+/* ------------------------------------------------------------------ */
+
+/* The aim, quantized for the wire: 128 steps around the circle (0 =
+   wire +Y, positive toward +X) and 127 steps over the -80 climb..+80
+   descent, the same words the client decodes. */
+static unsigned char td_turret_yaw_pack(float dx, float dy) {
+	double deg = atan2((double)dx, (double)dy) * (180.0 / 3.14159265358979323846);
+	long q = (long)floor((deg + 180.0) * 128.0 / 360.0 + 0.5);
+	return (unsigned char)((unsigned long)q & 127UL);
+}
+
+static unsigned char td_turret_pitch_pack(float dx, float dy, float dz) {
+	const double ground = sqrt((double)dx * dx + (double)dy * dy);
+	double deg = atan2((double)dz, ground) * (180.0 / 3.14159265358979323846);
+	long q = (long)floor((deg + 80.0) * 127.0 / 160.0 + 0.5);
+	if(q < 0)
+		q = 0;
+	if(q > 127)
+		q = 127;
+	return (unsigned char)q;
+}
+
+/* The muzzle: the pillar's top block's own heart, a block and a half
+   over the ground its feet stand on. */
+static void td_turret_muzzle(const td_turret* t, float* x, float* y, float* z) {
+	*x = (float)t->x + 0.5F;
+	*y = (float)t->y + 0.5F;
+	*z = (float)t->z - 1.0F;
+}
+
+/* The gun a pillar cell belongs to: both its blocks carry its name. */
+static int td_turret_at(int x, int y, int z) {
+	for(int k = 0; k < TD_TURRET_MAX; ++k) {
+		const td_turret* t = &td_turrets[k];
+		if(!t->used || t->x != x || t->y != y)
+			continue;
+		if(z == t->z || z == t->z - 1)
+			return k;
+	}
+	return -1;
+}
+
+/* One of the pillar's own blocks, stood by the world's own hand: the
+   wire told, the live map kept true, the horde's field told too. */
+static void td_turret_block_cell(int x, int y, int z, unsigned rgb) {
+	unsigned char buf[1 + 1 + 1 + 12];
+	buf[0] = PACKET_BLOCKACTION_ID;
+	buf[1] = 0; /* the world's own hand */
+	buf[2] = TD_BUILD_BLOCK;
+	td_put_u32le(buf + 3, (uint32_t)x);
+	td_put_u32le(buf + 7, (uint32_t)y);
+	td_put_u32le(buf + 11, (uint32_t)z);
+	td_send_raw(buf, sizeof(buf));
+	if(td_world_valid && x >= 0 && x < td_world_w && y >= 0 && y < td_world_h
+	   && z >= 0 && z < td_world_d)
+		libvxl_map_set(&td_world, x, y, z, 0xFF000000u | rgb);
+	td_horde_map_edit(x, y, z, 1);
+}
+
+/* A pillar taken down: its blocks come off the way any dig takes them,
+   the world kept true and told. */
+static void td_turret_erase(int index) {
+	const td_turret* t = &td_turrets[index];
+	for(int j = 0; j < 2; ++j) {
+		const int z = t->z - j;
+		unsigned char buf[1 + 1 + 1 + 12];
+		if(!td_horde_solid(t->x, t->y, z))
+			continue;
+		buf[0] = PACKET_BLOCKACTION_ID;
+		buf[1] = 0;
+		buf[2] = TD_DESTROY_BLOCK;
+		td_put_u32le(buf + 3, (uint32_t)t->x);
+		td_put_u32le(buf + 7, (uint32_t)t->y);
+		td_put_u32le(buf + 11, (uint32_t)z);
+		td_send_raw(buf, sizeof(buf));
+		if(td_world_valid && t->x >= 0 && t->x < td_world_w && t->y >= 0
+		   && t->y < td_world_h && z >= 0 && z < td_world_d)
+			libvxl_map_setair(&td_world, t->x, t->y, z);
+		td_horde_map_edit(t->x, t->y, z, 0);
+	}
+	td_turrets[index].used = 0;
+	td_turret_dirty = 1;
+	td_turret_resend_next = 0.0;
+}
+
+/* A pillar said at a new level: the same blocks, wearing the new
+   tier's colour. A build aired over a standing block repaints it. */
+static void td_turret_repaint(td_turret* t) {
+	const unsigned rgb = td_turret_colour[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0];
+	for(int j = 0; j < 2; ++j) {
+		const int z = t->z - j;
+		if(!td_horde_solid(t->x, t->y, z))
+			continue;
+		if(td_world_valid && t->x >= 0 && t->x < td_world_w && t->y >= 0
+		   && t->y < td_world_h && z >= 0 && z < td_world_d)
+			libvxl_map_set(&td_world, t->x, t->y, z, 0xFF000000u | rgb);
+		td_turret_block_cell(t->x, t->y, z, rgb);
+	}
+}
+
+/* What a pillar at `level` asks of this builder: the base and the step
+   by each gun they already stand for a fresh one, or the fixed
+   raisings for one already standing. The store and /turret both ask
+   here, so a gun is one price however the word for it arrives. */
+static int td_turret_price_for(int level, int standing) {
+	int price = 0;
+	int owned = 0;
+	if(level < 1)
+		level = 1;
+	if(level > 3)
+		level = 3;
+	if(standing >= 0) {
+		const td_turret* t = &td_turrets[standing];
+		for(int l = t->level; l < level; ++l)
+			price += td_turret_upgrade[l - 1];
+		return price;
+	}
+	for(int k = 0; k < TD_TURRET_MAX; ++k)
+		if(td_turrets[k].used)
+			++owned;
+	price = TD_TURRET_PRICE_BASE + TD_TURRET_PRICE_STEP * owned;
+	for(int l = 1; l < level; ++l)
+		price += td_turret_upgrade[l - 1];
+	return price;
+}
+
+/* The block the eye names, within the placing's own reach: the
+   ray's first solid cell, the way the source reads it. */
+static int td_turret_aim_hit(int* hx, int* hy, int* hz) {
+	const float ox = td_player.body.pos.x;
+	const float oy = td_player.body.pos.y;
+	const float oz = td_player.body.pos.z;
+	float dx = td_player.body.ori.x;
+	float dy = td_player.body.ori.y;
+	float dz = td_player.body.ori.z;
+	const float len = sqrtf(dx * dx + dy * dy + dz * dz);
+	if(len < 0.01F)
+		return 0;
+	dx /= len;
+	dy /= len;
+	dz /= len;
+	for(float step = 0.5F; step <= TD_TURRET_PLACE_RANGE; step += 0.1F) {
+		const int ix = (int)floorf(ox + dx * step);
+		const int iy = (int)floorf(oy + dy * step);
+		const int iz = (int)floorf(oz + dz * step);
+		if(!td_world_valid || ix < 0 || ix >= td_world_w || iy < 0
+		   || iy >= td_world_h || iz < 0 || iz >= td_world_d)
+			return 0;
+		if(td_horde_solid(ix, iy, iz)) {
+			*hx = ix;
+			*hy = iy;
+			*hz = iz;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Whether the gun's own flight is clear to a body: sampled a quarter
+   block a step, the first block and a half stepped over for the
+   pillar the works stand on. */
+static int td_turret_sight(float fx, float fy, float fz, float tx, float ty, float tz) {
+	const float dx = tx - fx, dy = ty - fy, dz = tz - fz;
+	const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+	int steps;
+	if(dist < 1.5F)
+		return 1;
+	steps = (int)(dist / 0.25F);
+	if(steps < 2)
+		steps = 2;
+	for(int k = 6; k < steps; ++k) {
+		const float s = (float)k / (float)steps;
+		const int ix = (int)floorf(fx + dx * s);
+		const int iy = (int)floorf(fy + dy * s);
+		const int iz = (int)floorf(fz + dz * s);
+		if(!td_world_valid || ix < 0 || ix >= td_world_w || iy < 0
+		   || iy >= td_world_h || iz < 0 || iz >= td_world_d)
+			continue;
+		if(td_horde_solid(ix, iy, iz))
+			return 0;
+	}
+	return 1;
+}
+
+/* The walker the gun should be on: the nearest one whose body the
+   works can see, the eye first, the chest a half block lower second. */
+static int td_turret_targets(const td_turret* t, int* out) {
+	float mx, my, mz;
+	const float r2 = TD_TURRET_RANGE * TD_TURRET_RANGE;
+	int best = -1;
+	float best_d2 = 0.0F;
+	td_turret_muzzle(t, &mx, &my, &mz);
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		const td_zombie* z = &td_zombies[k];
+		float dx, dy, dz, d2;
+		if(!z->used || !z->alive)
+			continue;
+		dx = z->body.pos.x - mx;
+		dy = z->body.pos.y - my;
+		dz = z->body.pos.z - mz;
+		d2 = dx * dx + dy * dy + dz * dz;
+		if(d2 > r2 || (best >= 0 && d2 >= best_d2))
+			continue;
+		if(td_turret_sight(mx, my, mz, z->body.pos.x, z->body.pos.y, z->body.pos.z)
+		   || td_turret_sight(mx, my, mz, z->body.pos.x, z->body.pos.y,
+			                    z->body.pos.z + 0.6F)) {
+			best = k;
+			best_d2 = d2;
+		}
+	}
+	if(best < 0)
+		return 0;
+	*out = best;
+	return 1;
+}
+
+/* The builder's word made good: a pillar on the block the eye names,
+   two cells of free air above it, the map's own rules obeyed, the
+   core's column and the last way in alike. An aim that finds a
+   pillar standing raises it instead; a lower word does not undo a
+   pillar: the way back is the spade. Its own verdict is said aloud
+   and its own coin is taken. */
+static void td_turret_place(int level) {
+	int hx = 0, hy = 0, hz = 0;
+	int standing;
+	int price;
+	int built = 0;
+	unsigned char id;
+	char text[160];
+
+	if(level < 1)
+		level = 1;
+	if(level > 3)
+		level = 3;
+	if(!td_player.alive || !td_player.spawned) {
+		td_send_chat("Spawn in before placing sentries.");
+		return;
+	}
+	if(!td_turret_aim_hit(&hx, &hy, &hz)) {
+		td_send_chat("Aim at a block to place the sentry on it.");
+		return;
+	}
+	standing = td_turret_at(hx, hy, hz);
+	if(standing >= 0) {
+		td_turret* t = &td_turrets[standing];
+		if(t->level == level) {
+			snprintf(text, sizeof(text), "That pillar already stands at level %d.", level);
+			td_send_chat(text);
+			return;
+		}
+		if(level < t->level) {
+			td_send_chat("A pillar is not undone: dig the blocks out instead.");
+			return;
+		}
+		price = td_turret_price_for(level, standing);
+		if(td_zc < price) {
+			snprintf(text, sizeof(text), "Not enough Zedcreds: %d asked, %d in hand.", price, td_zc);
+			td_send_chat(text);
+			return;
+		}
+		td_zc -= price;
+		t->spent += price;
+		t->level = level;
+		td_turret_repaint(t);
+		td_turret_dirty = 1;
+		td_turret_resend_next = 0.0;
+		snprintf(text, sizeof(text), "The pillar is raised to level %d for %d Zedcreds; %d in hand.",
+		          level, price, td_zc);
+		td_send_chat(text);
+		return;
+	}
+	if(hz < 2 || hz > 62 || td_horde_solid(hx, hy, hz - 1)
+	   || td_horde_solid(hx, hy, hz - 2)) {
+		td_send_chat("Not enough room above that block.");
+		return;
+	}
+	if(td_core_valid && hx == td_core_x && hy == td_core_y) {
+		td_send_chat("The core's column is not for sentries.");
+		return;
+	}
+	if(td_horde_running() && (!td_horde_can_build(hx, hy, hz - 1)
+	   || !td_horde_can_build(hx, hy, hz - 2))) {
+		td_send_chat("That place would seal the last way in.");
+		return;
+	}
+	price = td_turret_price_for(level, -1);
+	if(td_zc < price) {
+		snprintf(text, sizeof(text), "Not enough Zedcreds: %d asked, %d in hand.", price, td_zc);
+		td_send_chat(text);
+		return;
+	}
+	/* the toll is asked before the blocks stand: a purse too thin
+	   leaves the ground as it was, and no half bought pillar stays */
+	for(int k = 0; k < TD_TURRET_MAX; ++k) {
+		if(!td_turrets[k].used) {
+			td_turret_block_cell(hx, hy, hz - 1, td_turret_colour[level - 1]);
+			td_turret_block_cell(hx, hy, hz - 2, td_turret_colour[level - 1]);
+			built = 1;
+			/* its name: the next of the wire's own, never one in flight */
+			id = td_turret_next_id;
+			for(;;) {
+				int used = 0;
+				for(int j = 0; j < TD_TURRET_MAX; ++j)
+					if(td_turrets[j].used && td_turrets[j].id == id) {
+						used = 1;
+						break;
+				}
+				if(!used)
+					break;
+				if(++id == 0)
+					id = 1;
+			}
+			td_turret_next_id = (unsigned char)(id == 255 ? 1 : id + 1);
+			td_turrets[k].used = 1;
+				td_turrets[k].id = id;
+				td_turrets[k].level = level;
+				td_turrets[k].x = hx;
+				td_turrets[k].y = hy;
+				td_turrets[k].z = hz - 1;
+				td_turrets[k].aim = -1;
+				td_turrets[k].locked = 0;
+				td_turrets[k].yaw_pack = 0;
+				td_turrets[k].pitch_pack = 0;
+				td_turrets[k].next_scan = td_world_time + 0.1; /* a fresh gun looks around at once */
+				td_turrets[k].next_fire = 0.0;
+				td_turrets[k].spent = price;
+				td_turret_dirty = 1;
+				td_turret_resend_next = 0.0;
+			break;
+		}
+	}
+	if(!built) {
+		td_send_chat("The ground holds all the sentries it can.");
+		return;
+	}
+	td_zc -= price;
+	snprintf(text, sizeof(text), "Sentry level %d placed for %d Zedcreds; %d in hand.",
+	          level, price, td_zc);
+	td_send_chat(text);
+}
+
+/* The builder's own pillars taken back down: each returns a part of
+   what was sunk into it, base and raisings alike. */
+static void td_turret_remove_owned(void) {
+	int down = 0;
+	int back = 0;
+	for(int k = 0; k < TD_TURRET_MAX; ++k) {
+		if(!td_turrets[k].used)
+			continue;
+		back += td_turrets[k].spent * TD_TURRET_REFUND_PCT / 100;
+		td_turret_erase(k);
+		++down;
+	}
+	if(down > 0) {
+		char text[128];
+		td_zc += back;
+		snprintf(text, sizeof(text), "%d sentries taken down; %d Zedcreds back, %d in hand.",
+		          down, back, td_zc);
+		td_send_chat(text);
+	} else
+		td_send_chat("You have no sentries.");
+}
+
+/* The builder's own word for a gun: /turret places one of the level
+   the word names, bare /turret the first, and a word that finds a
+   pillar standing raises it instead; /turretremove takes the
+   builder's own pillars down. /sentry says the same as /turret. */
+static void td_turret_command(const char* line) {
+	const char* rest = line + 7;
+	int level = 1;
+	/* the taking-down words, letters whole: the rest is a level's word */
+	if(strcmp(line, "/turretremove") == 0 || strcmp(line, "/sentryremove") == 0) {
+		td_turret_remove_owned();
+		return;
+	}
+	while(*rest == ' ' || *rest == '\t')
+		++rest;
+	if(*rest >= '1' && *rest <= '3') {
+		level = *rest - '0';
+		++rest;
+	} else if(*rest) {
+		td_send_chat("usage: /turret [1-3]");
+		return;
+	}
+	td_turret_place(level);
+}
+
+/* The smoke's third sub: the sentries themselves, told whole whenever
+   they change and echoed every few seconds otherwise. Ten bytes a
+   gun: its name, its level, where it stands, whether it holds a
+   walker, and where its eye points. The client takes the set whole,
+   so the count is said first and the guns follow. */
+static void td_turret_state_send(double now) {
+	unsigned char buf[2 + 1 + 10 * TD_TURRET_MAX];
+	int count = 0;
+	int pos;
+	if(!td_turret_dirty && now < td_turret_resend_next)
+		return;
+	for(int k = 0; k < TD_TURRET_MAX; ++k)
+		if(td_turrets[k].used)
+			++count;
+	buf[0] = SMOKE_PACKET_ID;
+	buf[1] = SMOKE_SUB_TURRETS;
+	buf[2] = (unsigned char)count;
+	pos = 3;
+	for(int k = 0; k < TD_TURRET_MAX && pos + 10 <= (int)sizeof(buf); ++k) {
+		const td_turret* t = &td_turrets[k];
+		if(!t->used)
+			continue;
+		buf[pos++] = t->id;
+		buf[pos++] = (unsigned char)t->level;
+		td_put_u16le(buf + pos, (unsigned)(unsigned short)t->x);
+		pos += 2;
+		td_put_u16le(buf + pos, (unsigned)(unsigned short)t->y);
+		pos += 2;
+		buf[pos++] = (unsigned char)t->z;
+		buf[pos++] = (unsigned char)(t->aim >= 0 ? 1 : 0);
+		buf[pos++] = t->yaw_pack;
+		buf[pos++] = t->pitch_pack;
+	}
+	td_send_raw(buf, (size_t)pos);
+	td_turret_dirty = 0;
+	td_turret_resend_next = now + 5.0;
+}
+
+/* The sentries' own beat: the ground under them checked, the walkers
+   scanned for a quarter second apart, the gun fired on the beat its
+   level asks. The kills are the builder's own: the prime lands in
+   their purse. The fourth sub tells each shot, so the client can say
+   it aloud. */
+static void td_turret_tick(double now) {
+	for(int k = 0; k < TD_TURRET_MAX; ++k) {
+		td_turret* t = &td_turrets[k];
+		int found;
+		int was_locked;
+		int was_aim;
+		if(!t->used)
+			continue;
+		if(!td_horde_solid(t->x, t->y, t->z) || !td_horde_solid(t->x, t->y, t->z - 1)) {
+			td_turret_erase(k);
+			continue;
+		}
+		was_locked = (t->aim >= 0);
+		was_aim = t->aim;
+		if(now >= t->next_scan) {
+			t->next_scan = now + 0.25;
+			found = -1;
+			if(td_turret_targets(t, &found)) {
+				if(found != t->aim) {
+					t->aim = found;
+					t->next_fire = now + 0.1; /* a new lock takes a beat to bear */
+					t->locked = 1;
+					td_turret_dirty = 1;
+				}
+			} else if(t->aim >= 0) {
+				t->aim = -1;
+				t->locked = 0;
+				td_turret_dirty = 1;
+			}
+		}
+		if(t->aim >= 0) {
+			const td_zombie* z = &td_zombies[t->aim];
+			if(!z->used || !z->alive) {
+				t->aim = -1;
+				t->locked = 0;
+				td_turret_dirty = 1;
+			} else {
+				float mx, my, mz;
+				float dx, dy, dz;
+				td_turret_muzzle(t, &mx, &my, &mz);
+				dx = z->body.pos.x - mx;
+				dy = z->body.pos.y - my;
+				dz = z->body.pos.z - mz;
+				t->yaw_pack = td_turret_yaw_pack(dx, dy);
+				t->pitch_pack = td_turret_pitch_pack(dx, dy, dz);
+				if(now >= t->next_fire) {
+					unsigned char shot[3];
+					t->next_fire = now + td_turret_interval[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0];
+					td_hurt_zombie(&td_zombies[t->aim],
+					                 td_zombies[t->aim].hp - td_turret_damage[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0],
+					                 TD_KILL_WEAPON);
+					shot[0] = SMOKE_PACKET_ID;
+					shot[1] = SMOKE_SUB_TURRET_SHOT;
+					shot[2] = t->id;
+					td_send_raw(shot, sizeof(shot));
+					td_turret_dirty = 1;
+				}
+			}
+		}
+		if((t->aim >= 0) != was_locked || t->aim != was_aim)
+			td_turret_dirty = 1;
+	}
+	td_turret_state_send(now);
 }
 
 /* The smoke's sixth sub: the purse, the wave and the core the world
@@ -2962,7 +3508,8 @@ static void td_world_tick(void) {
 		td_restock_player();
 	}
 
-	/* the horde's own beat, after the world's step */
+	/* the sentries' own beat, then the horde's, after the world's step */
+	td_turret_tick(now);
 	td_horde_host_tick();
 }
 
@@ -3052,12 +3599,15 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 				td_store_command(line);
 			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
 				td_dosh_command(line);
+			else if(n >= 7 && (memcmp(line, "/turret", 7) == 0
+			        || memcmp(line, "/sentry", 7) == 0))
+				td_turret_command(line);
 			else if(strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0) {
 				char text[64];
 				snprintf(text, sizeof(text), "%d Zedcreds in hand.", td_zc);
 				td_send_chat(text);
 			} else if(line[0] == '/')
-				td_send_chat("Commands here: /dosh, /money, /buy");
+				td_send_chat("Commands here: /dosh, /money, /buy, /turret");
 			break;
 		}
 		case PACKET_POSITIONDATA_ID:
@@ -3404,6 +3954,11 @@ void td_server_stop(void) {
 	td_store_sent_core = td_store_sent_core_max = -1;
 	td_store_sent_weapon = td_store_sent_grenades = td_store_sent_blocks = -1;
 	td_respawn_at = -1.0;
+	/* the sentries stand down with the world they stood in */
+	memset(td_turrets, 0, sizeof(td_turrets));
+	td_turret_next_id = 1;
+	td_turret_resend_next = 0.0;
+	td_turret_dirty = 0;
 	td_release_map();
 }
 
