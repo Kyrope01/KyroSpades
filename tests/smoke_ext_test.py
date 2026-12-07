@@ -2682,13 +2682,13 @@ assert not (root / 'resources' / 'news.json').exists()
 
 # Fresh news at every launch: the strip's book is fetched from the repo's
 # main branch once a launch - over the blocking HTTPS client, on its own
-# detached thread - and the strip reloads when the fresh book lands. The
-# local copy shows first and stays when the machine is offline; pictures
-# download only when their name is missing on the machine.
+# detached thread - and the strip reloads as the fresh book and its
+# pictures land. The local copy shows first and stays when the machine is
+# offline.
 hud_c12 = (root / 'src/hud.c').read_text()
-assert 'raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner/news.json' in hud_c12
+assert 'raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner' in hud_c12
 assert '#include "httpclient.h"' in hud_c12
-assert 'httpclient_download(SERVERLIST_NEWS_BOOK_URL, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0' in hud_c12
+assert 'httpclient_download(url, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0' in hud_c12
 assert 'pthread_create(&serverlist_news_thread, NULL, hud_serverlist_news_fetch, NULL)' in hud_c12
 assert 'pthread_detach(serverlist_news_thread)' in hud_c12
 assert 'opts.user_agent = "KyroSpades";' in hud_c12
@@ -2696,12 +2696,41 @@ assert 'opts.connect_timeout_ms = 5000;' in hud_c12
 assert 'opts.io_timeout_ms = 10000;' in hud_c12
 assert 'serverlist_news_fresh = 1;' in hud_c12
 assert 'if(serverlist_news_fresh) {' in hud_c12
-assert 'hud_serverlist_news_fetch_pictures(&opts);' in hud_c12
+assert 'hud_serverlist_news_fetch_pictures(base, &opts);' in hud_c12
 assert "strchr(image, '/')" in hud_c12
 assert 'if(!serverlist_news_fetch_started) {' in hud_c12
 assert hud_c12.count('httpclient_response_free(&res);') >= 2
 banner_json2 = (root / 'resources' / 'Banner' / 'news.json').read_text()
 assert 'fetches this file' in banner_json2
-assert 'main branch' in banner_json2
-assert 'NEW file name' in banner_json2
 assert 'Welcome to KyroSpades !' in banner_json2
+
+
+# The book names its own home, and its pictures ride along: the fetch URL
+# lives in the json, in plain text ("source", the base URL of the Banner
+# folder), so a fork points the strip at its own repo without rebuilding;
+# the built-in default only serves a book that names none. Pictures
+# download again at every launch - never a skip-if-present - and the strip
+# reloads in the render pass the moment one lands, so a slow line only
+# delays the swap, it never blanks the tile.
+hud_c13 = (root / 'src/hud.c').read_text()
+assert '#define SERVERLIST_NEWS_BASE_URL' in hud_c13
+assert 'raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner"' in hud_c13
+assert 'static void hud_serverlist_news_base(char* out, size_t out_size) {' in hud_c13
+assert 'json_object_get_string(book, "source")' in hud_c13
+assert 'strncmp(source, "http://", 7)' in hud_c13
+assert 'strncmp(source, "https://", 8)' in hud_c13
+assert 'strpbrk(source, " \\t\\r\\n")' in hud_c13
+assert 'snprintf(url, sizeof(url), "%s/news.json", base);' in hud_c13
+assert 'static void hud_serverlist_news_fetch_pictures(const char* base, const httpclient_options* opts) {' in hud_c13
+assert 'snprintf(url, sizeof(url), "%s/%s", base, image);' in hud_c13
+assert 'httpclient_download(url, path, opts, &res, err, sizeof(err)) == 0' in hud_c13
+assert 'file_load_sized(path, &probe)' not in hud_c13
+assert hud_c13.count('serverlist_news_fresh = 1;') >= 2
+assert hud_c13.count('if(serverlist_news_fresh) {') == 1
+assert hud_c13.count('serverlist_news_fresh = 0;') == 2
+banner_json3 = (root / 'resources' / 'Banner' / 'news.json').read_text()
+assert '"source"' in banner_json3
+assert '"source": "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner"' in banner_json3
+assert 'at every launch' in banner_json3
+assert 'NEW file name' not in banner_json3
+assert 'Welcome to KyroSpades !' in banner_json3

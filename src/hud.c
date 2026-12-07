@@ -5672,23 +5672,47 @@ static void hud_serverlist_clear_news(void) {
 }
 
 /* Fresh news at every launch: the book lives in the repo, and the client
-   asks GitHub for it each time it starts. The HTTPS client blocks, so the
-   fetch rides its own short-lived thread; until it lands the strip shows
-   the local copy, and when the fresh book arrives the strip reloads from
-   it. Pictures download only when their name is missing on the machine -
-   a picture that changes under the same name is pushed by renaming it. */
-#define SERVERLIST_NEWS_BOOK_URL \
-        "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner/news.json"
-#define SERVERLIST_NEWS_IMAGE_URL \
-        "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner/%s"
+   asks for it each time it starts. The HTTPS client blocks, so the fetch
+   rides its own short-lived thread; until it lands the strip shows the
+   local copy, and the strip reloads as the book and then each of its
+   pictures land. Pictures download again at every launch - a download
+   that fails or stalls on a slow line leaves the old picture in place,
+   and the new one takes over the moment it has arrived. */
+#define SERVERLIST_NEWS_BASE_URL \
+        "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner"
 
 static pthread_t serverlist_news_thread;
 static int serverlist_news_fetch_started = 0;
 static volatile int serverlist_news_fresh = 0;
 
-/* Every picture the fresh book names, when the machine does not hold it
-   yet. Names stay plain file names: never a path, never a traversal. */
-static void hud_serverlist_news_fetch_pictures(const httpclient_options* opts) {
+/* Where the book is fetched from: the book itself names its home. The
+   "source" key holds, in plain text, the base URL of its own folder, so
+   the strip can be pointed at another repository without rebuilding the
+   client. The local copy carries the key between launches; a book that
+   carries none falls back to the built-in home above. */
+static void hud_serverlist_news_base(char* out, size_t out_size) {
+        snprintf(out, out_size, "%s", SERVERLIST_NEWS_BASE_URL);
+        size_t size = 0;
+        unsigned char* data = file_load_sized("Banner/news.json", &size);
+        JSON_Value* js = data ? json_parse_string((char*)data) : NULL;
+        JSON_Object* book = js ? json_value_get_object(js) : NULL;
+        const char* source = book ? json_object_get_string(book, "source") : NULL;
+        if(source && (!strncmp(source, "http://", 7) || !strncmp(source, "https://", 8))
+           && strlen(source) < out_size && !strpbrk(source, " \t\r\n"))
+                snprintf(out, out_size, "%s", source);
+        if(js)
+                json_value_free(js);
+        free(data);
+        size_t n = strlen(out);
+        while(n > 0 && out[n - 1] == '/')
+                out[--n] = '\0';
+}
+
+/* Every picture the fresh book names, downloaded again each launch. The
+   download renames into place, so the old picture shows until the new one
+   lands, and each arrival reloads the strip. Names stay plain file names:
+   never a path, never a traversal. */
+static void hud_serverlist_news_fetch_pictures(const char* base, const httpclient_options* opts) {
         size_t size = 0;
         unsigned char* data = file_load_sized("Banner/news.json", &size);
         JSON_Value* js = data ? json_parse_string((char*)data) : NULL;
@@ -5700,20 +5724,18 @@ static void hud_serverlist_news_fetch_pictures(const httpclient_options* opts) {
                 if(!image || !*image || strchr(image, '/') || strchr(image, '\\') || strchr(image, ':'))
                         continue;
                 char path[256];
-                size_t probe = 0;
                 snprintf(path, sizeof(path), "Banner/%s", image);
-                unsigned char* local = file_load_sized(path, &probe);
-                if(local) {
-                        free(local);
-                        continue;
-                }
-                char url[512];
-                snprintf(url, sizeof(url), SERVERLIST_NEWS_IMAGE_URL, image);
+                char url[768];
+                snprintf(url, sizeof(url), "%s/%s", base, image);
                 char err[256] = {0};
                 httpclient_response res;
                 httpclient_response_init(&res);
-                if(httpclient_download(url, path, opts, &res, err, sizeof(err)) != 0)
+                if(httpclient_download(url, path, opts, &res, err, sizeof(err)) == 0) {
+                        /* the new picture has landed: the strip swaps to it */
+                        serverlist_news_fresh = 1;
+                } else {
                         log_debug("news fetch: picture %s did not arrive: %s", image, err);
+                }
                 httpclient_response_free(&res);
         }
         if(js)
@@ -5737,11 +5759,18 @@ static void* hud_serverlist_news_fetch(void* arg) {
         httpclient_response res;
         httpclient_response_init(&res);
         char err[256] = {0};
+        char base[512];
+        hud_serverlist_news_base(base, sizeof(base));
+        char url[576];
+        snprintf(url, sizeof(url), "%s/news.json", base);
         /* the client writes through a temporary name and renames into
            place, so a failed or interrupted fetch never breaks the local
            copy the strip is already showing */
-        if(httpclient_download(SERVERLIST_NEWS_BOOK_URL, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0) {
-                hud_serverlist_news_fetch_pictures(&opts);
+        if(httpclient_download(url, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0) {
+                /* the fresh book may name a new home: its pictures come
+                   from there, and the next launch fetches from there */
+                hud_serverlist_news_base(base, sizeof(base));
+                hud_serverlist_news_fetch_pictures(base, &opts);
                 serverlist_news_fresh = 1;
         } else {
                 log_debug("news fetch: the fresh book did not arrive: %s", err);
@@ -5906,8 +5935,9 @@ static void hud_serverlist_init() {
         }
 #endif
         /* The news tiles read the game's own copy first - instant, and
-           there even offline - then a fresh book is fetched from the repo
-           once a launch, and the strip reloads when it lands. */
+           there even offline - then a fresh book is fetched once a launch;
+           the strip reloads in the render pass as the book and then each
+           of its pictures land. */
         if(!serverlist_news_exists)
                 hud_serverlist_load_news();
         if(!serverlist_news_fetch_started) {
@@ -5915,10 +5945,6 @@ static void hud_serverlist_init() {
                         pthread_detach(serverlist_news_thread);
                         serverlist_news_fetch_started = 1;
                 }
-        }
-        if(serverlist_news_fresh) {
-                serverlist_news_fresh = 0;
-                hud_serverlist_load_news();
         }
 
         serverlist_con_established = request_serverlist != NULL;
@@ -6442,6 +6468,12 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
 
                 mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.3F);
 
+                /* the fetch thread lands the book and then each picture;
+                   the strip rereads the folder the moment one arrives */
+                if(serverlist_news_fresh) {
+                        serverlist_news_fresh = 0;
+                        hud_serverlist_load_news();
+                }
                 if(serverlist_news_exists && settings.show_news) {
                         mu_begin_panel(ctx, "News");
                         mu_Container* news_cnt = mu_get_current_container(ctx);
