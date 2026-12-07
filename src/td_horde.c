@@ -1524,7 +1524,7 @@ void td_horde_tick(double now) {
 				}
 				h_phase = TD_HORDE_INTERMISSION;
 				h_phase_until = now + h_cfg.intermission_seconds;
-				h_core_hp = h_cfg.core_hp < h_core_hp + h_cfg.core_mend ? h_core_hp + h_cfg.core_mend : h_cfg.core_hp;
+				h_core_hp = h_core_hp + h_cfg.core_mend < h_cfg.core_hp ? h_core_hp + h_cfg.core_mend : h_cfg.core_hp;
 				if(h_cfg.roam_spawns)
 					h_roam();
 			}
