@@ -1,0 +1,55 @@
+name: CI failure report
+
+# The CI's own doctor: when a Build KS-Beta run fails, the failing
+# jobs' logs land in an issue the whole team can read without digging
+# through the Actions tab. One issue per run, found by its title, so a
+# re-run never opens a second page for the same failure.
+on:
+  workflow_run:
+    workflows: ["Build KS-Beta"]
+    types: [completed]
+
+permissions:
+  actions: read
+  issues: write
+  contents: read
+
+jobs:
+  report:
+    # Only failures are worth a page; a green run says nothing.
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Post the failing jobs' logs as an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # The failed jobs' own log first; the whole run's tail as a
+          # fallback when the failed-view comes back empty.
+          LOG="$(gh run view "$RUN_ID" --log-failed 2>/dev/null | tail -c 24000 || true)"
+          if [ -z "$LOG" ]; then
+            LOG="$(gh run view "$RUN_ID" --log 2>/dev/null | tail -c 24000 || true)"
+          fi
+          if [ -z "$LOG" ]; then
+            LOG="(no log could be read for run $RUN_ID)"
+          fi
+          {
+            echo "The run $RUN_URL (commit \`$HEAD_SHA\`) failed."
+            echo
+            echo '```'
+            echo "$LOG"
+            echo '```'
+          } > body.md
+          TITLE="CI failure report (run #$RUN_NUMBER)"
+          EXISTING="$(gh issue list --state open --search "$TITLE" --json number --limit 1 --jq '.[0].number // 0')"
+          if [ "$EXISTING" != "0" ] && [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi
