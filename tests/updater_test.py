@@ -113,6 +113,7 @@ abort_parts = [
 # would hide itself, and the update could never be tried again.
 digest_parts = [
     extract_line('static char updater_installed_digest[80]'),
+    extract_line('static int updater_release_offerable'),
     extract(source, 'static void updater_mark_installed'),
 ]
 

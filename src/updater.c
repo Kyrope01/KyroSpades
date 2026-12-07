@@ -103,6 +103,9 @@ static updater_status updater_current;
 
 static struct updater_release updater_release_info;
 static int updater_release_known = 0;
+/* A parsed release is not necessarily an update. This is set only after a
+   successful check establishes that it is newer and safe to install. */
+static int updater_release_offerable = 0;
 /* The digest of the release that was installed, so that it is never
    offered again. */
 static char updater_installed_digest[80] = {0};
@@ -125,6 +128,7 @@ static void updater_mark_installed(const char* digest) {
 		return;
 	pthread_mutex_lock(&updater_lock);
 	snprintf(updater_installed_digest, sizeof(updater_installed_digest), "%s", digest);
+	updater_release_offerable = 0;
 	pthread_mutex_unlock(&updater_lock);
 }
 
@@ -380,9 +384,11 @@ static int updater_fetch_commit_time(const char* commit, long* out_time) {
 
    The release uses a rolling tag, so the tag says nothing about the build.
    The workflow run that produced the release does: its head commit is the
-   commit that was compiled. The run is found by looking for the successful
-   run whose finishing time is closest to the moment the release was
-   published.
+   commit that was compiled. The run is found by looking for the completed
+   release workflow whose finishing time is closest to the moment the
+   release was published. A platform job can fail while the release job
+   still succeeds, so the overall run conclusion must not be required to
+   be "success".
 
    The finishing time of that run is also when the published build was
    made, which is what the comparison against the running build uses. */
@@ -391,9 +397,9 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	char url[512];
 	/* The event is not filtered: the release workflow is started by hand
 	   (workflow_dispatch), but a push trigger would work just as well.
-	   A run that concluded successfully is a run that published the
-	   release, so the one closest to the release time is the build the
-	   release was made from.
+	   Completed runs are searched, including partially successful ones:
+	   a failed platform job does not stop the release job from publishing
+	   the other platforms.
 
 	   Only the runs around the moment the release was published are
 	   asked for. That keeps the list short and keeps the run of an old
@@ -405,10 +411,10 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 		   take a while, so the window is wide on that side. */
 		updater_format_timestamp(release_time - 6 * 60 * 60, from, sizeof(from));
 		updater_format_timestamp(release_time + 2 * 60 * 60, to, sizeof(to));
-		snprintf(url, sizeof(url), "%s/actions/runs?status=success&branch=main&per_page=20&created=%s..%s",
+		snprintf(url, sizeof(url), "%s/actions/runs?status=completed&branch=main&per_page=100&created=%s..%s",
 			UPDATER_API_BASE, from, to);
 	} else {
-		snprintf(url, sizeof(url), "%s/actions/runs?status=success&branch=main&per_page=20", UPDATER_API_BASE);
+		snprintf(url, sizeof(url), "%s/actions/runs?status=completed&branch=main&per_page=100", UPDATER_API_BASE);
 	}
 
 	httpclient_options opts;
@@ -436,13 +442,6 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	long best_difference = -1;
 	long best_time = 0;
 
-	/* The release is published by one workflow, but other workflows build
-	   as well. The run of the release workflow is preferred; when it is not
-	   among the runs, any run is better than no commit at all. */
-	char fallback_commit[64] = {0};
-	long fallback_difference = -1;
-	long fallback_time = 0;
-
 	for(int i = 0; i < count; i++) {
 		JSON_Object* run = json_array_get_object(runs, i);
 		if(!run)
@@ -460,21 +459,11 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 		if(difference < 0)
 			difference = -difference;
 
-		if(fallback_difference < 0 || difference < fallback_difference) {
-			fallback_difference = difference;
-			fallback_time = run_time;
-			snprintf(fallback_commit, sizeof(fallback_commit), "%s", head_sha);
-		}
-
-		/* The run of the workflow that publishes the release is the
-		   one that built it. The API gives the file of the workflow
-		   and its name; either of them may carry the name of the
-		   workflow, so both are looked at. */
+		/* Only the exact release workflow identifies the assets. A nearby
+		   commit from an unrelated workflow is not evidence and could make
+		   the client install a release it already has, or an older one. */
 		const char* path = json_object_get_string(run, "path");
-		const char* name = json_object_get_string(run, "name");
-		int is_release_workflow = (path && strstr(path, "Build KS Win Linux Mac Android")) ||
-		                           (name && strstr(name, "Build KS Win Linux Mac Android"));
-		if(!is_release_workflow)
+		if(!path || strcmp(path, ".github/workflows/Build KS Win Linux Mac Android.yml"))
 			continue;
 
 		if(best_difference < 0 || difference < best_difference) {
@@ -485,15 +474,6 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 	}
 
 	json_value_free(root);
-
-	if(!best_commit[0]) {
-		/* The workflow that publishes the release was not among the
-		   runs. Any run close to the release time is still a better
-		   answer than none. */
-		snprintf(best_commit, sizeof(best_commit), "%s", fallback_commit);
-		best_difference = fallback_difference;
-		best_time = fallback_time;
-	}
 
 	/* A run that finished hours away from the release was not the one
 	   that produced it. */
@@ -681,21 +661,28 @@ static void updater_run_check(void) {
 
 	if(updater_fetch_release(&release, err, sizeof(err)) != 0) {
 		log_info("updater: the release check failed: %s", err);
-		/* A failed check must not offer an update that was never
-		   seen -- but a release that was found earlier is still
-		   there, so it stays available. */
+		/* Only a release that a previous check proved installable stays
+		   available. Merely having seen a release is not enough: it may
+		   already be installed, older, or the build currently running. */
 		pthread_mutex_lock(&updater_lock);
 		int known = updater_release_known;
+		int offerable = updater_release_offerable;
 		pthread_mutex_unlock(&updater_lock);
-		updater_set_state(known ? UPDATER_AVAILABLE : UPDATER_IDLE, err);
+		if(offerable)
+			updater_set_state(UPDATER_AVAILABLE, err);
+		else if(known)
+			updater_set_state(UPDATER_FAILED, err);
+		else
+			updater_set_state(UPDATER_IDLE, err);
 		return;
 	}
 
 	char commit[64] = {0};
 	long build_time = 0;
 	if(updater_lookup_remote_commit(release.release_time, release.asset_name, release.sha256, commit, sizeof(commit), &build_time) != 0) {
-		/* The commit stays unknown, so the comparison falls back to
-		   the time of the release. */
+		/* The timestamp fallback is only safe for a client that has no
+		   commit identity of its own. An identified client is guarded
+		   below so it cannot be offered the build it is already running. */
 		commit[0] = 0;
 		build_time = 0;
 	}
@@ -719,9 +706,24 @@ static void updater_run_check(void) {
 	if(already_installed)
 		newer = 0;
 
+	int local_commit_known = updater_local.commit[0] && strcmp(updater_local.commit, "?");
+	if(newer && !commit[0] && local_commit_known) {
+		/* A publication timestamp is later than the commit it publishes,
+		   including when both describe the build already running. Without
+		   the remote commit there is no safe automatic update decision. */
+		pthread_mutex_lock(&updater_lock);
+		updater_release_info = release;
+		updater_release_known = 1;
+		updater_release_offerable = 0;
+		pthread_mutex_unlock(&updater_lock);
+		updater_set_state(UPDATER_FAILED, "the published build could not be identified; try again later");
+		return;
+	}
+
 	pthread_mutex_lock(&updater_lock);
 	updater_release_info = release;
 	updater_release_known = 1;
+	updater_release_offerable = newer;
 	pthread_mutex_unlock(&updater_lock);
 
 	if(!newer) {
@@ -1340,9 +1342,10 @@ static void updater_run_update(void) {
 	pthread_mutex_lock(&updater_lock);
 	struct updater_release release = updater_release_info;
 	int known = updater_release_known;
+	int offerable = updater_release_offerable;
 	pthread_mutex_unlock(&updater_lock);
 
-	if(!known || !release.download_url[0]) {
+	if(!known || !offerable || !release.download_url[0]) {
 		updater_set_state(UPDATER_IDLE, "there is no update to install");
 		return;
 	}
