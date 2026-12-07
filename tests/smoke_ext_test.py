@@ -3017,6 +3017,21 @@ td_c21_hh = (root / 'src/td_horde.h').read_text()
 assert 'int td_horde_core_max_hp(void);' in td_c21_hh
 assert 'void td_horde_add_core_max_hp(int amount);' in td_c21_hh
 
+# td_c22: the cheat's own fistful, the store's own testing purse. /dosh
+# grants Zedcreds out of thin air (the reference sells its dosh at the
+# price of the run's book; this seat keeps no book, so the dosh is
+# free), /money says the purse, and a word the seat does not know is
+# told the three words it does.
+td_c22 = (root / 'src/td_server.c').read_text()
+assert 'static void td_dosh_command(const char* line)' in td_c22
+assert 'give <= 0 || give > 100000' in td_c22
+assert 'The dosh reads nothing: /dosh 50' in td_c22
+assert '%d more Zedcreds in hand.' in td_c22
+assert 'td_dosh_command(line);' in td_c22
+assert 'memcmp(line, "/dosh", 5)' in td_c22
+assert 'strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0' in td_c22
+assert 'Commands here: /dosh, /money, /buy' in td_c22
+
 harness_c19 = r'''
 #include <assert.h>
 #include <math.h>

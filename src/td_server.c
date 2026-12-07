@@ -2394,6 +2394,31 @@ static void td_store_command(const char* line) {
 	}
 }
 
+/* The cheat's own fistful: Zedcreds out of thin air, the store's own
+   testing purse. The reference sells its dosh at the price of the run's
+   book; this seat keeps no book, so the dosh is free. */
+static void td_dosh_command(const char* line) {
+	const char* rest = line + 5;
+	int give = 0;
+	while(*rest == ' ' || *rest == '\t')
+		++rest;
+	while(*rest >= '0' && *rest <= '9') {
+		if(give <= 100000)
+			give = give * 10 + (*rest - '0');
+		++rest;
+	}
+	if(give <= 0 || give > 100000) {
+		td_send_chat("The dosh reads nothing: /dosh 50");
+		return;
+	}
+	td_zc += give;
+	{
+		char text[96];
+		snprintf(text, sizeof(text), "%d more Zedcreds in hand.", give);
+		td_send_chat(text);
+	}
+}
+
 /* The smoke's sixth sub: the purse, the wave and the core the world
    stands at, what the hand owns and what the cards ask - the store's
    whole word, said on change and every five seconds besides, the same
@@ -3009,6 +3034,14 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 			if(n >= 4 && memcmp(line, "/buy", 4) == 0
 			   && (n == 4 || line[4] == ' ' || line[4] == '\t'))
 				td_store_command(line);
+			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
+				td_dosh_command(line);
+			else if(strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0) {
+				char text[64];
+				snprintf(text, sizeof(text), "%d Zedcreds in hand.", td_zc);
+				td_send_chat(text);
+			} else if(line[0] == '/')
+				td_send_chat("Commands here: /dosh, /money, /buy");
 			break;
 		}
 		case PACKET_POSITIONDATA_ID:
