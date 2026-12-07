@@ -1142,7 +1142,7 @@ static int td_dig_lead(td_zombie* p, int leg_led) {
 	int took = 0;
 	const double now = td_world_time;
 
-	if(!td_horde_running() || !td_dig_enabled() || p->body.airborne)
+	if(!td_horde_running() || !td_horde_dig_enabled() || p->body.airborne)
 		return 0;
 	cx = (int)floorf(p->body.pos.x);
 	cy = (int)floorf(p->body.pos.y);
@@ -1153,14 +1153,14 @@ static int td_dig_lead(td_zombie* p, int leg_led) {
 	{
 		const int stuck_licence = p->stuck_at >= 0.0 && !leg_led &&
 		                         now - p->stuck_at >= kStuckDigWindup &&
-		                         now - p->spade_at >= td_dig_seconds();
+		                         now - p->spade_at >= td_horde_dig_seconds();
 		const int watch_licence = p->dig_watch_at >= 0.0 &&
 		                          now - p->dig_watch_at >= kDigWatchSeconds &&
-		                          now - p->spade_at >= td_dig_seconds();
+		                          now - p->spade_at >= td_horde_dig_seconds();
 		const int detour_licence = leg_led && p->stuck_at >= 0.0 &&
 		                          p->detour_at >= 0.0 &&
 		                          now - p->detour_at >= kDigDetourSeconds &&
-		                          now - p->spade_at >= td_dig_seconds();
+		                          now - p->spade_at >= td_horde_dig_seconds();
 		const int licensed = stuck_licence || watch_licence || detour_licence;
 		const int working = now - p->spade_at < kDigStaySeconds;
 		if(leg_led && !licensed && !working)
@@ -1271,7 +1271,7 @@ static int td_dig_lead(td_zombie* p, int leg_led) {
 		   head's work, not a follower's */
 		if(p->ahead_id >= 0 && p->stuck_at < 0.0)
 			return 1;
-		if(now < p->spade_at + td_dig_seconds())
+		if(now < p->spade_at + td_horde_dig_seconds())
 			return 1;
 		if(!td_horde_solid(tx, ty, spade_z))
 			return 1; /* the field has not caught up yet */
@@ -1321,7 +1321,7 @@ static int td_dig_lead(td_zombie* p, int leg_led) {
 		}
 		if(took) {
 			p->spade_at = now;
-			td_show_swing(p, td_dig_seconds());
+			td_show_swing(p, td_horde_dig_seconds());
 			return 1;
 		}
 		return 0; /* a stroke that moved nothing is no work */
@@ -1793,7 +1793,7 @@ static void td_steer_zombie(td_zombie* p) {
 	/* the unstick. Progress is measured flat, window by window; the
 	   pin is a place, not a pace; and the leader is scored by the
 	   field itself, the yo-yo's own windows counted */
-	if(now - p->walk_ref_at >= 0.5 && now - p->spade_at >= td_dig_seconds()) {
+	if(now - p->walk_ref_at >= 0.5 && now - p->spade_at >= td_horde_dig_seconds()) {
 		const float moved = fabsf(p->body.pos.x - p->walk_ref.x) +
 		                    fabsf(p->body.pos.y - p->walk_ref.y);
 		p->walk_ref = p->body.pos;

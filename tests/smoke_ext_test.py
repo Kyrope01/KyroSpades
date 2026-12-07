@@ -2900,6 +2900,11 @@ assert 'td_horde_on_core_damaged(10);' in td_c19
 assert 'td_horde_on_zombie_killed();' in td_c19
 assert 'td_horde_clear_wave(td_world_time);' in td_c19
 assert 'td_horde_stop();' in td_c19
+# the horde's own dig reads go by their full names: a stale short name
+# compiles nowhere and links nowhere (the CI's own four red builds)
+assert 'td_dig_enabled(' not in td_c19 and 'td_dig_seconds(' not in td_c19
+assert td_c19.count('td_horde_dig_seconds()') >= 5
+assert 'td_horde_dig_enabled()' in td_c19
 cm19 = (root / 'src/CMakeLists.txt').read_text()
 assert 'list(APPEND CLIENT_SOURCES td_horde.c)' in cm19
 assert 'list(APPEND CLIENT_SOURCES td_physics.c)' in cm19
