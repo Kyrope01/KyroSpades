@@ -61,6 +61,25 @@ jobs:
           cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ..
           make -j$(nproc)
 
+      # The whole test suite, the same loop dev.sh runs, on the same MSYS2
+      # toolchain the players' builds use: a harness that compiles or an
+      # assert that holds on a dev machine must hold here too. A failed
+      # test reddens the job (the release still ships whatever built, its
+      # own job runs even on failure), and the log names the failures.
+      - name: Run test suite (Windows)
+        if: matrix.platform == 'windows'
+        shell: msys2 {0}
+        run: |
+          failed=""
+          for t in tests/*_test.py; do
+            echo "-- $t"
+            if python3 "$t"; then :; else echo "!! FAILED: $t"; failed="$failed $t"; fi
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Test failures:$failed"
+            exit 1
+          fi
+
       - name: Bundle DLLs (Windows)
         if: matrix.platform == 'windows'
         shell: msys2 {0}
