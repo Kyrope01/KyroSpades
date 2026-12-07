@@ -7127,24 +7127,23 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                    same convention the server list's Join/Local row uses.
                    The old {-1, -start_w} let the first cell eat the whole
                    row and clipped the button outside the panel. */
-                int start_w = ctx->text_width(ctx->style->font, "Start", 0) * 2.0F;
-                mu_layout_row(ctx, 2, (int[]) {-start_w, -1}, 0);
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
                 mu_button_ex(ctx, "Hold your ground against endless waves of zombies.", 0, MU_OPT_NOINTERACT);
-                if(mu_button_ex(ctx, "Start", 0, MU_OPT_ALIGNRIGHT))
-                        towerdefense_join_pending = true;
 
                 /* the maps and their records: the panel the screen is about,
                    close to half the window tall whatever the list holds */
                 mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.42F);
                 mu_begin_panel(ctx, "Maps");
-                int play_w = ctx->text_width(ctx->style->font, "Play", 0) * 2.0F;
-                mu_layout_row(ctx, 2, (int[]) {-play_w, -1}, 0);
+                int start_w = ctx->text_width(ctx->style->font, "Start", 0) * 2.0F;
+                mu_layout_row(ctx, 2, (int[]) {-start_w, -1}, 0);
                 char selected_label[96];
                 snprintf(selected_label, sizeof(selected_label), "Selected: %s",
                          towerdefense_selected ? towerdefense_roster_name[towerdefense_selected - 1]
                                                : "Termina Fields");
                 mu_button_ex(ctx, selected_label, 0, MU_OPT_NOINTERACT);
-                if(mu_button(ctx, "Play"))
+                /* the one button that plays: it stands beside the selected
+                   map and launches the embedded server for it */
+                if(mu_button(ctx, "Start"))
                         towerdefense_join_pending = true;
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
                 for(int i = 0; i <= towerdefense_roster_count; i++) {
@@ -7166,12 +7165,18 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 }
                 mu_end_panel(ctx);
 
-                /* the coop invite code: the field only holds it for now,
-                   the feature that spends it arrives later */
+                /* the coop invite code: the field and its Join button sit
+                   beside each other, both dark and inert until the feature
+                   that spends them arrives - the veil is the store's own
+                   recipe, a wash drawn over a NOINTERACT widget */
                 int code_w = ctx->text_width(ctx->style->font, "Friend code:", 0) * 2.0F;
-                mu_layout_row(ctx, 2, (int[]) {code_w, -1}, 0);
+                int join_w = ctx->text_width(ctx->style->font, "Join", 0) * 2.0F;
+                mu_layout_row(ctx, 3, (int[]) {code_w, -join_w, -1}, 0);
                 mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
-                hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0);
+                hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT);
+                mu_draw_rect(ctx, ctx->last_rect, mu_color(0, 0, 0, 140));
+                mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);
+                mu_draw_rect(ctx, ctx->last_rect, mu_color(0, 0, 0, 140));
 
                 /* half the space it used to fill: the maps own the screen */
                 mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.14F);
@@ -7203,7 +7208,9 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                    map in-process on 127.0.0.1:32890 before the join walks the
                    loopback to it - the same port the XRspades training host
                    kept, so when an external host already owns the port the
-                   start call says so and the join below still finds that one. */
+                   start call says so and the join below still finds that one.
+                   Every failure says so too now: a join at a dead port used
+                   to search for a few seconds and die without a word. */
                 const char* td_map_path = NULL;
                 if(towerdefense_selected > 0 && towerdefense_selected <= towerdefense_roster_count)
                         td_map_path = towerdefense_roster_path[towerdefense_selected - 1];
@@ -7222,8 +7229,16 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                         if(file_exists(td_default_map))
                                 td_map_path = td_default_map;
                 }
-                if(td_map_path)
-                        td_server_start(td_map_path);
+                if(!td_map_path) {
+                        log_warn("Tower Defense: the map file could not be found");
+                        chat_showpopup("The map could not be found on disk", 5.0F, rgb(255, 0, 0));
+                        return;
+                }
+                if(!td_server_start(td_map_path)) {
+                        log_warn("Tower Defense: the embedded server could not start for %s", td_map_path);
+                        chat_showpopup("The embedded server could not start (see the log)", 5.0F, rgb(255, 0, 0));
+                        return;
+                }
                 server_c("aos://16777343:32890", "Tower Defense", 0);
         }
 }

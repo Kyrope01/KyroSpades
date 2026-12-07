@@ -2523,7 +2523,7 @@ assert 'server_c("aos://16777373:32890", "Tower Defense", 0)' not in hud_c5
 assert 'server_c("aos://16777343:32890", "Tower Defense", 0)' in hud_c5
 assert 'towerdefense_scores.txt' in hud_c5
 assert 'Termina_FieldsTD' in hud_c5
-assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c5
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c5
 assert 'towerdefense_coop_url' in hud_c5
 assert 'towerdefense_scan_maps' in hud_c5
 assert 'hud_serverlist_load_news' in hud_c5
@@ -2554,10 +2554,10 @@ hud_c6 = (root / 'src/hud.c').read_text()
 assert 'settings.window_height * 0.42F' in hud_c6
 assert 'settings.window_height * 0.14F' in hud_c6
 assert 'towerdefense_join_pending' in hud_c6
-assert 'if(mu_button(ctx, "Play"))' in hud_c6
+assert 'if(mu_button(ctx, "Start"))' in hud_c6
 assert '"Selected: %s"' in hud_c6
 assert hud_c6.count('server_c("aos://16777343:32890", "Tower Defense", 0)') == 1
-assert hud_c6.count('towerdefense_join_pending') == 5
+assert hud_c6.count('towerdefense_join_pending') == 4
 
 
 # The picker's buttons render: microui expands a negative cell width from
@@ -2569,8 +2569,9 @@ assert hud_c6.count('towerdefense_join_pending') == 5
 # answered for "Maps" on Windows and put shot0560.vxl in the roster.
 hud_c7 = (root / 'src/hud.c').read_text()
 assert 'mu_layout_row(ctx, 2, (int[]) {-start_w, -1}, 0);' in hud_c7
-assert 'mu_layout_row(ctx, 2, (int[]) {-play_w, -1}, 0);' in hud_c7
-assert 'mu_layout_row(ctx, 2, (int[]) {code_w, -1}, 0);' in hud_c7
+assert 'mu_layout_row(ctx, 3, (int[]) {code_w, -join_w, -1}, 0);' in hud_c7
+assert 'mu_button_ex(ctx, "Hold your ground against endless waves of zombies.", 0, MU_OPT_NOINTERACT);' in hud_c7
+assert 'mu_button_ex(ctx, "Start", 0, MU_OPT_ALIGNRIGHT)' not in hud_c7
 assert '(int[]) {-1, -start_w}, 0);' not in hud_c7
 assert '(int[]) {-1, -play_w}, 0);' not in hud_c7
 assert 'if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {' in hud_c7
@@ -2734,3 +2735,25 @@ assert '"source": "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD
 assert 'at every launch' in banner_json3
 assert 'NEW file name' not in banner_json3
 assert 'Welcome to KyroSpades !' in banner_json3
+
+
+# The Tower Defense screen's two buttons find their places: START stands in
+# the Selected row beside the picked map and launches the embedded server,
+# while JOIN sits beside the friend code field, dark and inert with the
+# field itself until the coop feature arrives. A start that fails now says
+# so on the chat instead of joining a dead port for a few silent seconds,
+# and the embedded server's StateData buffer counts its own id byte.
+hud_c14 = (root / 'src/hud.c').read_text()
+assert 'if(mu_button(ctx, "Start"))' in hud_c14
+assert 'mu_button(ctx, "Play")' not in hud_c14
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c14
+assert 'mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);' in hud_c14
+assert hud_c14.count('mu_draw_rect(ctx, ctx->last_rect, mu_color(0, 0, 0, 140));') == 2
+assert 'if(!td_server_start(td_map_path)) {' in hud_c14
+assert 'The embedded server could not start (see the log)' in hud_c14
+assert 'The map could not be found on disk' in hud_c14
+assert hud_c14.count('chat_showpopup') >= 2
+td_c14 = (root / 'src/td_server.c').read_text()
+assert 'unsigned char state[1 + 31 + 52];' in td_c14
+assert 'unsigned char state[31 + 52];' not in td_c14
+assert 'td_send_raw(state, pos);' in td_c14

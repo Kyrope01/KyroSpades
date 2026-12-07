@@ -142,8 +142,9 @@ static void td_send_map_and_state(void) {
 	/* StateData, CTF flavour: fog, two team book plates, and the union
 	   of intel places all zero - the mode's own telling rides the chat,
 	   not the intel flags. The header is 31 bytes and the CTF union 52,
-	   exactly what the client's size check asks of a CTF server. */
-	unsigned char state[31 + 52];
+	   exactly what the client's size check asks of a CTF server; the
+	   buffer counts the packet id byte as well. */
+	unsigned char state[1 + 31 + 52];
 	size_t pos = 0;
 	state[pos++] = PACKET_STATEDATA_ID;
 	state[pos++] = 0; /* the local player's id */
