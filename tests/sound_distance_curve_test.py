@@ -114,12 +114,22 @@ static void reset_captures(void)
         pos[0] = pos[1] = pos[2] = -12345.0F;
 }
 
+/* Evaluate the OpenAL inverse-clamped formula using the parameters captured
+ * from the real production creation routine. */
+static float distance_gain(float world_distance)
+{
+        float distance = world_distance * SOUND_SCALE;
+        distance = fmaxf(got_ref, fminf(got_max, distance));
+        return got_ref / (got_ref + got_rolloff * (distance - got_ref));
+}
+
 static struct Sound_wav wav(float min, float max)
 { struct Sound_wav w = {42, min, max}; return w; }
 
 int main(void)
 {
-        /* world sounds must use the per-wav min/max scaled by SOUND_SCALE */
+        /* World sounds deliberately share the proven long-range inverse
+         * curve; legacy per-wav min/max values must not become cutoffs. */
         struct Sound_wav foot = wav(0.1F, 32.0F);
         struct Sound_wav rifle = wav(0.1F, 96.0F);
         struct Sound_wav reload = wav(0.1F, 16.0F);
@@ -128,44 +138,63 @@ int main(void)
 
         reset_captures();
         sound_create(SOUND_WORLD, &foot, 100.0F, 200.0F, 300.0F);
-        assert(fabsf(got_ref - 0.1F * SOUND_SCALE) < 1e-6);
-        assert(fabsf(got_max - 32.0F * SOUND_SCALE) < 1e-6);
-        assert(fabsf(got_rolloff - 1.0F) < 1e-6);
+        assert(got_ref == 15.0F);
+        assert(got_max == 1e10F);
+        assert(got_rolloff == 1.0F);
         assert(fabsf(pos[0] - 60.0F) < 1e-4 && fabsf(pos[1] - 120.0F) < 1e-4
                && fabsf(pos[2] - 180.0F) < 1e-4);
         assert(got_relative == AL_FALSE && got_looping == AL_FALSE);
         assert(added == 1 && played == 1 && last_buffer == 42);
 
+        /* A 15-unit reference is a 25-block full-volume region. Beyond it,
+         * gain decreases smoothly but never hits zero at the old per-wav
+         * limits of 16, 32, 53 or 96 blocks. */
+        assert(distance_gain(16.0F) == 1.0F);
+        assert(fabsf(distance_gain(32.0F) - 0.78125F) < 1e-6F);
+        assert(distance_gain(53.0F) > 0.47F);
+        assert(distance_gain(96.0F) > 0.26F);
+
         reset_captures();
         sound_create(SOUND_WORLD, &rifle, 1.0F, 2.0F, 3.0F);
-        assert(fabsf(got_max - 96.0F * SOUND_SCALE) < 1e-6);
+        assert(got_ref == 15.0F && got_max == 1e10F);
+        assert(fabsf(distance_gain(128.0F) - 0.1953125F) < 1e-6F);
+        assert(distance_gain(256.0F) > 0.097F);
+        float previous = 1.0F;
+        for(float d = 25.0F; d <= 200.0F; d *= 2.0F) {
+                float gain = distance_gain(d);
+                assert(isfinite(gain) && gain > 0.0F && gain <= previous);
+                previous = gain;
+        }
 
         reset_captures();
         sound_create(SOUND_WORLD, &reload, 0.0F, 0.0F, 0.0F);
-        assert(fabsf(got_max - 16.0F * SOUND_SCALE) < 1e-6);
+        assert(got_ref == 15.0F && got_max == 1e10F);
+        assert(distance_gain(16.0F) == 1.0F);
 
         reset_captures();
         sound_create(SOUND_WORLD, &horn, 0.0F, 0.0F, 0.0F);
-        assert(fabsf(got_max - 1024.0F * SOUND_SCALE) < 1e-6);
+        assert(got_ref == 15.0F && got_max == 1e10F);
 
         reset_captures();
         struct Player p = {{0.0F, 0.0F, 0.0F}};
         sound_create_sticky(&skin, &p, 7);
-        assert(fabsf(got_max - 53.0F * SOUND_SCALE) < 1e-6);
+        assert(got_ref == 15.0F && got_max == 1e10F);
         assert(got_relative == AL_FALSE);
 
-        /* local sounds stay relative, zero reference/rolloff so they never
-         * attenuate, and keep the large fixed max distance */
+        /* Local sounds stay relative and non-attenuating. Their positive
+         * reference avoids 0/0 in the inverse formula. */
         reset_captures();
         struct Sound_wav beep = wav(0.1F, 32.0F);
         sound_create(SOUND_LOCAL, &beep, 500.0F, 600.0F, 700.0F);
-        assert(got_ref == 0.0F);
+        assert(got_ref == 1.0F);
         assert(got_max == 2048.0F);
         assert(got_rolloff == 0.0F);
         assert(got_relative == AL_TRUE);
         assert(fabsf(pos[0]) < 1e-6 && fabsf(pos[1]) < 1e-6 && fabsf(pos[2]) < 1e-6);
+        assert(isfinite(distance_gain(1000000.0F)));
+        assert(distance_gain(1000000.0F) == 1.0F);
 
-        puts("sound distance curve: per-wav min/max, local pass-through passed");
+        puts("sound distance curve: inverse-distance tail and local pass-through passed");
 }
 '''
 with tempfile.TemporaryDirectory() as d:
@@ -177,14 +206,14 @@ with tempfile.TemporaryDirectory() as d:
                    check=True)
     r = subprocess.run([str(p / 'x')], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    assert 'per-wav min/max' in r.stdout, r.stdout
+    assert 'inverse-distance tail' in r.stdout, r.stdout
 
-# the shipped call sites themselves must carry the fix
-assert 'alSourcef(s.openal_handle, AL_REFERENCE_DISTANCE, s.local ? 0.0F : w->min * SOUND_SCALE);' in s
-assert 'alSourcef(s.openal_handle, AL_MAX_DISTANCE, s.local ? 2048.0F : w->max * SOUND_SCALE);' in s
-assert 'alDistanceModel(AL_LINEAR_DISTANCE_CLAMPED);' in s
-assert 's.local ? 1.0F : 15.0F' not in s
-assert '2048.0F : 1e10F' not in s
-assert 'AL_INVERSE_DISTANCE_CLAMPED' not in s
+# The shipped call sites themselves must carry the fix.
+assert 'alSourcef(s.openal_handle, AL_REFERENCE_DISTANCE, s.local ? 1.0F : 15.0F);' in s
+assert 'alSourcef(s.openal_handle, AL_MAX_DISTANCE, s.local ? 2048.0F : 1e10F);' in s
+assert 'alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);' in s
+assert 's.local ? 0.0F : w->min * SOUND_SCALE' not in s
+assert '2048.0F : w->max * SOUND_SCALE' not in s
+assert 'AL_LINEAR_DISTANCE_CLAMPED' not in s
 
 print('sound_distance_curve_test: harness + source constraints passed')
