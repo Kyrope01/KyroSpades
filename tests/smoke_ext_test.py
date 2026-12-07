@@ -2797,13 +2797,13 @@ td_c16 = (root / 'src/td_server.c').read_text()
 assert '#include "libvxl.h"' in td_c16
 assert '#include "smoke_ext.h"' in td_c16
 assert 'TD_CORE_ZONE_RADIUS 5' in td_c16
-assert 'TD_CORE_HEIGHT 3' in td_c16
+assert 'TD_ZOMBIE_MAX 250' in td_c16
 assert 'TD_CORE_RESEND_SECONDS 5' in td_c16
 assert 'libvxl_size(&side, &depth' in td_c16
 assert 'libvxl_create(&td_world, side, side, depth' in td_c16
 assert 'libvxl_write(&td_world, written, &written_size);' in td_c16
 assert 'libvxl_map_gettop(&td_world' in td_c16
-assert 'libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0xFF309B4Fu);' in td_c16
+assert td_c16.count('libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0x7F3080FFu);') == 2
 assert 'libvxl_map_setair(&td_world' in td_c16
 assert 'libvxl_free(&td_world)' in td_c16
 assert 'td_build_core();' in td_c16
@@ -2856,3 +2856,226 @@ for td_c18_name in ('FireTurretMG11.wav', 'FireTurretMG14.wav', 'FireTurretMG24.
                     'FireTurretMG34.wav', 'SpinTick.wav', 'Boss1.wav'):
     assert (root / 'resources/TowerDefense/wav' / td_c18_name).exists(), td_c18_name
     assert not (root / 'resources' / td_c18_name).exists(), td_c18_name
+
+
+# td_c19: the horde itself, the mode's second stone. The walk's field - one
+# Dijkstra over the standing surfaces, the legs' own word and the spade's
+# and the veto's candidate - carries the wave's own arithmetic (five the
+# first wave, one front it comes on), the spawns the host raises
+# CreatePlayer for, and the veto: a block may stand anywhere, a line of
+# columns that seals the last way in may not. The chats are the source's
+# own words, the fronts their own colours, the walkers their own faces,
+# and the physics is the port the zombies themselves will run: a body
+# dropped on the plain comes to rest with its feet just under the ground's
+# face, a held jump rises over a block, and a walk west over a one-block
+# step and the marker's own column climbs each in its turn - which is
+# what a zombie asks of every trench the players leave open.
+td_c19 = (root / 'src/td_server.c').read_text()
+assert 'The core is under attack! Core %d' in td_c19
+assert 'Wave %d: %d zombies coming' in td_c19
+assert 'Wave cleared; the core mends to %d' in td_c19
+assert 'The safety net takes the wave: it stood too long.' in td_c19
+assert 'Every wave is down. Victory!' in td_c19
+assert 'The core has fallen. Defeat.' in td_c19
+assert td_c19.count('That block would seal the last way in.') == 3
+assert td_c19.count('libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0x7F3080FFu);') == 2
+assert 'state[pos++] = 0xFF; /* fog 0x80E8FF: blue, green, red */' in td_c19
+assert 'state[pos++] = 0xC4; /* team 1 "Blue": the wire\'s blue is the byte\'s first */' in td_c19
+assert 'state[pos++] = 0x20; /* team 2 "Zombies": 0x1B5E20 */' in td_c19
+assert 'memcpy(state + pos, "Zombies", 7);' in td_c19
+assert '0xFF8000, 0xFF38B8, 0x3098FF, 0xFFE530, 0xFF2828,' in td_c19
+assert 'buf[pos++] = SMOKE_SUB_PATH;' in td_c19
+assert '#define TD_PACKET_SETOUTFIT_ID 117' in td_c19
+assert '#define TD_EXT_OUTFIT_ID 0x35' in td_c19
+assert '#define TD_OUTFIT_ZOMBIE 64' in td_c19
+assert 'offer[4] = TD_EXT_OUTFIT_ID;' in td_c19
+assert 'outfit[3] = TD_OUTFIT_ZOMBIE;' in td_c19
+assert 'buf[pos++] = PACKET_WORLDUPDATE_ID;' in td_c19
+assert 'td_horde_start(&cfg, td_column_loader, NULL)' in td_c19
+assert 'td_horde_restart(td_world_time);' in td_c19
+assert 'td_horde_tick(now);' in td_c19
+assert 'td_horde_can_build_line(line_x, line_y, nline)' in td_c19
+assert td_c19.count('td_horde_map_edit(') >= 3
+assert 'td_horde_on_core_damaged(10);' in td_c19
+assert 'td_horde_on_zombie_killed();' in td_c19
+assert 'td_horde_clear_wave(td_world_time);' in td_c19
+assert 'td_horde_stop();' in td_c19
+cm19 = (root / 'src/CMakeLists.txt').read_text()
+assert 'list(APPEND CLIENT_SOURCES td_horde.c)' in cm19
+assert 'list(APPEND CLIENT_SOURCES td_physics.c)' in cm19
+
+harness_c19 = r'''
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "td_horde.h"
+#include "td_physics.h"
+
+/* A world flat from a ground at 60, two blocks of marker standing at the
+   heart, and a one-block step just east of it. */
+static int load_column(void* ctx, int x, int y, uint64_t* out) {
+    uint64_t col = 0xFULL << 60;
+    (void)ctx;
+    if(x == 256 && y == 256)
+        col |= 0x3ULL << 58;
+    if(x == 257 && y == 256)
+        col |= 1ULL << 59;
+    *out = col;
+    return 1;
+}
+
+int main(void) {
+    td_horde_config cfg;
+    td_horde_spawn_at due[TD_H_MAX_ZOMBIES];
+    td_horde_cell route[256];
+    td_physics_body b;
+    td_physics_input in;
+    td_physics_step_result r;
+    float carry = 0.0f;
+    float min_z;
+    int got = 0, i, guard = 0, climbed = 0, n = 0;
+    double at;
+    static int rx[48], ry[48];
+
+    td_horde_config_default(&cfg);
+    cfg.core_x = 256;
+    cfg.core_y = 256;
+    cfg.core_top_z = 58;
+    assert(td_horde_start(&cfg, load_column, NULL) == 1);
+    assert(td_horde_running() == 1);
+    assert(td_horde_dig_enabled() == 1);
+    assert(td_horde_dig_seconds() > 0.3 && td_horde_dig_seconds() < 0.4);
+    assert(td_horde_solid(300, 300, 60) == 1);
+    assert(td_horde_solid(300, 300, 59) == 0);
+    assert(td_horde_solid(256, 256, 58) == 1);
+    assert(td_horde_solid(256, 256, 57) == 0);
+    assert(td_horde_ground(256, 256) == 58);
+    assert(td_horde_ground(300, 300) == 60);
+    assert(td_horde_stand_floor(300, 300) == 60);
+    assert(td_horde_distance(246, 256) == 10);
+    assert(td_horde_distance_at(246, 256, 60) == 10);
+    assert(td_horde_dig_distance_at(246, 256, 60) == 10);
+    assert(td_horde_near_core(258, 258, 2) == 1);
+    assert(td_horde_near_core(259, 258, 2) == 0);
+    assert(td_horde_wave_target(1) == 5);
+    assert(td_horde_wave_target(6) == 35);
+
+    /* the wave rises when the prep ends, and its five come due */
+    td_horde_restart(0.0);
+    td_horde_tick(cfg.prep_seconds + 0.05);
+    assert(td_horde_phase() == TD_HORDE_WAVE);
+    assert(td_horde_wave() == 1);
+    assert(td_horde_fronts(1) == 1);
+    assert(td_horde_safety_fired() == 0);
+    at = cfg.prep_seconds + 0.05;
+    while(got < 5 && guard < 200) {
+        ++guard;
+        at += 0.25;
+        td_horde_tick(at);
+        got += td_horde_take_due(due, TD_H_MAX_ZOMBIES, at);
+    }
+    assert(guard <= 200);
+    assert(got == 5);
+    assert(td_horde_up() == 5);
+    for(i = 0; i < 5; ++i) {
+        assert(due[i].x >= 0 && due[i].x < 512);
+        assert(due[i].y >= 0 && due[i].y < 512);
+        assert(due[i].z == 60); /* born on the plain, never on the marker */
+        assert(due[i].at > cfg.prep_seconds);
+    }
+    for(i = 0; i < 5; ++i)
+        td_horde_on_zombie_killed();
+    assert(td_horde_up() == 0);
+    assert(td_horde_wave_cleared() == 1);
+    td_horde_tick(at + 0.1);
+    assert(td_horde_phase() == TD_HORDE_INTERMISSION);
+    assert(td_horde_core_hp() == cfg.core_hp);
+
+    /* the veto: a block stands, a ring that seals the last way in does not */
+    assert(td_horde_can_build(250, 256, 59) == 1);
+    for(i = 250; i <= 262; ++i) {
+        rx[n] = i; ry[n++] = 250;
+        rx[n] = i; ry[n++] = 262;
+    }
+    for(i = 251; i <= 261; ++i) {
+        rx[n] = 250; ry[n++] = i;
+        rx[n] = 262; ry[n++] = i;
+    }
+    assert(n == 48);
+    assert(td_horde_can_build_line(rx, ry, n) == 0);
+    assert(td_horde_can_build_line(rx, ry, 22) == 1); /* half a ring stands */
+
+    /* the walk's own trace, the far end first and the heart last */
+    n = td_horde_trace_route(100, 256, route, 256);
+    assert(n >= 150 && n <= 160);
+    assert(route[0].x == 100 && route[0].y == 256 && route[0].z == 60);
+    assert(route[n - 1].x == 256 && route[n - 1].y == 256);
+
+    /* a body dropped on the plain comes to rest on its feet */
+    memset(&b, 0, sizeof b);
+    b.pos.x = 300.5f;
+    b.pos.y = 300.5f;
+    b.pos.z = 50.0f;
+    b.ori.x = 1.0f;
+    b.airborne = 1;
+    td_physics_input_clear(&in);
+    (void)td_physics_advance(&b, &in, 2.0f, &carry);
+    assert(!b.airborne);
+    assert(b.vel.z == 0.0f);
+    assert(fabsf(b.pos.z - 57.75f) < 0.02f);
+    assert(b.pos.x == 300.5f && b.pos.y == 300.5f);
+
+    /* a held jump rises over a block, and no further */
+    min_z = b.pos.z;
+    for(i = 0; i < 60; ++i) {
+        in.jump = !b.airborne;
+        (void)td_physics_advance(&b, &in, TD_P_FIXED_STEP, &carry);
+        if(b.pos.z < min_z)
+            min_z = b.pos.z;
+    }
+    assert(min_z < 56.6f);
+    assert(min_z > 55.5f);
+
+    /* west over the step and the marker's own column: each climbed in
+       its turn, then the plain again, resting */
+    memset(&b, 0, sizeof b);
+    b.pos.x = 258.5f;
+    b.pos.y = 256.5f;
+    b.pos.z = 50.0f;
+    b.ori.x = 1.0f;
+    b.airborne = 1;
+    td_physics_input_clear(&in);
+    carry = 0.0f;
+    (void)td_physics_advance(&b, &in, 2.0f, &carry);
+    assert(fabsf(b.pos.z - 57.75f) < 0.02f);
+    in.mb = 1;
+    min_z = b.pos.z;
+    for(i = 0; i < 300; ++i) {
+        r = td_physics_advance(&b, &in, TD_P_FIXED_STEP, &carry);
+        climbed |= r.climbed;
+        if(b.pos.z < min_z)
+            min_z = b.pos.z;
+    }
+    assert(climbed);
+    assert(min_z < 56.0f);      /* stood on the marker's own top */
+    assert(b.pos.x < 254.0f);   /* and walked on well past it */
+    assert(b.pos.y == 256.5f);
+    assert(fabsf(b.pos.z - 57.75f) < 0.02f);
+
+    td_horde_stop();
+    assert(td_horde_running() == 0);
+    puts("Horde field, wave, veto and physics tests passed");
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+    c = Path(d) / 'horde_test.c'
+    exe = Path(d) / 'horde_test'
+    c.write_text(harness_c19)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(root / 'src'), str(c),
+                    str(root / 'src/td_horde.c'), str(root / 'src/td_physics.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

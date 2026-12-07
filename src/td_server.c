@@ -17,37 +17,57 @@
 	along with KyroSpades.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-/* The embedded tower defense server, first stone: an in-process host that
-   answers the client's own 0.75 parsers, so the Tower Defense screen can
-   play its maps without an external XRspades build.
+/* The embedded tower defense server, second stone: THE HORDE.
 
-   What it does today: it accepts the loopback join on 127.0.0.1:32890,
-   walks the client through the handshake (HandshakeInit, VersionGet), the
-   map transfer (MapStart, the zlib stream in MapChunk slices, StateData),
-   and the spawn (SetColor + CreatePlayer on the join packet), then stands
-   by: the player's own builds come back as the echo the client waits for
-   (its local prediction paints nothing on its own), and every other
-   packet it sends is read and gracefully shelved.
+   A faithful port of the XRspades Tower Defense host (Sources/Training
+   at xrs_td), grunts alone this stone: the waves the field raises, the
+   walkers that walk them, the teeth that meet the core, and the words
+   - chats, trails, vetoes - the whole of it speaks. Everything the
+   XRspades server runs, the same numbers, the same order, the same
+   prose on the wire, so the client needs no second dialect.
 
-   The core stands now: the map is served carrying its column - blocks
-   of the builders' green read off the real ground at the map's heart,
-   or the nearest land when the heart is open air - and the CTF book
-   the StateData carries points the intel flag and the tent at it, so
-   the client draws the objective itself. The smoke extension is
-   offered alone and, once claimed, its fifth sub - the core's own
-   word - is said at the claim and every five seconds after, the
-   trail's own rhythm. A sphere of five voxels around the column
-   vetoes builds and digs in silence: no echo, no paint, so neither a
-   tower walls the marker in nor a trench undermines the floor it
-   stands on.
+   What runs here, in the order the source runs it:
+   - the map is served carrying its core: the column at the cell the
+     map's settings name (or the map's heart, on the nearest land),
+     two blocks on a named foot, three on the top of unnamed ground,
+     always the builders' violet 0x7F3080FF, and the CTF book points
+     the intel and the tent at it so the client draws the objective;
+   - the settings file beside the map - python-lite, the map's own
+     name with .txt - names the core's cell and up to ten zombie
+     spawn sites; sites unnamed leave the field its own four corners;
+   - the horde itself (td_horde.c) reads the columns, floods its
+     fields, ranks the corners, and raises each wave in a clearing on
+     the way in;
+   - every walker is a body the physics (td_physics.c) steps at
+     1/60 s, steered by the port of the source's own steer: heel
+     prints, the pack's single file, the strayed read, the dig
+     licences, the stuck clocks, the fling, the mercy of the road;
+   - the teeth meet the core on its own ground - a bite a 0.8 s, ten
+     off the core, an alarm a 4 s - and any person within three;
+   - the defenders' own shots the client never reports (it sends no
+     Hit), so the server casts them itself: the eye's ray against the
+     walkers' bands, the spade's reach as melee, and the TD rule that
+     nobody runs dry - the magazine refills behind every answer;
+   - the ways in said as paths (smoke sub 2), a front a colour, the
+     reading blinked at the source's own beat;
+   - the veto: the sphere around the core in silence, and the field's
+     own word - "That block would seal the last way in." - on every
+     build and line that would close the last door.
 
-   What it does not do yet - the horde, the waves, the store - arrives
-   in the next stones, on the wire the XRspades server already speaks
-   (Sources/Training at xrs_td), so the client needs no second dialect
-   for this one. */
+   What this stone does not carry yet, as the source has it and the
+   stones to come will port it: the specials (the spitter, the
+   leaper, the tank, the healer, the boomer), the hunt field, the
+   grenades and their craters, the sentry guns, the store, the ping of
+   a streaming spawn, and the record book. Grenades a client throws
+   are read and shelved: the client animates its own throw, and the
+   burst this host does not speak.
+
+   Coordinates are the wire's own throughout: x east, y north, z
+   top-down, positions the hip the PositionData carries. */
 
 #include <enet/enet.h>
 #include <pthread.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,25 +81,126 @@
 #include "player.h"
 #include "smoke_ext.h"
 #include "td_server.h"
+#include "td_horde.h"
+#include "td_physics.h"
 
 #define TD_SERVER_PORT 32890
 #define TD_SERVER_MAP_CHUNK 1024
 #define TD_SERVER_MAX_NAME 16
-#define TD_CORE_X 256
-#define TD_CORE_Y 256
-#define TD_CORE_HEIGHT 3
 #define TD_CORE_ZONE_RADIUS 5
 #define TD_CORE_RESEND_SECONDS 5
 
-/* The one player the mode hosts for now. The field stays a solitaire
-   until the coop plumbing fills the second seat. */
+/* The walkers: ids 1 through 250, the person the id 0 the client
+   already is. The source's own bounds, the wave's whole weight. */
+#define TD_ZOMBIE_MAX 250
+#define TD_ZOMBIE_ID_FIRST 1
+#define TD_ZOMBIE_ID_LAST (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX - 1)
+#define TD_HEEL_N 64
+#define TD_TICK (1.0 / 60.0)
+#define TD_UPDATE_EVERY 6 /* world updates: ten a second */
+
+/* The extension the outfits ride, and its packet. */
+#define TD_EXT_OUTFIT_ID 0x35
+#define TD_PACKET_SETOUTFIT_ID 117
+#define TD_OUTFIT_ZOMBIE 64
+
+/* The kill types and the tools, the wire's own words. */
+#define TD_KILL_WEAPON 0
+#define TD_KILL_HEADSHOT 1
+#define TD_KILL_MELEE 2
+#define TD_KILL_GRENADE 3
+#define TD_KILL_FALL 4
+#define TD_TOOL_SPADE 0
+#define TD_TOOL_BLOCK 1
+#define TD_TOOL_WEAPON 2
+#define TD_BUILD_BLOCK 0
+#define TD_DESTROY_BLOCK 1
+
+/* The guns, the source's own stock tier: delay, clip, stock, and the
+   four bands' damage - torso, head, arms, legs. */
+typedef struct {
+	float delay;
+	int clip, stock;
+	int damage[4];
+} td_gun_spec;
+
+static const td_gun_spec td_guns[3] = {
+	{0.5F, 10, 50, {49, 100, 33, 33}},   /* rifle */
+	{0.11F, 30, 120, {29, 75, 18, 18}},  /* SMG */
+	{1.0F, 6, 48, {27, 37, 16, 16}},    /* shotgun */
+};
+
+/* The fronts' own colours, one a corner, RGB packed as the source
+   holds them. */
+static const uint32_t td_front_colour[TD_H_SITES] = {
+	0xFF8000, 0xFF38B8, 0x3098FF, 0xFFE530, 0xFF2828,
+	0x40FF40, 0x00F0E8, 0xB050FF, 0xC8FF40, 0x20D0A0
+};
+
+/* The person the mode hosts: one seat, the id the client already
+   holds, its body the physics steps between its own reports. */
 static struct {
 	unsigned char team;
 	unsigned char weapon;
 	unsigned char blue, green, red;
 	char name[TD_SERVER_MAX_NAME + 1];
 	int spawned;
+	int alive;
+	int hp;
+	int tool;
+	int primary, secondary;
+	double next_shot;
+	td_physics_body body;
+	td_physics_input input;
 } td_player;
+
+/* One walker: a body, its clocks, and the ring of prints its heels
+   owe the line behind it. */
+typedef struct {
+	int used, alive, id, hp;
+	td_physics_body body;
+	td_physics_input input;
+	int ahead_id;      /* the one it follows, -1 the head of its line */
+	int spawn_corner;  /* the front it rose on, -1 a rover */
+	unsigned net_input;
+	int swing_shown;
+	double swing_until;
+	double next_bite, spade_at, stuck_at, dig_watch_at, detour_at;
+	double pounce_at, walk_ref_at, teleport_at, free_at, born_at;
+	int dig_watch_dist;
+	int foot_dist, stall_windows;
+	td_physics_vec3 walk_ref, stuck_ref;
+	float heel_x[TD_HEEL_N], heel_y[TD_HEEL_N];
+	uint32_t heel_seq[TD_HEEL_N];
+	int heel_head;
+	float heel_ref_x, heel_ref_y;
+} td_zombie;
+
+static td_zombie td_zombies[TD_ZOMBIE_MAX];
+
+/* the horde's clock: armed at the first rise of a person - a world
+   nobody defends holds no waves */
+static int td_horde_armed = 0;
+
+/* The host's own dice, the source's xorshift: seeded at the start of
+   the world, never mid game. */
+static uint32_t td_rng_state = 1;
+
+static uint32_t td_rng(void) {
+	td_rng_state ^= td_rng_state << 13;
+	td_rng_state ^= td_rng_state >> 17;
+	td_rng_state ^= td_rng_state << 5;
+	return td_rng_state;
+}
+
+/* The pack's tail a corner, so the wave walks single file: the last
+   one standing of a front is the next one's ahead. */
+static int td_pack_tail[TD_H_SITES];
+
+/* The world clock, seconds, the host's own. */
+static double td_world_time = 0.0;
+static double td_tick_last = 0.0;
+static double td_update_last = 0.0;
 
 static ENetHost* td_host = NULL;
 static ENetPeer* td_peer = NULL;
@@ -88,8 +209,8 @@ static volatile int td_running = 0;
 
 /* The hosted map, twice: the live world - a libvxl copy of the file
    that carries the core's column and keeps every echoed build and
-   dig, the world the horde will one day walk - and the zlib stream of
-   that world, what the client's own loader expects on the wire. */
+   dig, the ground the horde walks - and the zlib stream of that
+   world, what the client's own loader expects on the wire. */
 static struct libvxl_map td_world;
 static int td_world_valid = 0;
 static int td_world_w = 0, td_world_h = 0, td_world_d = 0;
@@ -97,14 +218,43 @@ static unsigned char* td_map_zlib = NULL;
 static size_t td_map_zlib_size = 0;
 static char td_map_path_current[512] = "";
 
-/* The core: the column at the map's heart. The z's are the wire's own,
-   top-down - the same numbers the served map's cells, the StateData's
-   floats and the smoke's fifth sub all speak. */
-static int td_core_x = TD_CORE_X, td_core_y = TD_CORE_Y;
+/* The core: the column at the cell the map names. The z's are the
+   wire's own, top-down. */
+static int td_core_x = 256, td_core_y = 256;
 static int td_core_ground_z = 0, td_core_top_z = 0;
+static int td_core_height = 0;
 static int td_core_valid = 0;
 static int td_ext_smoke = 0;
+static int td_ext_outfit = 0;
 static time_t td_core_last_sent = 0;
+static double td_core_alarm_at = 0.0;
+
+/* The settings the map's own file names: the core's cell, up to ten
+   spawn sites, each an x, a y and - when the file says three - the
+   ground layer the site stands on. */
+static int td_map_core_x = -1, td_map_core_y = -1, td_map_core_z = -1;
+static int td_map_spawn_x[TD_H_SITES], td_map_spawn_y[TD_H_SITES], td_map_spawn_z[TD_H_SITES];
+static int td_map_spawn_n = 0;
+
+/* The horde's own telling, so each phase is said but once. */
+static int td_horde_told = -1;
+static int td_horde_wave_told = 0;
+static double td_route_next = 0.0;
+static double td_trail_resend_next = 0.0;
+static int td_trail_sent_any[TD_H_SITES];
+
+/* The trail's own points, a front, the last word the wire heard. */
+#define TD_TRAIL_MAX 255
+typedef struct {
+	int x, y, z;
+} td_trail_point;
+
+static td_trail_point td_trail_sent[TD_H_SITES][TD_TRAIL_MAX];
+static int td_trail_sent_n[TD_H_SITES];
+
+/* ------------------------------------------------------------------ */
+/* the wire's own little writers                                        */
+/* ------------------------------------------------------------------ */
 
 static void td_put_u32le(unsigned char* out, uint32_t v) {
 	out[0] = (unsigned char)(v & 0xFF);
@@ -122,100 +272,48 @@ static void td_put_f32le(unsigned char* out, float v) {
 	memcpy(out, &v, sizeof(v));
 }
 
-/* Every packet rides reliable: the handshake and the map cannot stand a
-   gap, and the echo packets are few enough that head-of-line blocking is
-   a price the mode gladly pays for order. */
+static void td_put_vec3(unsigned char* out, float x, float y, float z) {
+	td_put_f32le(out, x);
+	td_put_f32le(out + 4, y);
+	td_put_f32le(out + 8, z);
+}
+
+/* Everything the handshake, the map and the word of the world ride:
+   reliable. The walkers' breathing - input bits, world updates -
+   rides plain: a lost packet is the next one's business. */
 static void td_send_raw(const unsigned char* data, size_t len) {
+	ENetPacket* packet;
 	if(!td_peer || !data || !len)
 		return;
-	ENetPacket* packet = enet_packet_create(data, len, ENET_PACKET_FLAG_RELIABLE);
+	packet = enet_packet_create(data, len, ENET_PACKET_FLAG_RELIABLE);
 	if(packet)
 		enet_peer_send(td_peer, 0, packet);
 }
 
-/* The core's own ground: a sphere of TD_CORE_ZONE_RADIUS voxels around
-   the column, counted from the plane its top stands on. Builds and
-   digs inside it are vetoed in silence, exactly as the XRspades
-   server vetoes them - no echo, so no paint on the client either. */
-static int td_core_zone_cell(int x, int y, int z) {
-	if(!td_core_valid)
-		return 0;
-	int dx = x - td_core_x;
-	int dy = y - td_core_y;
-	int dz = 0;
-	if(z < td_core_top_z)
-		dz = td_core_top_z - z;
-	if(z > td_core_ground_z - 1)
-		dz = z - (td_core_ground_z - 1);
-	return dx * dx + dy * dy + dz * dz <= TD_CORE_ZONE_RADIUS * TD_CORE_ZONE_RADIUS;
-}
-
-/* The smoke's fifth sub: the cell the column stands on and the plane
-   of its top, so the flag a client draws from its StateData and the
-   flag a client hears about mid game are the same flag. */
-static void td_send_core(void) {
-	if(!td_core_valid)
+static void td_send_raw_unreliable(const unsigned char* data, size_t len) {
+	ENetPacket* packet;
+	if(!td_peer || !data || !len)
 		return;
-	unsigned char core[7];
-	core[0] = SMOKE_PACKET_ID;
-	core[1] = SMOKE_SUB_CORE;
-	td_put_u16le(core + 2, (unsigned)td_core_x);
-	td_put_u16le(core + 4, (unsigned)td_core_y);
-	core[6] = (unsigned char)td_core_top_z;
-	td_send_raw(core, sizeof(core));
+	packet = enet_packet_create(data, len, 0);
+	if(packet)
+		enet_peer_send(td_peer, 0, packet);
 }
 
-/* The core's column: three blocks of the builders' green read off the
-   real ground at the map's heart - the nearest land, ring by ring,
-   when the heart itself is open air or water. The z's stay the wire's
-   own, top-down, and the column is built into the world the client is
-   served, so the map itself carries the objective. */
-static void td_build_core(void) {
-	td_core_x = TD_CORE_X;
-	td_core_y = TD_CORE_Y;
-	td_core_valid = 0;
-	uint32_t top[2];
-	int found = libvxl_map_gettop(&td_world, td_core_x, td_core_y, top);
-	for(int r = 1; !found && r <= 64; ++r) {
-		for(int dx = -r; !found && dx <= r; ++dx) {
-			for(int dy = -r; !found && dy <= r; ++dy) {
-				if(dx > -r && dx < r && dy > -r && dy < r)
-					continue; /* the ring alone: the inner squares walked already */
-				int x = TD_CORE_X + dx;
-				int y = TD_CORE_Y + dy;
-				if(x < 0 || y < 0 || x >= td_world_w || y >= td_world_h)
-					continue;
-				if(libvxl_map_gettop(&td_world, x, y, top)) {
-					td_core_x = x;
-					td_core_y = y;
-					found = 1;
-				}
-			}
-		}
-	}
-	if(!found)
-		return; /* an open map with no land: no core this start */
-	int ground = (int)top[1];
-	int height = TD_CORE_HEIGHT;
-	if(ground < height)
-		height = ground; /* a shallow shelf: the column stands what fits */
-	if(height < 1)
-		return;
-	for(int k = 1; k <= height; ++k)
-		libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0xFF309B4Fu);
-	td_core_ground_z = ground;
-	td_core_top_z = ground - height;
-	td_core_valid = 1;
+static void td_flush(void) {
+	if(td_host)
+		enet_host_flush(td_host);
 }
 
-/* The map name the client hears at spawn: the file's own name, without
-   its folder or its suffix, the same short name the picker shows. */
-static void td_send_chat(const char* message) {
-	size_t len = message ? strlen(message) : 0;
-	if(len > 200)
-		len = 200;
+/* The falls, both kinds. */
+static void td_kill_player(int killer_id, int kill_type);
+static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type);
+
+/* The server's own line, the system chat the client centres. */
+static void td_send_chat(const char* message) {	size_t len = message ? strlen(message) : 0;
 	unsigned char buf[256];
 	size_t pos = 0;
+	if(len > 200)
+		len = 200;
 	buf[pos++] = PACKET_CHATMESSAGE_ID;
 	buf[pos++] = PLAYER_ID_SERVER;
 	buf[pos++] = CHAT_SYSTEM;
@@ -226,26 +324,318 @@ static void td_send_chat(const char* message) {
 	td_send_raw(buf, pos);
 }
 
-/* The whole map transfer plus the state that ends it, in the order the
-   client's readers accept: the start names the stream's size, the
-   chunks carry it, and StateData - with the team book and the fog -
-   is the packet the client takes as "the map is whole, pick a team". */
+/* ------------------------------------------------------------------ */
+/* the settings file, python-lite, beside the map                       */
+/* ------------------------------------------------------------------ */
+
+static int td_is_blank(int c) {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+/* The numbers of one [x,y(,z)] row: trimmed, comma-cut, strtod'd. */
+static int td_parse_row(const char* text, size_t from, size_t till, int* out, int max) {
+	int n = 0;
+	size_t at = from;
+	while(at <= till && n < max) {
+		size_t comma = at;
+		while(comma <= till && text[comma] != ',')
+			++comma;
+		size_t a = at, e = comma > till ? till : comma - 1;
+		while(a <= e && td_is_blank((unsigned char)text[a]))
+			++a;
+		while(e >= a && e > at && td_is_blank((unsigned char)text[e]))
+			--e;
+		if(a <= e) {
+			char cut[32];
+			size_t take = e - a + 1;
+			if(take > sizeof(cut) - 1)
+				take = sizeof(cut) - 1;
+			memcpy(cut, text + a, take);
+			cut[take] = 0;
+			out[n++] = (int)strtod(cut, NULL);
+		}
+		if(comma > till)
+			break;
+		at = comma + 1;
+	}
+	return n;
+}
+
+/* The settings beside the map: the same name, .txt instead of .vxl.
+   A python-lite dict, read the tolerant way the source reads it -
+   keys by name, values bracketed or bare, whitespace everywhere, and
+   nothing fatal when a line says less than it should. The core names
+   its cell; the zombie sites name up to ten cells, a pair a cell and
+   a triple a ground layer besides. */
+static void td_load_settings(const char* map_path) {
+	char path[512];
+	char* text = NULL;
+	size_t len = 0;
+	size_t i = 0;
+	int guard = 0;
+
+	td_map_core_x = td_map_core_y = td_map_core_z = -1;
+	td_map_spawn_n = 0;
+
+	if(!map_path || !map_path[0])
+		return;
+	{
+		size_t n = strlen(map_path);
+		if(n < 5 || strcmp(map_path + n - 4, ".vxl") != 0)
+			return;
+		if(n + 1 > sizeof(path))
+			return;
+		memcpy(path, map_path, n);
+		memcpy(path + n - 4, ".txt", 5);
+	}
+	text = (char*)file_load_sized(path, &len);
+	if(!text || !len) {
+		free(text);
+		return;
+	}
+
+	while(i < len && guard++ < 4096) {
+		/* the next key: a word, then a colon */
+		size_t ks = i;
+		while(i < len && text[i] != ':' && text[i] != '}' && !td_is_blank((unsigned char)text[i]))
+			++i;
+		if(i >= len || text[i] != ':') {
+			/* not a key: skip to the next word's edge */
+			while(i < len && text[i] != ',' && text[i] != '}' && td_is_blank((unsigned char)text[i]))
+				++i;
+			if(i < len && text[i] != '}')
+				++i;
+			continue;
+		}
+		{
+			char key[64];
+			size_t kn = i - ks;
+			size_t vstart;
+			if(kn > sizeof(key) - 1)
+				kn = sizeof(key) - 1;
+			memcpy(key, text + ks, kn);
+			key[kn] = 0;
+			++i; /* the colon */
+			while(i < len && td_is_blank((unsigned char)text[i]))
+				++i;
+			vstart = i;
+			/* the value runs to the comma that ends it */
+			while(i < len && text[i] != ',' && text[i] != '}')
+				++i;
+
+			if(strcmp(key, "core_position") == 0 || strcmp(key, "core") == 0) {
+				int v[3];
+				int n = td_parse_row(text, vstart, i > vstart ? i - 1 : vstart, v, 3);
+				if(n >= 2) {
+					td_map_core_x = v[0];
+					td_map_core_y = v[1];
+					td_map_core_z = n >= 3 ? v[2] : -1;
+				}
+			} else if(strcmp(key, "zombie_spawn_position") == 0) {
+				/* the list of sites: [[x,y(,z)], ...] */
+				size_t at = vstart;
+				while(at < i && td_map_spawn_n < TD_H_SITES) {
+					int v[3];
+					int n;
+					size_t open = at;
+					while(open < i && text[open] != '[')
+						++open;
+					if(open >= i)
+						break;
+					{
+						size_t shut = open + 1;
+						while(shut < i && text[shut] != ']')
+							++shut;
+						if(shut >= i)
+							break;
+						n = td_parse_row(text, open + 1, shut - 1, v, 3);
+						if(n >= 2) {
+							td_map_spawn_x[td_map_spawn_n] = v[0];
+							td_map_spawn_y[td_map_spawn_n] = v[1];
+							td_map_spawn_z[td_map_spawn_n] = n >= 3 ? v[2] : -1;
+							++td_map_spawn_n;
+						}
+						at = shut + 1;
+					}
+				}
+			}
+			/* past the value: the comma or the brace */
+			if(i < len && text[i] == ',')
+				++i;
+		}
+	}
+
+	/* the cells the file names are held inside the map, the source's
+	   own clamps - the border two blocks wide is nobody's ground */
+	if(td_map_core_x >= 0) {
+		if(td_map_core_x < 2) td_map_core_x = 2;
+		if(td_map_core_x > 509) td_map_core_x = 509;
+		if(td_map_core_y < 2) td_map_core_y = 2;
+		if(td_map_core_y > 509) td_map_core_y = 509;
+		if(td_map_core_z != -1 && (td_map_core_z < 1 || td_map_core_z > 62))
+			td_map_core_z = -1;
+	}
+	for(int c = 0; c < td_map_spawn_n; ++c) {
+		if(td_map_spawn_x[c] < 2) td_map_spawn_x[c] = 2;
+		if(td_map_spawn_x[c] > 509) td_map_spawn_x[c] = 509;
+		if(td_map_spawn_y[c] < 2) td_map_spawn_y[c] = 2;
+		if(td_map_spawn_y[c] > 509) td_map_spawn_y[c] = 509;
+		if(td_map_spawn_z[c] != -1 && (td_map_spawn_z[c] < 1 || td_map_spawn_z[c] > 62))
+			td_map_spawn_z[c] = -1;
+	}
+
+	free(text);
+}
+
+/* ------------------------------------------------------------------ */
+/* the core: the column, its zone, and the words that carry it         */
+/* ------------------------------------------------------------------ */
+
+/* The core's own ground: a sphere of TD_CORE_ZONE_RADIUS voxels around
+   the column, counted from the plane its top stands on. Builds and
+   digs inside it are vetoed in silence - no echo, so no paint on the
+   client either - exactly as the source vetoes them. */
+static int td_core_zone_cell(int x, int y, int z) {
+	if(!td_core_valid)
+		return 0;
+	{
+		int dx = x - td_core_x;
+		int dy = y - td_core_y;
+		int dz = 0;
+		if(z < td_core_top_z)
+			dz = td_core_top_z - z;
+		if(z > td_core_ground_z - 1)
+			dz = z - (td_core_ground_z - 1);
+		return dx * dx + dy * dy + dz * dz <= TD_CORE_ZONE_RADIUS * TD_CORE_ZONE_RADIUS;
+	}
+}
+
+/* The core's own column: the one cell the marker stands on, and the
+   whole height of it - the spade and the blast hold their hands. */
+static int td_core_column_cell(int x, int y, int z) {
+	if(!td_core_valid)
+		return 0;
+	if(x != td_core_x || y != td_core_y)
+		return 0;
+	return z > td_core_top_z && z < td_core_ground_z;
+}
+
+/* The smoke's fifth sub: the cell the column stands on and the plane
+   of its top, so the flag a client draws from its StateData and the
+   flag a client hears about mid game are the same flag. */
+static void td_send_core(void) {
+	unsigned char core[7];
+	if(!td_core_valid)
+		return;
+	core[0] = SMOKE_PACKET_ID;
+	core[1] = SMOKE_SUB_CORE;
+	td_put_u16le(core + 2, (unsigned)td_core_x);
+	td_put_u16le(core + 4, (unsigned)td_core_y);
+	core[6] = (unsigned char)td_core_top_z;
+	td_send_raw(core, sizeof(core));
+}
+
+/* The core's column, the source's own build: two violet blocks on a
+   foot the settings name - the layer the word names is the core's own
+   foot block, the rock below it its ground - or three on the top of
+   unnamed ground, the nearest land ring by ring when the named cell
+   is open air or water. The column is built into the world the
+   client is served, so the map itself carries the objective. */
+static void td_build_core(void) {
+	uint32_t top[2];
+	int found = 0;
+	int ground = 0;
+	int height;
+
+	td_core_valid = 0;
+	if(td_map_core_x >= 0) {
+		td_core_x = td_map_core_x;
+		td_core_y = td_map_core_y;
+		if(td_map_core_z >= 1 && td_map_core_z <= 62) {
+			/* the settings name the column's own foot block:
+			   two violet blocks upon it, the rock below its
+			   ground - the source's own build, no search */
+			ground = td_map_core_z + 1;
+			height = 2;
+			for(int k = 1; k <= height; ++k)
+				libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0x7F3080FFu);
+			td_core_ground_z = ground;
+			td_core_height = height;
+			td_core_top_z = ground - height;
+			td_core_valid = 1;
+			return;
+		}
+	} else {
+		td_core_x = 256;
+		td_core_y = 256;
+	}
+
+	/* unnamed ground: the top of the column at the map's heart - the
+	   nearest land, ring by ring, when the heart itself is open air or
+	   water - and three blocks upon whatever fits of the shelf */
+	found = libvxl_map_gettop(&td_world, td_core_x, td_core_y, top);
+	for(int r = 1; !found && r <= 64; ++r) {
+		for(int dx = -r; !found && dx <= r; ++dx) {
+			for(int dy = -r; !found && dy <= r; ++dy) {
+				if(dx > -r && dx < r && dy > -r && dy < r)
+					continue; /* the ring alone */
+				{
+					int x = td_core_x + dx;
+					int y = td_core_y + dy;
+					if(x < 0 || y < 0 || x >= td_world_w || y >= td_world_h)
+						continue;
+					if(libvxl_map_gettop(&td_world, x, y, top)) {
+						td_core_x = x;
+						td_core_y = y;
+						found = 1;
+					}
+				}
+			}
+		}
+	}
+	if(!found)
+		return; /* an open map with no land: no core this start */
+	ground = (int)top[1];
+	height = 3;
+	if(ground < height)
+		height = ground; /* a shallow shelf: the column stands what fits */
+	if(height < 1)
+		return;
+	for(int k = 1; k <= height; ++k)
+		libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0x7F3080FFu);
+	td_core_ground_z = ground;
+	td_core_height = height;
+	td_core_top_z = ground - height;
+	td_core_valid = 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* the map transfer and the state that ends it                          */
+/* ------------------------------------------------------------------ */
+
+/* The whole map transfer plus the state that ends it, in the order
+   the client's readers accept. StateData, CTF flavour: the source's
+   own plates - fog 0x80E8FF, the builders Blue 0x0000C4, the horde
+   Zombies 0x1B5E20 - and the union that points the client's own
+   intel and tent drawings at the core. */
 static void td_send_map_and_state(void) {
 	unsigned char handshake[5];
+	unsigned char version_get[1] = {PACKET_VERSIONGET_ID};
+	unsigned char map_start[5];
+	unsigned char chunk[1 + TD_SERVER_MAP_CHUNK];
+	unsigned char state[1 + 31 + 52];
+	size_t pos = 0;
+	size_t offset = 0;
+
 	handshake[0] = PACKET_HANDSHAKEINIT_ID;
 	td_put_u32le(handshake + 1, 0);
 	td_send_raw(handshake, sizeof(handshake));
-
-	unsigned char version_get[1] = {PACKET_VERSIONGET_ID};
 	td_send_raw(version_get, sizeof(version_get));
 
-	unsigned char map_start[5];
 	map_start[0] = PACKET_MAPSTART_ID;
 	td_put_u32le(map_start + 1, (uint32_t)td_map_zlib_size);
 	td_send_raw(map_start, sizeof(map_start));
 
-	unsigned char chunk[1 + TD_SERVER_MAP_CHUNK];
-	size_t offset = 0;
 	while(offset < td_map_zlib_size) {
 		size_t take = td_map_zlib_size - offset;
 		if(take > TD_SERVER_MAP_CHUNK)
@@ -256,37 +646,29 @@ static void td_send_map_and_state(void) {
 		offset += take;
 	}
 
-	/* StateData, CTF flavour: fog, two team book plates, and the union
-	   that points the client's own intel and tent drawings at the
-	   core. The header is 31 bytes and the CTF union 52,
-	   exactly what the client's size check asks of a CTF server; the
-	   buffer counts the packet id byte as well. */
-	unsigned char state[1 + 31 + 52];
-	size_t pos = 0;
 	state[pos++] = PACKET_STATEDATA_ID;
 	state[pos++] = 0; /* the local player's id */
-	state[pos++] = 157; /* fog: blue, green, red */
-	state[pos++] = 194;
-	state[pos++] = 239;
-	state[pos++] = 0x4F; /* team 1: blue, green, red - the builders' green */
-	state[pos++] = 0x9B;
-	state[pos++] = 0x30;
-	state[pos++] = 0x99; /* team 2: the horde's red */
-	state[pos++] = 0x33;
-	state[pos++] = 0x33;
+	state[pos++] = 0xFF; /* fog 0x80E8FF: blue, green, red */
+	state[pos++] = 0xE8;
+	state[pos++] = 0x80;
+	state[pos++] = 0xC4; /* team 1 "Blue": the wire's blue is the byte's first */
+	state[pos++] = 0x00;
+	state[pos++] = 0x00;
+	state[pos++] = 0x20; /* team 2 "Zombies": 0x1B5E20 */
+	state[pos++] = 0x5E;
+	state[pos++] = 0x1B;
 	memset(state + pos, 0, 10);
-	memcpy(state + pos, "Builders", 8);
+	memcpy(state + pos, "Blue", 4);
 	pos += 10;
 	memset(state + pos, 0, 10);
-	memcpy(state + pos, "Horde", 5);
+	memcpy(state + pos, "Zombies", 7);
 	pos += 10;
 	state[pos++] = GAMEMODE_CTF;
-	/* The CTF book, 52 bytes: nothing scored, ten captures no one
-	   reaches, nobody holding an intel. The builders' intel stands on
-	   the column's top plane and their tent one plank beneath it, so
-	   the client draws the objective at the core itself; the horde's
-	   intel and base stay buried under the bedrock - nothing there
-	   for anyone to take. */
+	/* the CTF book, 52 bytes: nothing scored, ten captures no one
+	   reaches, nobody holding an intel. The builders' intel stands
+	   on the column's top plane and their tent one plank above it,
+	   so the client draws the objective at the core itself; the
+	   horde's intel and base stay buried under the bedrock. */
 	state[pos++] = 0; /* team 1's score */
 	state[pos++] = 0; /* team 2's score */
 	state[pos++] = 10; /* the capture limit, never reached */
@@ -310,17 +692,33 @@ static void td_send_map_and_state(void) {
 	pos += 48;
 	td_send_raw(state, pos);
 
-	if(td_host)
-		enet_host_flush(td_host);
+	td_flush();
 }
 
-/* The join packet answered: the colour first (the client paints the
-   player's own blocks from the server's word, never from its own), then
-   the spawn. The spawn stands high in the sky at the map's heart and
-   lets gravity seat it: the wire's z is the height flipped, so z=3 is
-   four blocks below the top of the sky, above whatever the arena built. */
-static void td_spawn(void) {
+/* ------------------------------------------------------------------ */
+/* the person: spawn, state, and the word of the world to it            */
+/* ------------------------------------------------------------------ */
+
+/* The join answered: the colour first, then the spawn. A person
+   stands in the box around the core, the source's own ground, and
+   the horde is armed at the first of them - the walkers' clock
+   starts when there is somebody to walk at. */
+static void td_spawn_player(void) {
 	unsigned char color[5];
+	unsigned char create[1 + 3 + 12 + TD_SERVER_MAX_NAME + 1];
+	size_t pos = 0;
+	float x = 256.0F, y = 256.0F, z = 3.0F;
+
+	if(td_core_valid) {
+		int bx = td_core_x - 2 + (int)(td_rng() % 6);
+		int by = td_core_y - 2 + (int)(td_rng() % 6);
+		if(bx < 2) bx = 2;
+		if(by < 2) by = 2;
+		x = (float)bx + 0.5F;
+		y = (float)by + 0.5F;
+		z = (float)td_core_top_z - 1.0F;
+	}
+
 	color[0] = PACKET_SETCOLOR_ID;
 	color[1] = 0;
 	color[2] = td_player.blue;
@@ -328,211 +726,2017 @@ static void td_spawn(void) {
 	color[4] = td_player.red;
 	td_send_raw(color, sizeof(color));
 
-	unsigned char create[1 + 3 + 12 + TD_SERVER_MAX_NAME + 1];
-	size_t pos = 0;
 	create[pos++] = PACKET_CREATEPLAYER_ID;
-	create[pos++] = 0;
+	create[pos++] = 0; /* the person's own id */
 	create[pos++] = td_player.weapon;
 	create[pos++] = td_player.team;
-	float spawn_x = 256.0F, spawn_y = 256.0F, spawn_z = 3.0F;
-	memcpy(create + pos, &spawn_x, sizeof(float));
-	pos += sizeof(float);
-	memcpy(create + pos, &spawn_y, sizeof(float));
-	pos += sizeof(float);
-	memcpy(create + pos, &spawn_z, sizeof(float));
-	pos += sizeof(float);
-	size_t name_len = strlen(td_player.name);
-	memcpy(create + pos, td_player.name, name_len);
-	pos += name_len;
-	create[pos++] = 0;
+	td_put_vec3(create + pos, x, y, z);
+	pos += 12;
+	{
+		size_t name_len = strlen(td_player.name);
+		memcpy(create + pos, td_player.name, name_len);
+		pos += name_len;
+		create[pos++] = 0;
+	}
 	td_send_raw(create, pos);
 
 	td_player.spawned = 1;
-	if(td_host)
-		enet_host_flush(td_host);
+	td_player.alive = 1;
+	td_player.hp = 100;
+	td_player.tool = TD_TOOL_WEAPON;
+	memset(&td_player.body, 0, sizeof(td_player.body));
+	td_player.body.pos.x = x;
+	td_player.body.pos.y = y;
+	td_player.body.pos.z = z;
+	td_player.body.eye = td_player.body.pos;
+	td_player.body.ori.x = 1.0F;
+	td_player.body.ori.y = 0.0F;
+	td_player.body.ori.z = 0.0F;
+	td_player.body.since_climb = 1e9f;
+	td_physics_input_clear(&td_player.input);
+	td_flush();
+
+	/* the horde's clock: armed at the first rise of a person, never
+	   before - a world nobody defends holds no waves */
+	if(td_horde_running() && !td_horde_armed) {
+		td_horde_armed = 1;
+		td_horde_restart(td_world_time);
+	}
 }
 
-/* One packet from the client, read and answered. Most of what the client
-   says on this wire is its own state - position, aim, input, breathing -
-   and the server of this stone keeps it without spending it yet; the
-   answers that matter today are the join, the team swap, and the echo
-   of every block the player touches, for the client paints its own
-   builds only when the server repeats them. */
+/* The person's own fall and hurts: SetHP, the word the client takes
+   as its own health's echo. A source position tells it; nothing
+   here does unless the world itself did the hurt. */
+static void td_set_player_hp(int value, int kill_type, float sx, float sy, float sz) {
+	unsigned char buf[1 + 1 + 1 + 12];
+	if(value < 0)
+		value = 0;
+	if(value > 100)
+		value = 100;
+	td_player.hp = value;
+	if(td_player.hp <= 0) {
+		td_kill_player(NULL, kill_type);
+		return;
+	}
+	buf[0] = PACKET_SETHP_ID;
+	buf[1] = (unsigned char)td_player.hp;
+	buf[2] = kill_type == TD_KILL_FALL ? 0 : 1;
+	td_put_vec3(buf + 3, sx, sy, sz);
+	td_send_raw(buf, sizeof(buf));
+}
+
+/* ------------------------------------------------------------------ */
+/* the walkers: their slots, their spawn, their fall                    */
+/* ------------------------------------------------------------------ */
+
+/* The number of the next heel print: from one, so a zero marks an
+   empty slot and never a print. */
+static uint32_t td_heel_stamp(void) {
+	static uint32_t n = 0;
+	if(++n == 0)
+		n = 1;
+	return n;
+}
+
+static td_zombie* td_zombie_by_id(int id) {
+	if(id < TD_ZOMBIE_ID_FIRST || id > TD_ZOMBIE_ID_LAST)
+		return NULL;
+	if(!td_zombies[id - TD_ZOMBIE_ID_FIRST].used)
+		return NULL;
+	return &td_zombies[id - TD_ZOMBIE_ID_FIRST];
+}
+
+static td_zombie* td_zombie_slot(void) {
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k)
+		if(!td_zombies[k].used)
+			return &td_zombies[k];
+	return NULL;
+}
+
+/* A zombie wears its face: told at once to a client that claimed the
+   outfits, the plain Zombie the aosprotocol's fourteenth theme
+   numbers 64 - the client draws ZombieGrunt1 to 3 by player id, so a
+   horde has three faces. */
+static void td_dress_zombie(int id) {
+	unsigned char outfit[4];
+	outfit[0] = TD_PACKET_SETOUTFIT_ID;
+	outfit[1] = 0; /* Set Outfit */
+	outfit[2] = (unsigned char)id;
+	outfit[3] = TD_OUTFIT_ZOMBIE;
+	if(td_ext_outfit)
+		td_send_raw(outfit, sizeof(outfit));
+}
+
+/* The walker's rise: the wire's own whole word - the CreatePlayer
+   with the team the clients read as the undead, the spade its hands
+   are drawn by, its face for the clients that know faces - and the
+   body the physics seats where the wave placed it. Its line: the
+   tail of its corner, single file the source keeps. */
+static void td_spawn_zombie(const td_horde_spawn_at* at) {
+	unsigned char create[1 + 3 + 12 + 7];
+	unsigned char tool[3];
+	td_zombie* z = td_zombie_slot();
+	size_t pos = 0;
+	td_zombie* tail = NULL;
+	float x = (float)at->x + 0.5F;
+	float y = (float)at->y + 0.5F;
+	float zpos = (float)at->z - 2.4F;
+
+	if(!z)
+		return;
+	memset(z, 0, sizeof(*z));
+	z->used = 1;
+	z->alive = 1;
+	z->hp = 100;
+	z->id = TD_ZOMBIE_ID_FIRST + (int)(z - td_zombies);
+	z->spawn_corner = at->corner >= 0 ? at->corner : -1;
+	if(z->spawn_corner >= 0 && z->spawn_corner < TD_H_SITES) {
+		if(td_pack_tail[z->spawn_corner] >= 0) {
+			td_zombie* t = td_zombie_by_id(td_pack_tail[z->spawn_corner]);
+			if(t && t->alive)
+				tail = t;
+		}
+		td_pack_tail[z->spawn_corner] = z->id;
+	}
+	z->ahead_id = tail ? tail->id : -1;
+	z->spade_at = -1e9;
+	z->stuck_at = -1.0;
+	z->dig_watch_at = -1.0;
+	z->detour_at = -1.0;
+	z->pounce_at = -1e9;
+	z->teleport_at = -1e9;
+	z->foot_dist = -1;
+	z->born_at = td_world_time;
+	z->body.pos.x = x;
+	z->body.pos.y = y;
+	z->body.pos.z = zpos;
+	z->body.eye = z->body.pos;
+	z->body.ori.x = -1.0F; /* the horde faces the builders */
+	z->body.ori.y = 0.0F;
+	z->body.ori.z = 0.0F;
+	z->body.since_climb = 1e9f;
+	z->walk_ref = z->body.pos;
+	z->walk_ref_at = td_world_time;
+	z->stuck_ref = z->body.pos;
+
+	pos = 0;
+	create[pos++] = PACKET_CREATEPLAYER_ID;
+	create[pos++] = (unsigned char)z->id;
+	create[pos++] = 0; /* no gun in the dead's hands */
+	create[pos++] = 1; /* the horde's own team */
+	td_put_vec3(create + pos, x, y, zpos);
+	pos += 12;
+	memcpy(create + pos, "Zombie", 6);
+	pos += 6;
+	create[pos++] = 0;
+	td_send_raw(create, pos);
+
+	tool[0] = PACKET_SETTOOL_ID;
+	tool[1] = (unsigned char)z->id;
+	tool[2] = TD_TOOL_SPADE;
+	td_send_raw(tool, sizeof(tool));
+
+	td_dress_zombie(z->id);
+	td_flush();
+}
+
+/* The swing the clients animate: the teeth and the spade's stroke,
+   shown as the WeaponInput the walker's own client would send. */
+static void td_show_swing(td_zombie* z, double span) {
+	unsigned char buf[3];
+	if(z->swing_shown)
+		return;
+	z->swing_shown = 1;
+	z->swing_until = td_world_time + span;
+	buf[0] = PACKET_WEAPONINPUT_ID;
+	buf[1] = (unsigned char)z->id;
+	buf[2] = 1;
+	td_send_raw_unreliable(buf, sizeof(buf));
+}
+
+/* A walker down: the wire's KillAction - its slot freed, never a
+   respawn - and the pack's line handed over the source's way: whoever
+   followed it follows whoever it followed. */
+static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type) {
+	unsigned char buf[5];
+	double delay = 2.0;
+	if(!z->used || !z->alive)
+		return;
+	td_horde_on_zombie_killed();
+	{
+		const int fallen_ahead = z->ahead_id;
+		for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+			td_zombie* q = &td_zombies[k];
+			if(q->used && q->alive && q->ahead_id == z->id)
+				q->ahead_id = fallen_ahead;
+		}
+		z->ahead_id = -1;
+	}
+	z->alive = 0;
+	buf[0] = PACKET_KILLACTION_ID;
+	buf[1] = (unsigned char)z->id;
+	buf[2] = (unsigned char)(killer_id >= 0 ? killer_id : z->id);
+	buf[3] = (unsigned char)kill_type;
+	buf[4] = (unsigned char)((int)delay + 1);
+	td_send_raw(buf, sizeof(buf));
+	z->free_at = td_world_time + delay;
+}
+
+/* The person down: the wire's KillAction, the respawn three seconds
+   the client counts itself, and the world holds the seat until its
+   EXISTINGPLAYER says the client sat back down. */
+static void td_kill_player(int killer_id, int kill_type) {
+	unsigned char buf[5];
+	if(!td_player.alive)
+		return;
+	td_player.alive = 0;
+	td_player.hp = 0;
+	buf[0] = PACKET_KILLACTION_ID;
+	buf[1] = 0;
+	buf[2] = (unsigned char)(killer_id >= 0 ? killer_id : 0);
+	buf[3] = (unsigned char)kill_type;
+	buf[4] = (unsigned char)(3 + 1);
+	td_send_raw(buf, sizeof(buf));
+	td_flush();
+}
+
+/* The fallen keep their slot a moment so their fall is seen, then
+   the rest of the wave may have it. */
+static void td_free_dead_zombies(void) {
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		if(z->used && !z->alive && td_world_time >= z->free_at)
+			memset(z, 0, sizeof(*z));
+	}
+}
+
+/* The person's position, as told by the client's own report: taken
+   as sent, at any rate - there is no internet between the client
+   and here. */
+static void td_on_position(const unsigned char* body, size_t len) {
+	float v[3];
+	if(len < 12 || !td_player.alive)
+		return;
+	memcpy(v, body, sizeof(v));
+	if(!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2]))
+		return;
+	td_player.body.pos.x = v[0];
+	td_player.body.pos.y = v[1];
+	td_player.body.pos.z = v[2];
+	td_player.body.eye = td_player.body.pos;
+}
+
+static void td_on_orientation(const unsigned char* body, size_t len) {
+	float v[3];
+	float l;
+	if(len < 12)
+		return;
+	memcpy(v, body, sizeof(v));
+	l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+	if(!isfinite(l) || l < 1e-4f)
+		return;
+	td_player.body.ori.x = v[0] / l;
+	td_player.body.ori.y = v[1] / l;
+	td_player.body.ori.z = v[2] / l;
+}
+
+/* ------------------------------------------------------------------ */
+/* the walkers' memory: the prints of the heels                         */
+/* ------------------------------------------------------------------ */
+
+/* A print stepped past at this width of its side is trodden too. The
+   plane is drawn between the print's neighbours in the walk, as far
+   as the ring still holds either. */
+static int td_trodden_beside(const td_zombie* a, int slot, float x, float y) {
+	static const float kPrintShoulder = 1.0F;
+	const uint32_t s = a->heel_seq[slot];
+	const int before = (slot + TD_HEEL_N - 1) % TD_HEEL_N;
+	const int after = (slot + 1) % TD_HEEL_N;
+	int has_before = a->heel_seq[before] != 0 && a->heel_seq[before] < s;
+	int has_after = a->heel_seq[after] != 0 && a->heel_seq[after] > s;
+	float ax, ay, bx, by, dx, dy, n, rx, ry, lat;
+	if(!has_before && !has_after)
+		return 0;
+	ax = a->heel_x[slot];
+	ay = a->heel_y[slot];
+	bx = ax;
+	by = ay;
+	if(has_before) {
+		ax = a->heel_x[before];
+		ay = a->heel_y[before];
+	}
+	if(has_after) {
+		bx = a->heel_x[after];
+		by = a->heel_y[after];
+	}
+	dx = bx - ax;
+	dy = by - ay;
+	n = sqrtf(dx * dx + dy * dy);
+	if(n < 1e-3F)
+		return 0;
+	rx = x - a->heel_x[slot];
+	ry = y - a->heel_y[slot];
+	if(rx * dx + ry * dy <= 0.0F)
+		return 0; /* not past it yet */
+	lat = fabsf(rx * dy - ry * dx) / n;
+	return lat < kPrintShoulder;
+}
+
+/* The next print the follower owes a step to: the oldest print of the
+   one ahead its own feet have not stood on yet, -1 nothing owed. */
+static int td_ahead_print(const td_zombie* a, float x, float y) {
+	static const float kPrintTouch = 0.7F;
+	int chosen = -1;
+	float nearer_later = -1.0F;
+	for(int k = 0; k < TD_HEEL_N; ++k) {
+		const int slot = (a->heel_head + TD_HEEL_N - 1 - k) % TD_HEEL_N;
+		const uint32_t s = a->heel_seq[slot];
+		float ddx, ddy, d2;
+		if(s == 0)
+			continue; /* an empty slot is no print */
+		ddx = a->heel_x[slot] - x;
+		ddy = a->heel_y[slot] - y;
+		d2 = ddx * ddx + ddy * ddy;
+		if(d2 >= kPrintTouch * kPrintTouch && !td_trodden_beside(a, slot, x, y) &&
+		   (nearer_later < 0.0F || nearer_later >= d2))
+			chosen = slot; /* nothing later lies nearer: still owed */
+		nearer_later = nearer_later < 0.0F ? d2 : (d2 < nearer_later ? d2 : nearer_later);
+	}
+	return chosen;
+}
+
+/* A walker that walks out of the pack hands its line over, so the
+   single file of the waves keeps both its shape and its road. */
+static void td_hand_pack_over(td_zombie* p) {
+	const int hand = p->ahead_id;
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* q = &td_zombies[k];
+		if(!q->used || !q->alive)
+			continue;
+		if(q->ahead_id != p->id)
+			continue;
+		q->ahead_id = hand;
+	}
+	if(p->spawn_corner >= 0 && p->spawn_corner < TD_H_SITES &&
+	   td_pack_tail[p->spawn_corner] == p->id)
+		td_pack_tail[p->spawn_corner] = hand;
+	p->ahead_id = -1;
+}
+
+/* The crossing the field prices one jump is taken as one jump: the
+   plain hop with a walk behind it mounts the lip of two the way any
+   player mounts it, tick after tick, the flight its own cadence. */
+static void td_vault_crossing(td_zombie* p, int fz, int tz, float gap) {
+	static const float kVaultReach = 1.5F;
+	if(fz - tz != TD_H_WALK_CLIMB)
+		return;
+	if(gap > kVaultReach)
+		return;
+	if(p->body.airborne)
+		return;
+	p->input.jump = 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* the spade's lead: the dig walk's advice for the pinned              */
+/* ------------------------------------------------------------------ */
+
+/* One stroke of the spade: the cell comes off the map, the wire and
+   the horde's field both told, the world kept true. */
+static void td_spade_cell(td_zombie* z, int x, int y, int zz) {
+	unsigned char buf[1 + 1 + 1 + 12];
+	buf[0] = PACKET_BLOCKACTION_ID;
+	buf[1] = (unsigned char)z->id;
+	buf[2] = TD_DESTROY_BLOCK;
+	td_put_u32le(buf + 3, (uint32_t)x);
+	td_put_u32le(buf + 7, (uint32_t)y);
+	td_put_u32le(buf + 11, (uint32_t)zz);
+	td_send_raw(buf, sizeof(buf));
+	if(td_world_valid && x >= 0 && x < td_world_w && y >= 0 && y < td_world_h && zz >= 0 && zz < td_world_d)
+		libvxl_map_setair(&td_world, x, y, zz);
+	td_horde_map_edit(x, y, zz, 0);
+}
+
+/* The spade's lead, the source's own: the dig walk's advice, for a
+   walker the legs' walk has no honest word for - `leg_led` is that
+   word. THE ROAD IS THE ROAD: the spade is a rescue and only that -
+   the licence of the pinned, the watch of the milling, the weighing
+   of the detour, and the grip of work a stroke already begun holds.
+   The lane the stroke cuts runs three wide, the flight a stair of
+   rooms the dead walk under and hop two more over, and the core's
+   own column and ground are never touched. */
+static int td_dig_lead(td_zombie* p, int leg_led) {
+	static const double kStuckDigWindup = 2.0;
+	static const double kDigWatchSeconds = 8.0;
+	static const int kDigWatchGain = 3;
+	static const double kDigDetourSeconds = 2.0;
+	static const double kDigStaySeconds = 2.0;
+	static const int kDigDetour = 50;
+	static const int kDigLaneMargin = 3;
+	static const int kDigFlightDepth = 3;
+
+	int cx, cy, fz, tx, ty, tz;
+	float ox, oy, dx, dy, dl;
+	int climb, spade_z = -1, flight = 0;
+	int fx, fy, along_x, lx, ly;
+	int took = 0;
+	const double now = td_world_time;
+
+	if(!td_horde_running() || !td_dig_enabled() || p->body.airborne)
+		return 0;
+	cx = (int)floorf(p->body.pos.x);
+	cy = (int)floorf(p->body.pos.y);
+	fz = (int)floorf(p->body.pos.z + 2.25F);
+
+	/* the three licences: the stuck head past its windup, the miller
+	   the watch has caught, the detour the weighing owes */
+	{
+		const int stuck_licence = p->stuck_at >= 0.0 && !leg_led &&
+		                         now - p->stuck_at >= kStuckDigWindup &&
+		                         now - p->spade_at >= td_dig_seconds();
+		const int watch_licence = p->dig_watch_at >= 0.0 &&
+		                          now - p->dig_watch_at >= kDigWatchSeconds &&
+		                          now - p->spade_at >= td_dig_seconds();
+		const int detour_licence = leg_led && p->stuck_at >= 0.0 &&
+		                          p->detour_at >= 0.0 &&
+		                          now - p->detour_at >= kDigDetourSeconds &&
+		                          now - p->spade_at >= td_dig_seconds();
+		const int licensed = stuck_licence || watch_licence || detour_licence;
+		const int working = now - p->spade_at < kDigStaySeconds;
+		if(leg_led && !licensed && !working)
+			return 0;
+
+		tx = cx;
+		ty = cy;
+		tz = fz;
+		if(!td_horde_next_dig_step(cx, cy, fz, &tx, &ty, &tz)) {
+			/* the licensed head reads the one column it faces
+			   straight off the map: solid at its own foot level,
+			   up to the run's own top, chipped from the top */
+			int sx = 0, sy = 0;
+			if(!licensed && !working)
+				return 0;
+			ox = fabsf(p->body.ori.x);
+			oy = fabsf(p->body.ori.y);
+			if(ox > oy)
+				sx = p->body.ori.x > 0.0F ? 1 : -1;
+			else if(oy > 1e-3F)
+				sy = p->body.ori.y > 0.0F ? 1 : -1;
+			else
+				return 0; /* facing nowhere in particular */
+			tx = cx + sx;
+			ty = cy + sy;
+			{
+				/* a face may hang as well as stand: a lip riding
+				   over a passage corners the walker the same */
+				const int hanging = !td_horde_solid(tx, ty, fz - 1) &&
+				                    td_horde_solid(tx, ty, fz - 2);
+				int z0;
+				if(!hanging && !td_horde_solid(tx, ty, fz - 1))
+					return 0; /* nothing to stand against at the feet */
+				z0 = hanging ? fz - 2 : fz - 1;
+				while(z0 > 0 && td_horde_solid(tx, ty, z0 - 1))
+					--z0;
+				tz = z0;
+			}
+		}
+	}
+
+	dx = (float)tx + 0.5F - p->body.pos.x;
+	dy = (float)ty + 0.5F - p->body.pos.y;
+	dl = sqrtf(dx * dx + dy * dy);
+	if(dl > 1e-3F) {
+		p->body.ori.x = dx / dl;
+		p->body.ori.y = dy / dl;
+		p->body.ori.z = 0.0F;
+	}
+
+	/* the crossing against the jump: a climb the legs cannot make is
+	   the column to come down, from its own top */
+	climb = tz < fz ? fz - tz : 0;
+	if(climb > TD_H_WALK_CLIMB) {
+		/* THE FRONTAL OATH: of the four neighbours, the face is the
+		   one solid at the standing head whose run stands the
+		   tallest, and the stair is cut entrance-first INTO it */
+		int wx = cx, wy = cy, wz = -1, best = -1;
+		static const int kFx[4] = {1, -1, 0, 0};
+		static const int kFy[4] = {0, 0, 1, -1};
+		for(int n = 0; n < 4; ++n) {
+			const int nx = cx + kFx[n], ny = cy + kFy[n];
+			const int hanging = !td_horde_solid(nx, ny, fz - 1) &&
+			                    td_horde_solid(nx, ny, fz - 2);
+			int z0, c0;
+			if(!hanging && !td_horde_solid(nx, ny, fz - 1))
+				continue;
+			z0 = hanging ? fz - 2 : fz - 1;
+			while(z0 > 0 && td_horde_solid(nx, ny, z0 - 1))
+				--z0;
+			c0 = fz - z0;
+			if(c0 > best) {
+				best = c0;
+				wx = nx;
+				wy = ny;
+				wz = z0;
+			}
+		}
+		if(best > 0) {
+			tx = wx;
+			ty = wy;
+			tz = wz;
+			spade_z = wz;
+		} else {
+			spade_z = tz;
+		}
+		flight = 1;
+	} else if(tz > fz) {
+		for(int z = fz; z < tz; ++z) {
+			if(td_horde_solid(tx, ty, z)) {
+				spade_z = z;
+				break;
+			}
+		}
+	}
+
+	/* the lane the stroke cuts runs three wide, on the axis the walk
+	   does not step along */
+	fx = tx - cx;
+	fy = ty - cy;
+	along_x = fx * fx >= fy * fy;
+	lx = along_x ? 0 : 1;
+	ly = along_x ? 1 : 0;
+
+	if(spade_z >= 0) {
+		p->input.mf = 0; /* it works standing, not pressed at its wall */
+		/* the heel never swings: the breach it waits for is its
+		   head's work, not a follower's */
+		if(p->ahead_id >= 0 && p->stuck_at < 0.0)
+			return 1;
+		if(now < p->spade_at + td_dig_seconds())
+			return 1;
+		if(!td_horde_solid(tx, ty, spade_z))
+			return 1; /* the field has not caught up yet */
+		if(td_core_column_cell(tx, ty, spade_z))
+			return 1;
+		if(td_core_zone_cell(tx, ty, spade_z))
+			return 1; /* the marker's ground holds the marker's word */
+		if(flight) {
+			/* the staircase cut whole flights at a stroke: the
+			   strips run into the face a block a strip, each
+			   strip's room a step higher, the tread never touched,
+			   THE ROOM STANDS kStandHead AND HOPS TWO MORE */
+			for(int i = 0; i < kDigFlightDepth; ++i) {
+				const int sx = tx + fx * i;
+				const int sy = ty + fy * i;
+				for(int j = -1 - kDigLaneMargin; j <= 1 + kDigLaneMargin; ++j) {
+					const int bx = sx + lx * j;
+					const int by = sy + ly * j;
+					for(int k = 0; k < TD_H_STAND_HEAD + 2; ++k) {
+						const int bz = fz - i - k;
+						if(bz < 0)
+							continue;
+						if(!td_horde_solid(bx, by, bz))
+							continue;
+						if(td_core_column_cell(bx, by, bz))
+							continue;
+						if(td_core_zone_cell(bx, by, bz))
+							continue;
+						td_spade_cell(p, bx, by, bz);
+						took = 1;
+					}
+				}
+			}
+		} else {
+			for(int i = -1; i <= 1; ++i) {
+				const int bx = tx + lx * i;
+				const int by = ty + ly * i;
+				if(i != 0 && !td_horde_solid(bx, by, spade_z))
+					continue; /* a mate rides along only onto rock */
+				if(td_core_column_cell(bx, by, spade_z))
+					continue;
+				if(td_core_zone_cell(bx, by, spade_z))
+					continue;
+				td_spade_cell(p, bx, by, spade_z);
+				took = 1;
+			}
+		}
+		if(took) {
+			p->spade_at = now;
+			td_show_swing(p, td_dig_seconds());
+			return 1;
+		}
+		return 0; /* a stroke that moved nothing is no work */
+	}
+	/* a step, or a drop of honest air: walked, not spaded */
+	p->input.mf = 1;
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* the mercy of the road                                                */
+/* ------------------------------------------------------------------ */
+
+/* The pack the terrain pinned, carried down its own road: the last
+   resort, the spade's trace of the way home, kTeleportAhead treads
+   down the first floor the legs count under the clearing a wave is
+   born in - the whole line rides, their scores wiped, their order
+   kept. No road the spade walk holds: the ring instead, the first
+   counted ground around the stuck spot. */
+static void td_teleport_pinned(td_zombie* p) {
+	static const int kTeleportAhead = 12;
+	static const double kTeleportAgain = 20.0;
+	td_horde_cell route[4096];
+	int cx, cy, n, i;
+	const double now = td_world_time;
+
+	if(p->body.airborne)
+		return;
+	if(now - p->teleport_at < kTeleportAgain)
+		return;
+	cx = (int)floorf(p->body.pos.x);
+	cy = (int)floorf(p->body.pos.y);
+
+	n = td_horde_trace_dig(cx, cy, route, (int)(sizeof(route) / sizeof(route[0])));
+	if(n > kTeleportAhead) {
+		for(i = kTeleportAhead; i < n; ++i) {
+			const int zl = td_horde_stand_floor(route[i].x, route[i].y);
+			float dx, dy, dz;
+			if(zl < 0)
+				continue; /* no legs-counted floor the born clear above */
+			dx = (float)route[i].x + 0.5F;
+			dy = (float)route[i].y + 0.5F;
+			dz = (float)zl - 2.4F;
+			{
+				/* the whole line of it rides */
+				int line[TD_ZOMBIE_MAX];
+				int ln = 0;
+				line[ln++] = p->id;
+				for(int k = 0; k < ln && ln < TD_ZOMBIE_MAX; ++k) {
+					td_zombie* head = td_zombie_by_id(line[k]);
+					if(!head)
+						continue;
+					for(int q = 0; q < TD_ZOMBIE_MAX; ++q) {
+						td_zombie* qq = &td_zombies[q];
+						if(qq->used && qq->alive && qq->ahead_id == head->id && ln < TD_ZOMBIE_MAX) {
+							int dup = 0;
+							for(int m = 0; m < ln; ++m)
+								if(line[m] == qq->id)
+									dup = 1;
+							if(!dup)
+								line[ln++] = qq->id;
+						}
+					}
+				}
+				for(int k = 0; k < ln; ++k) {
+					td_zombie* q = td_zombie_by_id(line[k]);
+					if(!q)
+						continue;
+					memset(&q->body, 0, sizeof(q->body));
+					q->body.pos.x = dx;
+					q->body.pos.y = dy;
+					q->body.pos.z = dz;
+					q->body.eye = q->body.pos;
+					q->body.since_climb = 1e9f;
+					td_physics_input_clear(&q->input);
+					q->foot_dist = -1;
+					q->stall_windows = 0;
+					q->stuck_at = -1.0;
+					q->dig_watch_at = -1.0;
+					q->detour_at = -1.0;
+					q->walk_ref = q->body.pos;
+					q->walk_ref_at = now;
+					q->teleport_at = now;
+					q->spade_at = -1e9;
+				}
+			}
+			return;
+		}
+	}
+
+	/* the ring: the first counted ground around the stuck spot */
+	{
+		int bx = -1, by = 0, bz = 0;
+		for(int r = 2; bx < 0 && r <= 32; ++r) {
+			for(int ddx = -r; ddx <= r && bx < 0; ++ddx) {
+				const int ex = r - (ddx < 0 ? -ddx : ddx);
+				for(int ddy = -ex; ddy <= ex; ++ddy) {
+					if((ddy < 0 ? -ddy : ddy) != ex && (ddx < 0 ? -ddx : ddx) != r)
+						continue; /* the ring alone */
+					{
+						const int qx = cx + ddx, qy = cy + ddy;
+						int zl;
+						if(qx < 0 || qy < 0 || qx > 511 || qy > 511)
+							continue;
+						zl = td_horde_stand_floor(qx, qy);
+						if(zl < 0)
+							continue;
+						if(td_horde_distance_at(qx, qy, zl) < 0 &&
+						   td_horde_distance_at(qx, qy, zl - 1) < 0 &&
+						   td_horde_dig_distance_at(qx, qy, zl) < 0 &&
+						   td_horde_dig_distance_at(qx, qy, zl - 1) < 0)
+							continue; /* neither walk counts it */
+						bx = qx;
+						by = qy;
+						bz = zl;
+						break;
+					}
+				}
+			}
+		}
+		if(bx < 0)
+			return; /* no counted ground around: it stands */
+		{
+			int line[TD_ZOMBIE_MAX];
+			int ln = 0;
+			const float dx = (float)bx + 0.5F, dy = (float)by + 0.5F, dz = (float)bz - 2.4F;
+			line[ln++] = p->id;
+			for(int k = 0; k < ln && ln < TD_ZOMBIE_MAX; ++k) {
+				td_zombie* head = td_zombie_by_id(line[k]);
+				if(!head)
+					continue;
+				for(int q = 0; q < TD_ZOMBIE_MAX; ++q) {
+					td_zombie* qq = &td_zombies[q];
+					if(qq->used && qq->alive && qq->ahead_id == head->id && ln < TD_ZOMBIE_MAX) {
+						int dup = 0;
+						for(int m = 0; m < ln; ++m)
+							if(line[m] == qq->id)
+								dup = 1;
+						if(!dup)
+							line[ln++] = qq->id;
+					}
+				}
+			}
+			for(int k = 0; k < ln; ++k) {
+				td_zombie* q = td_zombie_by_id(line[k]);
+				if(!q)
+					continue;
+				memset(&q->body, 0, sizeof(q->body));
+				q->body.pos.x = dx;
+				q->body.pos.y = dy;
+				q->body.pos.z = dz;
+				q->body.eye = q->body.pos;
+				q->body.since_climb = 1e9f;
+				td_physics_input_clear(&q->input);
+				q->foot_dist = -1;
+				q->stall_windows = 0;
+				q->stuck_at = -1.0;
+				q->dig_watch_at = -1.0;
+				q->detour_at = -1.0;
+				q->walk_ref = q->body.pos;
+				q->walk_ref_at = now;
+				q->teleport_at = now;
+				q->spade_at = -1e9;
+			}
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* the teeth's reach to the core                                       */
+/* ------------------------------------------------------------------ */
+
+static int td_zombie_at_core(int cx, int cy, int fz) {
+	return td_horde_near_core(cx, cy, 2) && fz > td_core_ground_z - 3 &&
+	       fz <= td_core_ground_z + 1;
+}
+
+/* The walkers' own hide: the hurt lands, the fall follows, and the
+   wire needs no SetHP for the dead - the clients read their deaths
+   from the KillAction alone. */
+static int td_zombie_hp(const td_zombie* z) {
+	return z->hp;
+}
+
+static void td_hurt_zombie(td_zombie* z, int hp_value, int kill_type) {
+	if(!z->used || !z->alive)
+		return;
+	if(hp_value <= 0) {
+		td_kill_zombie(z, 0, kill_type);
+		return;
+	}
+	if(hp_value > 100)
+		hp_value = 100;
+	z->hp = hp_value;
+}
+
+/* Teeth: the core first, any person in reach second. A bite a 0.8 s,
+   ten off the core, the alarm once every four. */
+static void td_zombie_bite(td_zombie* p) {
+	const double now = td_world_time;
+	int cx, cy, fz, bit = 0;
+
+	if(now < p->next_bite)
+		return;
+	cx = (int)floorf(p->body.pos.x);
+	cy = (int)floorf(p->body.pos.y);
+	fz = (int)floorf(p->body.pos.z + 2.25F);
+
+	if(td_zombie_at_core(cx, cy, fz)) {
+		/* the teeth stay off a spent core: the run is already lost */
+		if(td_horde_core_hp() > 0) {
+			td_horde_on_core_damaged(10);
+			bit = 1;
+			if(now >= td_core_alarm_at) {
+				char text[96];
+				td_core_alarm_at = now + 4.0;
+				snprintf(text, sizeof(text), "The core is under attack! Core %d", td_horde_core_hp());
+				td_send_chat(text);
+			}
+		}
+	}
+	if(!bit && td_player.alive && td_player.spawned) {
+		const float dx = td_player.body.pos.x - p->body.pos.x;
+		const float dy = td_player.body.pos.y - p->body.pos.y;
+		const float dz = td_player.body.pos.z - p->body.pos.z;
+		if(dx * dx + dy * dy + dz * dz <= 3.0F * 3.0F) {
+			td_set_player_hp(td_player.hp - 34, TD_KILL_MELEE,
+			                 p->body.pos.x, p->body.pos.y, p->body.pos.z);
+			bit = 1;
+		}
+	}
+	if(bit) {
+		p->next_bite = now + 0.8;
+		td_show_swing(p, 0.4); /* the teeth the clients animate */
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* the steer: the walk of the walking dead                              */
+/* ------------------------------------------------------------------ */
+
+/* One walker's mind for one tick, the source's own steer with the
+   brute minds left for their own stone: the prints of the heels, the
+   pack's single file, the strayed read, the unstick's clocks, the
+   fling, the mercy of the road. */
+static void td_steer_zombie(td_zombie* p) {
+	static const double kZombieSettle = 2.0;
+	static const float kPackCatch = 0.8F;
+	static const float kPrintAside = 0.5F;
+	static const float kHeelSight = 3.0F;
+	static const double kStuckHeadDisband = 6.0;
+	static const double kStuckTeleport = 15.0;
+	static const double kPounceWindup = 1.0;
+	static const double kPounceAgain = 1.2;
+	static const float kDeadPounce = -0.45F;
+	static const float kStuckRadius = 6.0F;
+	static const int kZombieYoyoWindows = 6;
+
+	const double now = td_world_time;
+	int cx, cy, fz;
+	float sepx = 0.0F, sepy = 0.0F;
+	td_zombie* ahead = NULL;
+
+	td_physics_input_clear(&p->input);
+	cx = (int)floorf(p->body.pos.x);
+	cy = (int)floorf(p->body.pos.y);
+	fz = (int)floorf(p->body.pos.z + 2.25F);
+
+	/* the print of the heel: every half-pace of ground truly stood on
+	   is set into the ring, in the order it was walked - nothing is
+	   printed in the air */
+	if(!p->body.airborne) {
+		const float prx = p->body.pos.x - p->heel_ref_x;
+		const float pry = p->body.pos.y - p->heel_ref_y;
+		if(prx * prx + pry * pry >= 0.25F) {
+			p->heel_x[p->heel_head] = p->body.pos.x;
+			p->heel_y[p->heel_head] = p->body.pos.y;
+			p->heel_seq[p->heel_head] = td_heel_stamp();
+			p->heel_ref_x = p->body.pos.x;
+			p->heel_ref_y = p->body.pos.y;
+			p->heel_head = (p->heel_head + 1) % TD_HEEL_N;
+		}
+	}
+
+	/* the crowd: a soft push off any of its own inside one block of
+	   reach, the weight fading with the room between them - a fresh
+	   one spared its first seconds, the pack's own head never a
+	   source of the push, for the head is the very door the line
+	   pours through */
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		const td_zombie* q = &td_zombies[k];
+		float dx, dy, d2;
+		if(q == p || !q->used || !q->alive)
+			continue;
+		if(q->ahead_id < 0)
+			continue; /* the head is the door */
+		if(now - q->born_at < kZombieSettle)
+			continue;
+		dx = p->body.pos.x - q->body.pos.x;
+		dy = p->body.pos.y - q->body.pos.y;
+		d2 = dx * dx + dy * dy;
+		if(d2 < 1e-6F) {
+			/* stood in the same skin: part by number */
+			sepx += (p->id & 1) ? 0.5F : -0.5F;
+			sepy += (p->id & 2) ? 0.5F : -0.5F;
+			continue;
+		}
+		if(d2 >= 1.0F)
+			continue;
+		{
+			const float d = sqrtf(d2);
+			const float w = 1.0F - d;
+			sepx += dx / d * w;
+			sepy += dy / d * w;
+		}
+	}
+
+	if(td_zombie_at_core(cx, cy, fz)) {
+		/* it bites, it does not walk - but it still shuffles its
+		   neighbours out of its skin */
+		const float sl = sqrtf(sepx * sepx + sepy * sepy);
+		if(sl > 0.15F) {
+			p->body.ori.x = sepx / sl;
+			p->body.ori.y = sepy / sl;
+			p->body.ori.z = 0.0F;
+			p->input.mf = 1;
+		}
+		return;
+	}
+
+	ahead = p->ahead_id >= 0 ? td_zombie_by_id(p->ahead_id) : NULL;
+	if(ahead && !ahead->alive)
+		ahead = NULL;
+
+	if(ahead) {
+		/* the heel held in the footsteps of the one ahead */
+		const float adx = ahead->body.pos.x - p->body.pos.x;
+		const float ady = ahead->body.pos.y - p->body.pos.y;
+		const float l = sqrtf(adx * adx + ady * ady);
+		const float leash = now - p->born_at < kZombieSettle ? 1.0F : 1.6F;
+		const int print = td_ahead_print(ahead, p->body.pos.x, p->body.pos.y);
+		const int head_disbanded =
+			ahead->stuck_at >= 0.0 && now - ahead->stuck_at >= kStuckHeadDisband &&
+			now - ahead->spade_at >= kStuckHeadDisband;
+		int strayed = (print < 0 && l > leash) || head_disbanded;
+
+		if(print >= 0 && !strayed) {
+			const float dx = ahead->heel_x[print] - p->body.pos.x;
+			const float dy = ahead->heel_y[print] - p->body.pos.y;
+			const float dl = sqrtf(dx * dx + dy * dy);
+			if(dl > 1e-3F &&
+			   (l <= 1e-3F || (dx * adx + dy * ady) / (dl * l) >= kPrintAside)) {
+				p->body.ori.x = dx / dl;
+				p->body.ori.y = dy / dl;
+				p->body.ori.z = 0.0F;
+				p->input.mf = 1;
+				/* the caught line climbs the treads of its own
+				   trail as well */
+				{
+					int gx = cx, gy = cy, gz = fz;
+					if(!p->body.airborne &&
+					   td_horde_next_step_foot(cx, cy, fz, &gx, &gy, &gz)) {
+						const float ex = (float)gx + 0.5F - p->body.pos.x;
+						const float ey = (float)gy + 0.5F - p->body.pos.y;
+						const float el = sqrtf(ex * ex + ey * ey);
+						if(el > 1e-3F && (ex * dx + ey * dy) / (el * dl) >= kPrintAside)
+							td_vault_crossing(p, fz, gz, el);
+					}
+				}
+				p->input.sprint = l > kPackCatch &&
+				                  fabsf(ahead->body.pos.z - p->body.pos.z) < 0.5F;
+			} else {
+				strayed = 1;
+			}
+		}
+		if(strayed) {
+			int tx = cx, ty = cy, tz = fz;
+			const int from_footing = !p->body.airborne &&
+			                         td_horde_next_step_foot(cx, cy, fz, &tx, &ty, &tz);
+			const int led = from_footing || td_horde_next_step(cx, cy, &tx, &ty);
+			if(led) {
+				const float tdx = (float)tx + 0.5F - p->body.pos.x;
+				const float tdy = (float)ty + 0.5F - p->body.pos.y;
+				const float tdl = sqrtf(tdx * tdx + tdy * tdy);
+				if(tdl > 1e-3F) {
+					p->body.ori.x = tdx / tdl;
+					p->body.ori.y = tdy / tdl;
+					p->body.ori.z = 0.0F;
+					p->input.mf = 1;
+					p->input.sprint = l > kPackCatch &&
+					                  fabsf(ahead->body.pos.z - p->body.pos.z) < 0.5F;
+				}
+				if(from_footing)
+					td_vault_crossing(p, fz, tz, tdl);
+			} else if(td_dig_lead(p, 0)) {
+				/* the field had nothing and the spade's walk had a
+				   way: the heel waits at the wall */
+			} else if(print >= 0) {
+				const float dx = ahead->heel_x[print] - p->body.pos.x;
+				const float dy = ahead->heel_y[print] - p->body.pos.y;
+				const float dl = sqrtf(dx * dx + dy * dy);
+				if(dl > 1e-3F) {
+					p->body.ori.x = dx / dl;
+					p->body.ori.y = dy / dl;
+					p->body.ori.z = 0.0F;
+					p->input.mf = 1;
+					p->input.sprint = l > kPackCatch &&
+					                  fabsf(ahead->body.pos.z - p->body.pos.z) < 0.5F;
+				}
+			} else if(l > leash) {
+				p->body.ori.x = adx / l;
+				p->body.ori.y = ady / l;
+				p->body.ori.z = 0.0F;
+				p->input.mf = 1;
+				p->input.sprint = l > kPackCatch &&
+				                  fabsf(ahead->body.pos.z - p->body.pos.z) < 0.5F;
+			} else {
+				p->body.ori = ahead->body.ori;
+			}
+		} else if(print < 0) {
+			p->body.ori = ahead->body.ori;
+		}
+	} else {
+		/* nobody to follow: it is the pack's leader, and the field
+		   leads it - around the cliffs, when it can */
+		int tx = cx, ty = cy, tz = fz;
+		const int from_footing = !p->body.airborne &&
+		                         td_horde_next_step_foot(cx, cy, fz, &tx, &ty, &tz);
+		const int led = from_footing || td_horde_next_step(cx, cy, &tx, &ty);
+		const int on_legs = !p->body.airborne && td_horde_distance_at(cx, cy, fz) >= 0;
+		const int digs = td_dig_lead(p, on_legs);
+		if(led && !digs) {
+			/* the cell handed back is a square the legs are steered
+			   into, so it is its CENTRE they make for */
+			const float dx = (float)tx + 0.5F - p->body.pos.x;
+			const float dy = (float)ty + 0.5F - p->body.pos.y;
+			const float l = sqrtf(dx * dx + dy * dy);
+			if(l > 1e-3F) {
+				p->body.ori.x = dx / l;
+				p->body.ori.y = dy / l;
+				p->body.ori.z = 0.0F;
+				p->input.mf = 1;
+			}
+			if(from_footing)
+				td_vault_crossing(p, fz, tz, l);
+		}
+	}
+
+	/* the shuffle apart, folded into the facing: a walker veers a
+	   step out of a knot, a standstill in reach of its own becomes
+	   the shuffle outright - never for a stuck walker, never for the
+	   pack's head, never for a fresh one */
+	{
+		const float sl = sqrtf(sepx * sepx + sepy * sepy);
+		if(p->ahead_id >= 0 && now - p->born_at >= kZombieSettle &&
+		   sl > 0.15F && p->stuck_at < 0.0) {
+			const float ox = p->body.ori.x + sepx * 0.7F;
+			const float oy = p->body.ori.y + sepy * 0.7F;
+			const float ol = sqrtf(ox * ox + oy * oy);
+			if(ol > 1e-3F) {
+				p->body.ori.x = ox / ol;
+				p->body.ori.y = oy / ol;
+				p->body.ori.z = 0.0F;
+				p->input.mf = 1;
+			}
+		}
+	}
+
+	/* the unstick. Progress is measured flat, window by window; the
+	   pin is a place, not a pace; and the leader is scored by the
+	   field itself, the yo-yo's own windows counted */
+	if(now - p->walk_ref_at >= 0.5 && now - p->spade_at >= td_dig_seconds()) {
+		const float moved = fabsf(p->body.pos.x - p->walk_ref.x) +
+		                    fabsf(p->body.pos.y - p->walk_ref.y);
+		p->walk_ref = p->body.pos;
+		p->walk_ref_at = now;
+		if(p->stuck_at >= 0.0) {
+			const float sdx = fabsf(p->body.pos.x - p->stuck_ref.x) +
+			                  fabsf(p->body.pos.y - p->stuck_ref.y);
+			if(sdx > kStuckRadius)
+				p->stuck_at = -1.0;
+		}
+		{
+			const int fd = p->body.airborne ? -1 : td_horde_distance_at(cx, cy, fz);
+			int score = fd >= 0 ? fd : td_horde_dig_distance_at(cx, cy, fz);
+			/* the dig watch, leader only: the milestone a reading
+			   kDigWatchGain lower, and that alone winds it */
+			if(p->ahead_id < 0 && score >= 0) {
+				if(p->dig_watch_at < 0.0 || score <= p->dig_watch_dist - kDigWatchGain) {
+					p->dig_watch_at = now;
+					p->dig_watch_dist = score;
+				}
+			} else if(p->ahead_id < 0 && score < 0 && p->dig_watch_at >= 0.0) {
+				p->dig_watch_at = -1.0; /* nowhere either walk reads */
+			}
+			/* the detour clock, leader only: the two walks weighed
+			   at the feet, window by window */
+			if(p->ahead_id < 0 && fd >= 0) {
+				const int dd = td_horde_dig_distance_at(cx, cy, fz);
+				if(dd >= 0 && fd >= dd + 50) {
+					if(p->detour_at < 0.0)
+						p->detour_at = now;
+				} else {
+					p->detour_at = -1.0;
+				}
+			} else if(p->detour_at >= 0.0) {
+				p->detour_at = -1.0;
+			}
+			if(p->ahead_id >= 0 || p->body.airborne) {
+				p->foot_dist = -1; /* off the walk or a step in line */
+				p->stall_windows = 0;
+			} else if(score < 0) {
+				p->foot_dist = -1; /* pacing: nowhere either walk counts */
+				++p->stall_windows;
+			} else if(p->foot_dist < 0 || score < p->foot_dist) {
+				p->foot_dist = score; /* a lower floor reached: it walks */
+				p->stall_windows = 0;
+			} else {
+				++p->stall_windows; /* moving, maybe - nearer, never */
+			}
+		}
+		if(moved < 0.35F || p->stall_windows >= kZombieYoyoWindows) {
+			/* a heel held is a place kept, not a standstill: within
+			   the sight of the one ahead on LEVEL ground the window
+			   is shelved - a heel one step down the stair holds no
+			   place at all */
+			if(ahead) {
+				const float sdx = ahead->body.pos.x - p->body.pos.x;
+				const float sdy = ahead->body.pos.y - p->body.pos.y;
+				if(sdx * sdx + sdy * sdy < kHeelSight * kHeelSight &&
+				   fabsf(ahead->body.pos.z - p->body.pos.z) < 1.0F) {
+					p->stuck_at = -1.0;
+					return;
+				}
+			}
+			if(p->stuck_at < 0.0) {
+				p->stuck_at = now;
+				p->stuck_ref = p->body.pos; /* the pin itself */
+			}
+			/* the fling: thrown clear of what it faces, high
+			   enough to land standing on it; the fling is the
+			   whole jump of its tick */
+			{
+				int flung = 0;
+				if(now - p->stuck_at >= kPounceWindup &&
+				   now - p->pounce_at >= kPounceAgain && !p->body.airborne) {
+					p->body.vel.z = kDeadPounce;
+					p->body.vel.x += p->body.ori.x * 0.15F;
+					p->body.vel.y += p->body.ori.y * 0.15F;
+					p->pounce_at = now;
+					flung = 1;
+				}
+				if(!flung)
+					p->input.jump = 1;
+			}
+		}
+		/* a heel the windows have caught as long as the mercy waits
+		   on a head hands its line over */
+		if(p->ahead_id >= 0 && p->stuck_at >= 0.0 &&
+		   now - p->stuck_at >= kStuckTeleport) {
+			td_zombie* gone_ahead = td_zombie_by_id(p->ahead_id);
+			if(!gone_ahead || !gone_ahead->alive ||
+			   now - gone_ahead->spade_at >= kStuckTeleport) {
+				td_hand_pack_over(p);
+				p->stuck_at = now;
+				p->stuck_ref = p->body.pos;
+			}
+		}
+		/* the last resort: the pinned line rides its road down */
+		if(p->ahead_id < 0 && p->stuck_at >= 0.0 &&
+		   now - p->stuck_at >= kStuckTeleport &&
+		   now - p->spade_at >= kStuckTeleport)
+			td_teleport_pinned(p);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* the defenders' own shots: the server casts them itself               */
+/* ------------------------------------------------------------------ */
+
+/* The client sends no Hit of its own, so the eye's ray is cast here:
+   the slab method against the walker's box, the band read off the
+   hit point the client's own model draws - the head above the
+   shoulders, the legs below the hip's sway, the arms the outer
+   lateral edge of the torso. Returns the damage, 0 a miss. */
+static int td_ray_bands(const td_physics_body* eye_body, td_zombie* z) {
+	const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+	const float ox = eye_body->eye.x, oy = eye_body->eye.y, oz = eye_body->eye.z;
+	const float dx = eye_body->ori.x, dy = eye_body->ori.y, dz = eye_body->ori.z;
+	float top = z->body.pos.z - (z->body.crouching ? 0.45F : 1.35F);
+	float bottom = z->body.pos.z + 2.25F;
+	float hx0 = z->body.pos.x - 0.45F, hx1 = z->body.pos.x + 0.45F;
+	float hy0 = z->body.pos.y - 0.45F, hy1 = z->body.pos.y + 0.45F;
+	float tmin = 0.0F, tmax = 1e9F;
+	float t[3], hit[3];
+	int band;
+
+	/* the slabs, one an axis */
+	{
+		float lo[3], hi[3], o[3], d[3];
+		lo[0] = hx0; hi[0] = hx1; o[0] = ox; d[0] = dx;
+		lo[1] = hy0; hi[1] = hy1; o[1] = oy; d[1] = dy;
+		lo[2] = top; hi[2] = bottom; o[2] = oz; d[2] = dz;
+		for(int a = 0; a < 3; ++a) {
+			if(fabsf(d[a]) < 1e-8F) {
+				if(o[a] < lo[a] || o[a] > hi[a])
+					return 0;
+				continue;
+			}
+			{
+				float t1 = (lo[a] - o[a]) / d[a];
+				float t2 = (hi[a] - o[a]) / d[a];
+				if(t1 > t2) {
+					float s = t1;
+					t1 = t2;
+					t2 = s;
+				}
+				if(t1 > tmin)
+					tmin = t1;
+				if(t2 < tmax)
+					tmax = t2;
+				if(tmin > tmax)
+					return 0;
+			}
+		}
+	}
+	if(tmax < 0.0F)
+		return 0;
+	t[0] = t[1] = t[2] = tmin > 0.0F ? tmin : 0.0F;
+	hit[0] = ox + dx * t[0];
+	hit[1] = oy + dy * t[1];
+	hit[2] = oz + dz * t[2];
+
+	/* the band, the client's own model: the head above the
+	   shoulders, the legs below the hip's sway, the arms the outer
+	   lateral edge of the torso, the torso the rest */
+	if(hit[2] < z->body.pos.z - 0.45F)
+		band = 1; /* head */
+	else if(hit[2] > z->body.pos.z + 0.9F)
+		band = 3; /* legs */
+	else if(fabsf(hit[0] - z->body.pos.x) > 0.3F || fabsf(hit[1] - z->body.pos.y) > 0.3F)
+		band = 2; /* arms: the outer lateral edge */
+	else
+		band = 0; /* torso */
+	return gun->damage[band];
+}
+
+/* One round down the wire's eye: the nearest walker the ray meets,
+   the damage its band owes, the fall the wound costs. */
+static void td_fire_round(void) {
+	int best = -1;
+	float best_t = 1e9F;
+
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		int dmg;
+		if(!z->used || !z->alive)
+			continue;
+		dmg = td_ray_bands(&td_player.body, z);
+		if(dmg <= 0)
+			continue;
+		/* nearest first: the slab's t, cheap and true enough */
+		{
+			float ox = td_player.body.eye.x, oy = td_player.body.eye.y, oz = td_player.body.eye.z;
+			float dx = z->body.pos.x - ox, dy = z->body.pos.y - oy, dz = z->body.pos.z - oz;
+			float d2 = dx * dx + dy * dy + dz * dz;
+			if(d2 < best_t) {
+				best_t = d2;
+				best = k;
+				/* the damage is re-read for the chosen walker below */
+			}
+		}
+	}
+	if(best < 0)
+		return;
+	{
+		td_zombie* z = &td_zombies[best];
+		int dmg = td_ray_bands(&td_player.body, z);
+		int hp = td_zombie_hp(z) - dmg;
+		int kill_type = TD_KILL_WEAPON;
+		if(dmg <= 0)
+			return;
+		if(dmg == td_guns[td_player.weapon % 3].damage[1])
+			kill_type = TD_KILL_HEADSHOT;
+		td_hurt_zombie(z, hp, kill_type);
+	}
+}
+
+/* The spade's swing: the reach of three blocks, the damage the
+   stock ladder's own - one hundred, the dead fall. */
+static void td_spade_swing(void) {
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		float dx, dy, dz;
+		if(!z->used || !z->alive)
+			continue;
+		dx = z->body.pos.x - td_player.body.pos.x;
+		dy = z->body.pos.y - td_player.body.pos.y;
+		dz = z->body.pos.z - td_player.body.pos.z;
+		if(dx * dx + dy * dy + dz * dz <= 3.0F * 3.0F) {
+			td_hurt_zombie(z, 0, TD_KILL_MELEE);
+			return; /* the swing meets the first of them */
+		}
+	}
+}
+
+/* Tower Defense never runs out of rounds: the reserve topped back up
+   behind every answer, so the count the packet carries never falls. */
+static void td_restock_player(void) {
+	unsigned char buf[4];
+	const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+	buf[0] = PACKET_WEAPONRELOAD_ID;
+	buf[1] = 0;
+	buf[2] = (unsigned char)gun->clip;
+	buf[3] = (unsigned char)(gun->stock > 255 ? 255 : gun->stock);
+	td_send_raw_unreliable(buf, sizeof(buf));
+}
+
+/* ------------------------------------------------------------------ */
+/* the ways in: trails as paths                                         */
+/* ------------------------------------------------------------------ */
+
+/* The reading's waypoints, compressed the source's own way: a point
+   at every bend, at every leave of the level, and at every run the
+   byte's own stay; the two ends always, whatever rhythm they fall
+   on. */
+static int td_compress_waypoints(const td_horde_cell* cells, int n, td_trail_point* out) {
+	static const int kDrift = 2;
+	static const int kStay = 100;
+	int run = 0, m = 0;
+	if(n <= 0)
+		return 0;
+	out[m].x = cells[0].x;
+	out[m].y = cells[0].y;
+	out[m].z = cells[0].z;
+	++m;
+	run = 0;
+	for(int k = 1; k + 1 < n; ++k) {
+		const td_horde_cell* prev = &cells[k - 1];
+		const td_horde_cell* here = &cells[k];
+		const td_horde_cell* next = &cells[k + 1];
+		int bend = here->x - prev->x != next->x - here->x ||
+		           here->y - prev->y != next->y - here->y;
+		int left_level = here->z > out[m - 1].z + kDrift ||
+		                 here->z + kDrift < out[m - 1].z;
+		++run;
+		if((bend || left_level || run >= kStay) && m < TD_TRAIL_MAX) {
+			out[m].x = here->x;
+			out[m].y = here->y;
+			out[m].z = here->z;
+			++m;
+			run = 0;
+		}
+	}
+	if(m < TD_TRAIL_MAX) {
+		out[m].x = cells[n - 1].x;
+		out[m].y = cells[n - 1].y;
+		out[m].z = cells[n - 1].z;
+		++m;
+	}
+	return m;
+}
+
+/* One path, said whole: [0x7F][2][corner][r][g][b][count][first
+   xyz][deltas]. A count past the byte is the count it is sent as. */
+static void td_write_path(int corner, const td_trail_point* pts, int n) {
+	unsigned char buf[7 + 5 + 3 * TD_TRAIL_MAX];
+	size_t pos = 0;
+	int count = n > 255 ? 255 : n;
+	const uint32_t rgb = td_front_colour[corner];
+	buf[pos++] = SMOKE_PACKET_ID;
+	buf[pos++] = SMOKE_SUB_PATH;
+	buf[pos++] = (unsigned char)corner;
+	buf[pos++] = (unsigned char)((rgb >> 16) & 0xFFu);
+	buf[pos++] = (unsigned char)((rgb >> 8) & 0xFFu);
+	buf[pos++] = (unsigned char)(rgb & 0xFFu);
+	buf[pos++] = (unsigned char)count;
+	if(count > 0) {
+		td_put_u16le(buf + pos, (unsigned)pts[0].x);
+		td_put_u16le(buf + pos + 2, (unsigned)pts[0].y);
+		buf[pos + 4] = (unsigned char)pts[0].z;
+		pos += 5;
+		for(int k = 1; k < count; ++k) {
+			int dx = pts[k].x - pts[k - 1].x;
+			int dy = pts[k].y - pts[k - 1].y;
+			int dz = pts[k].z - pts[k - 1].z;
+			if(dx > 127) dx = 127;
+			if(dx < -128) dx = -128;
+			if(dy > 127) dy = 127;
+			if(dy < -128) dy = -128;
+			if(dz > 127) dz = 127;
+			if(dz < -128) dz = -128;
+			buf[pos++] = (unsigned char)(int8_t)dx;
+			buf[pos++] = (unsigned char)(int8_t)dy;
+			buf[pos++] = (unsigned char)(int8_t)dz;
+		}
+	}
+	td_send_raw(buf, pos);
+}
+
+/* The ways in, one a front, the source's own reading: the walking
+   wave's way read from its pack's own head - the leader nearest the
+   core on ground it stands on - and the waiting world's from the
+   corner anchors; the sealed way in to the spade's trace when the
+   legs' own cannot reach it; the doorstep trimmed of the core's own
+   column. A reading that has not changed is not said again until the
+   set's refresh comes due; a front that fell out of the reading is
+   owed its empty path. */
+static void td_route_reading(int wave, int walking) {
+	static td_horde_cell cells[4096];
+	static td_trail_point pts[TD_TRAIL_MAX];
+	int nf = td_horde_fronts(wave);
+	int seen[TD_H_SITES];
+	const double now = td_world_time;
+	const int again = now >= td_trail_resend_next;
+
+	if(again)
+		td_trail_resend_next = now + 5.0;
+	for(int c = 0; c < TD_H_SITES; ++c)
+		seen[c] = 0;
+
+	for(int r = 0; r < nf; ++r) {
+		const int corner = td_horde_ranked_corner(r);
+		int sx = 0, sy = 0, have_start = 0, n;
+		if(corner < 0 || corner >= TD_H_SITES)
+			continue;
+		seen[corner] = 1;
+		if(walking) {
+			/* this pack's own head: the nearest to the core of the
+			   leaders its corner raised, on the ground it stands on */
+			td_zombie* head = NULL;
+			int head_fd = -1;
+			for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+				td_zombie* q = &td_zombies[k];
+				int qx, qy, qz, fd;
+				if(!q->used || !q->alive || q->ahead_id >= 0)
+					continue;
+				if(q->spawn_corner != corner)
+					continue;
+				if(q->body.airborne)
+					continue; /* no print is set in the air */
+				qx = (int)floorf(q->body.pos.x);
+				qy = (int)floorf(q->body.pos.y);
+				qz = (int)floorf(q->body.pos.z + 2.25F);
+				fd = td_horde_distance_at(qx, qy, qz);
+				if(fd < 0 || (head && fd >= head_fd))
+					continue;
+				head = q;
+				head_fd = fd;
+			}
+			if(head) {
+				sx = (int)floorf(head->body.pos.x);
+				sy = (int)floorf(head->body.pos.y);
+				have_start = 1;
+			}
+		}
+		if(!have_start && !td_horde_corner_anchor(corner, &sx, &sy))
+			continue;
+		n = td_horde_trace_route(sx, sy, cells, (int)(sizeof(cells) / sizeof(cells[0])));
+		if(n <= 0 && td_horde_dig_enabled())
+			n = td_horde_trace_dig(sx, sy, cells, (int)(sizeof(cells) / sizeof(cells[0])));
+		/* the doorstep trimmed: the core's own column is where the
+		   way ends, not a tread of it */
+		while(n > 0 && cells[n - 1].x == td_core_x && cells[n - 1].y == td_core_y)
+			--n;
+		if(n <= 0)
+			continue;
+		{
+			int m = td_compress_waypoints(cells, n, pts);
+			int unchanged = td_trail_sent_any[corner] &&
+			                td_trail_sent_n[corner] == m;
+			if(unchanged) {
+				for(int k = 0; k < m; ++k)
+					if(td_trail_sent[corner][k].x != pts[k].x ||
+					   td_trail_sent[corner][k].y != pts[k].y ||
+					   td_trail_sent[corner][k].z != pts[k].z) {
+						unchanged = 0;
+						break;
+					}
+			}
+			td_trail_sent_any[corner] = 1;
+			td_trail_sent_n[corner] = m;
+			memcpy(td_trail_sent[corner], pts, (size_t)m * sizeof(pts[0]));
+			if(unchanged && !again)
+				continue;
+			td_write_path(corner, pts, m);
+
+		}
+	}
+	/* the fronts that fell out of the reading are owed their empty
+	   path, that the client takes their line off the air */
+	for(int c = 0; c < TD_H_SITES; ++c) {
+		if(seen[c] || !td_trail_sent_any[c])
+			continue;
+		td_write_path(c, NULL, 0);
+		td_trail_sent_any[c] = 0;
+		td_trail_sent_n[c] = 0;
+	}
+}
+
+/* Every way in's line taken off the air at once: victory and defeat
+   alike leave no way in worth drawing. */
+static void td_clear_trails(void) {
+	for(int c = 0; c < TD_H_SITES; ++c) {
+		if(!td_trail_sent_any[c])
+			continue;
+		td_write_path(c, NULL, 0);
+		td_trail_sent_any[c] = 0;
+		td_trail_sent_n[c] = 0;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* the horde's own tick: the phases said, the waves raised              */
+/* ------------------------------------------------------------------ */
+
+/* The test bench's broom: every walker of the standing wave put
+   down, the core mended whole, and a defeat called off with it. */
+static void td_clear_wave_host(void) {
+	const int defeated = td_horde_phase() == TD_HORDE_DEFEAT;
+	int down = 0;
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		if(z->used && z->alive) {
+			td_kill_zombie(z, -1, TD_KILL_FALL);
+			++down;
+		}
+	}
+	td_horde_clear_wave(td_world_time);
+	{
+		char text[96];
+		snprintf(text, sizeof(text), "%d down; the core mends to %d", down, td_horde_core_hp());
+		td_send_chat(text);
+	}
+	(void)defeated;
+}
+
+static void td_horde_host_tick(void) {
+	const double now = td_world_time;
+	td_horde_spawn_at due[TD_H_MAX_ZOMBIES];
+
+	td_horde_tick(now);
+
+	/* the safety net: the rare wave that neither falls nor wins would
+	   hold the game hostage - once the clock the wave was born holding
+	   runs out, the net takes it here */
+	if(td_horde_safety_fired()) {
+		td_send_chat("The safety net takes the wave: it stood too long.");
+		td_clear_wave_host();
+	}
+
+	{
+		const int ph = td_horde_phase();
+		if(ph != td_horde_told) {
+			td_horde_told = ph;
+			switch(ph) {
+				case TD_HORDE_WAVE:
+					if(td_horde_wave() > td_horde_wave_told) {
+						char text[96];
+						td_horde_wave_told = td_horde_wave();
+						/* new packs: the tails and the ways in owed
+						   at once */
+						for(int k = 0; k < TD_H_SITES; ++k)
+							td_pack_tail[k] = -1;
+						td_route_next = 0.0;
+						if(td_horde_placed() == 0) {
+							/* the walk priced every corner and none
+							   of them stands on it */
+							snprintf(text, sizeof(text), "Wave %d: no way in the walk can take", td_horde_wave());
+						} else {
+							snprintf(text, sizeof(text), "Wave %d: %d zombies coming", td_horde_wave(), td_horde_placed());
+						}
+						td_send_chat(text);
+					}
+					break;
+				case TD_HORDE_INTERMISSION: {
+					char text[96];
+					td_route_next = 0.0;
+					snprintf(text, sizeof(text), "Wave cleared; the core mends to %d", td_horde_core_hp());
+					td_send_chat(text);
+					break;
+				}
+				case TD_HORDE_VICTORY:
+					td_send_chat("Every wave is down. Victory!");
+					td_trail_resend_next = 0.0;
+					break;
+				case TD_HORDE_DEFEAT:
+					td_send_chat("The core has fallen. Defeat.");
+					td_trail_resend_next = 0.0;
+					break;
+				default:
+					td_route_next = 0.0; /* a restarted world says its way in at once */
+					break;
+			}
+		}
+
+		/* the way in said, every blink of 0.8 s while the world
+		   waits or walks; taken off the air whole otherwise */
+		if(ph == TD_HORDE_PREP || ph == TD_HORDE_INTERMISSION || ph == TD_HORDE_WAVE) {
+			if(now >= td_route_next) {
+				td_route_next = now + 0.8;
+				td_route_reading(td_horde_wave() + (ph == TD_HORDE_WAVE ? 0 : 1), ph == TD_HORDE_WAVE);
+			}
+		} else {
+			if(now >= td_trail_resend_next) {
+				td_trail_resend_next = now + 5.0;
+				td_clear_trails();
+			}
+		}
+	}
+
+	/* the spawns due: the wave's walkers rise on their floors */
+	{
+		int n;
+		while((n = td_horde_take_due(due, TD_H_MAX_ZOMBIES, now)) > 0) {
+			for(int k = 0; k < n; ++k)
+				td_spawn_zombie(&due[k]);
+		}
+	}
+	td_free_dead_zombies();
+}
+
+/* ------------------------------------------------------------------ */
+/* the world's own tick                                                 */
+/* ------------------------------------------------------------------ */
+
+/* The world update, ten a second: every body the client knows, ids
+   0 through 250, a slot a 24 bytes, the person's own seat zeroed for
+   the client steps its own self. */
+static void td_world_update(void) {
+	static unsigned char buf[1 + 24 * (TD_ZOMBIE_MAX + 1)];
+	size_t pos = 0;
+	buf[pos++] = PACKET_WORLDUPDATE_ID;
+	/* the person: its own body between the reports, the slot the
+	   client steps itself with anyway */
+	if(td_player.spawned && td_player.alive) {
+		td_put_vec3(buf + pos, td_player.body.pos.x, td_player.body.pos.y, td_player.body.pos.z);
+		td_put_vec3(buf + pos + 12, td_player.body.ori.x, td_player.body.ori.y, td_player.body.ori.z);
+	} else {
+		td_put_vec3(buf + pos, 0.0F, 0.0F, 0.0F);
+		td_put_vec3(buf + pos + 12, 0.0F, 0.0F, 0.0F);
+	}
+	pos += 24;
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		const td_zombie* z = &td_zombies[k];
+		if(z->used && z->alive) {
+			td_put_vec3(buf + pos, z->body.pos.x, z->body.pos.y, z->body.pos.z);
+			td_put_vec3(buf + pos + 12, z->body.ori.x, z->body.ori.y, z->body.ori.z);
+		} else {
+			memset(buf + pos, 0, 24);
+		}
+		pos += 24;
+	}
+	td_send_raw_unreliable(buf, pos);
+}
+
+/* One step of the world, 1/60 s, the source's own order: the steer,
+   the input bits said, the swings cleared, the bodies stepped, the
+   teeth, the falls - and the horde's own tick after the lot. */
+static void td_world_tick(void) {
+	const double now = td_world_time;
+
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		if(!z->used || !z->alive)
+			continue;
+		td_steer_zombie(z);
+		/* what a player's own client would tell everybody, the horde
+		   tells for it: the clients animate its walk by it */
+		{
+			const unsigned f = (z->input.mf ? 1u : 0u) | (z->input.mb ? 2u : 0u) |
+			                   (z->input.ml ? 4u : 0u) | (z->input.mr ? 8u : 0u) |
+			                   (z->input.jump ? 16u : 0u);
+			if(f != z->net_input) {
+				unsigned char buf[3];
+				z->net_input = f;
+				buf[0] = PACKET_INPUTDATA_ID;
+				buf[1] = (unsigned char)z->id;
+				buf[2] = (unsigned char)f;
+				td_send_raw_unreliable(buf, sizeof(buf));
+			}
+			if(z->swing_shown && now >= z->swing_until) {
+				unsigned char buf[3];
+				z->swing_shown = 0;
+				buf[0] = PACKET_WEAPONINPUT_ID;
+				buf[1] = (unsigned char)z->id;
+				buf[2] = 0;
+				td_send_raw_unreliable(buf, sizeof(buf));
+			}
+		}
+	}
+
+	/* the bodies stepped, the zombies' own 1/60 */
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		td_physics_step_result r;
+		if(!z->used || !z->alive)
+			continue;
+		z->input.holding_gun = 0;
+		z->input.secondary_fire = 0;
+		z->input.move_scale = 1.0F;
+		r = td_physics_step(&z->body, &z->input, (float)TD_TICK);
+		z->input.jump = 0;
+		(void)r; /* the fallen have no fear of falling */
+		if(z->body.pos.z > 64.0F || !isfinite(z->body.pos.x) ||
+		   !isfinite(z->body.pos.y) || !isfinite(z->body.pos.z)) {
+			td_kill_zombie(z, -1, TD_KILL_FALL);
+			continue;
+		}
+		td_zombie_bite(z);
+	}
+
+	/* the person: the report's own body, stepped between the words */
+	if(td_player.spawned && td_player.alive) {
+		td_physics_step_result r;
+		td_player.input.holding_gun = td_player.tool == TD_TOOL_WEAPON;
+		td_player.input.secondary_fire = td_player.secondary;
+		td_player.input.move_scale = 1.0F;
+		r = td_physics_step(&td_player.body, &td_player.input, (float)TD_TICK);
+		td_player.input.jump = 0;
+		if(r.fall_damage > 0)
+			td_set_player_hp(td_player.hp - r.fall_damage, TD_KILL_FALL, 0.0F, 0.0F, 0.0F);
+		if(td_player.alive &&
+		   (td_player.body.pos.z > 64.0F || !isfinite(td_player.body.pos.x) ||
+		    !isfinite(td_player.body.pos.y) || !isfinite(td_player.body.pos.z)))
+			td_kill_player(-1, TD_KILL_FALL);
+	}
+
+	/* the person's own shots, cast here: the client sends no Hit */
+	if(td_player.spawned && td_player.alive && td_player.tool == TD_TOOL_WEAPON &&
+	   td_player.primary && now >= td_player.next_shot) {
+		const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+		td_player.next_shot = now + gun->delay;
+		td_fire_round();
+		td_restock_player();
+	}
+
+	/* the horde's own beat, after the world's step */
+	td_horde_host_tick();
+}
+
+/* ------------------------------------------------------------------ */
+/* the packets of the client                                           */
+/* ------------------------------------------------------------------ */
+
+/* One packet from the client, read and answered. */
 static void td_handle_packet(const unsigned char* data, size_t len) {
 	if(!data || len < 1)
 		return;
 	switch(data[0]) {
 		case PACKET_HANDSHAKERETURN_ID:
 		case PACKET_MAPCACHED_ID:
-		case PACKET_KILLACTION_ID:
 			break;
 		case PACKET_VERSIONSEND_ID: {
 			/* the version's answer: the moment to offer extensions.
-			   The smoke alone - every other extension offered is an
-			   obligation served, and this stone serves but the core's
-			   own wire */
-			unsigned char offer[4];
+			   The smoke alone at first - every extension offered is
+			   an obligation served - with the outfits beside it, the
+			   faces the horde wears */
+			unsigned char offer[6];
 			offer[0] = PACKET_EXTINFO_ID;
-			offer[1] = 1;
+			offer[1] = 2;
 			offer[2] = SMOKE_EXT_ID;
 			offer[3] = SMOKE_IMPLEMENTED_VERSION;
+			offer[4] = TD_EXT_OUTFIT_ID;
+			offer[5] = 1;
 			td_send_raw(offer, sizeof(offer));
-			if(td_host)
-				enet_host_flush(td_host);
+			td_flush();
 			break;
 		}
 		case PACKET_EXTINFO_ID: {
 			/* the client's claims: the smoke's own says the core's
-			   packets will be read, so the core is said at once and
-			   the clock set for the five-second telling after */
+			   packets will be read, the outfits' says the faces
+			   will be worn */
 			if(len < 2)
 				break;
-			unsigned count = data[1];
-			if((size_t)len < 1 + 1 + (size_t)count * 2u)
-				break;
-			for(unsigned k = 0; k < count; ++k) {
-				if(data[2 + k * 2u] == SMOKE_EXT_ID && data[3 + k * 2u] >= 3)
-					td_ext_smoke = 1;
-			}
-			if(td_ext_smoke) {
-				td_core_last_sent = time(NULL);
-				td_send_core();
-				if(td_host)
-					enet_host_flush(td_host);
+			{
+				unsigned count = data[1];
+				if((size_t)len < 1 + 1 + (size_t)count * 2u)
+					break;
+				for(unsigned k = 0; k < count; ++k) {
+					if(data[2 + k * 2u] == SMOKE_EXT_ID && data[3 + k * 2u] >= 3)
+						td_ext_smoke = 1;
+					if(data[2 + k * 2u] == TD_EXT_OUTFIT_ID && data[3 + k * 2u] >= 1)
+						td_ext_outfit = 1;
+				}
+				if(td_ext_smoke) {
+					td_core_last_sent = time(NULL);
+					td_send_core();
+					td_flush();
+				}
 			}
 			break;
 		}
+		case PACKET_POSITIONDATA_ID:
+			td_on_position(data + 1, len - 1);
+			break;
+		case PACKET_ORIENTATIONDATA_ID:
+			td_on_orientation(data + 1, len - 1);
+			break;
+		case PACKET_INPUTDATA_ID: {
+			/* the person's own keys, the physics' own words */
+			if(len < 3)
+				break;
+			{
+				unsigned f = data[2];
+				td_player.input.mf = f & 1;
+				td_player.input.mb = (f >> 1) & 1;
+				td_player.input.ml = (f >> 2) & 1;
+				td_player.input.mr = (f >> 3) & 1;
+				td_player.input.jump = (f >> 4) & 1;
+				if(td_physics_set_crouch(&td_player.body, (f >> 5) & 1))
+					td_player.input.crouch = (f >> 5) & 1;
+				td_player.input.sneak = (f >> 6) & 1;
+				td_player.input.sprint = (f >> 7) & 1;
+			}
+			break;
+		}
+		case PACKET_WEAPONINPUT_ID: {
+			/* the trigger: the shots the client never reports are
+			   cast here, the swing the client animates itself */
+			if(len < 3)
+				break;
+			{
+				const unsigned f = data[2];
+				const int primary = f & 1, secondary = (f >> 1) & 1;
+				if(primary && !td_player.primary && td_player.tool == TD_TOOL_WEAPON) {
+					td_player.next_shot = td_world_time; /* the first round at once */
+				}
+				if(primary && !td_player.primary && td_player.tool == TD_TOOL_SPADE)
+					td_spade_swing();
+				td_player.primary = primary;
+				td_player.secondary = secondary;
+			}
+			break;
+		}
+		case PACKET_SETTOOL_ID:
+			/* the person's own hands: the client steps its own */
+			if(len >= 3)
+				td_player.tool = data[2] <= 3 ? data[2] : td_player.tool;
+			break;
+		case PACKET_KILLACTION_ID:
+			/* the client's own respawn rides its EXISTINGPLAYER */
+			break;
 		case PACKET_EXISTINGPLAYER_ID: {
-			/* the join (or the respawn): id, team, weapon, held, kills,
-			   then the colour, then the variable-length name */
+			/* the join (or the respawn): id, team, weapon, held,
+			   kills, then the colour, then the name */
 			const size_t header = 1 + 1 + 1 + 1 + 4 + 1 + 1 + 1;
 			if(len < 1 + header + 1)
 				break;
-			const unsigned char* body = data + 1;
-			td_player.team = body[1];
-			td_player.weapon = body[2] > WEAPON_SHOTGUN ? (unsigned char)WEAPON_RIFLE : body[2];
-			/* past the kills (a u32 the stone does not spend yet): the
-			   colour the client picked for its own blocks */
-			td_player.blue = body[8];
-			td_player.green = body[9];
-			td_player.red = body[10];
-			size_t name_len = len - 1 - header;
-			if(name_len > TD_SERVER_MAX_NAME)
-				name_len = TD_SERVER_MAX_NAME;
-			memcpy(td_player.name, body + header, name_len);
-			td_player.name[name_len] = 0;
-			td_spawn();
-			char welcome[128];
-			snprintf(welcome, sizeof(welcome), "The embedded server holds %s. The horde arrives in a later update.", td_player.name);
-			td_send_chat(welcome);
-			if(td_host)
-				enet_host_flush(td_host);
+			{
+				const unsigned char* body = data + 1;
+				size_t name_len;
+				td_player.team = body[1] > 1 ? 0 : body[1];
+				td_player.weapon = body[2] > 2 ? 0 : body[2];
+				td_player.blue = body[8];
+				td_player.green = body[9];
+				td_player.red = body[10];
+				name_len = len - 1 - header;
+				if(name_len > TD_SERVER_MAX_NAME)
+					name_len = TD_SERVER_MAX_NAME;
+				memcpy(td_player.name, body + header, name_len);
+				td_player.name[name_len] = 0;
+				td_spawn_player();
+			}
 			break;
 		}
-		case PACKET_CHANGETEAM_ID: {
-			/* the seat swap while alive: the client changes teams in-game
-			   through this one, and the honest answer is a fresh spawn */
+		case PACKET_CHANGETEAM_ID:
+			/* the seat swap while alive: the honest answer is a
+			   fresh spawn */
 			if(len < 1 + 2)
 				break;
 			if(!td_player.spawned)
 				break;
-			td_player.team = data[2];
-			td_spawn();
+			td_player.team = data[2] > 1 ? 0 : data[2];
+			td_spawn_player();
 			break;
-		}
 		case PACKET_BLOCKACTION_ID: {
-			/* the echo, but not through the core's ground: the zone's
-			   sphere vetoes the build and the dig both, and a veto is
-			   silent - no echo, no paint, the client's own cost already
-			   spent. What is echoed is kept in the live world, so the
-			   world the horde will one day walk stays the world the
-			   client sees. */
+			/* the echo, but not through the veto: the sphere around
+			   the core in silence, the field's own word aloud when a
+			   block would seal the last way in. What is echoed is
+			   kept in the live world and told to the horde's field */
+			int x, y, z;
 			if(len < 1 + 1 + 1 + 12)
 				break;
-			int x, y, z;
 			memcpy(&x, data + 3, 4);
 			memcpy(&y, data + 7, 4);
 			memcpy(&z, data + 11, 4);
 			if(td_core_zone_cell(x, y, z))
 				break;
+			if(data[2] == TD_BUILD_BLOCK && td_horde_running() &&
+			   !td_horde_can_build(x, y, z)) {
+				td_send_chat("That block would seal the last way in.");
+				break;
+			}
 			if(td_world_valid && x >= 0 && x < td_world_w && y >= 0 && y < td_world_h && z >= 0 && z < td_world_d) {
-				if(data[2] == 0) {
-					unsigned color = 0xFF000000u | ((unsigned)td_player.red << 16) | ((unsigned)td_player.green << 8) | td_player.blue;
+				if(data[2] == TD_BUILD_BLOCK) {
+					unsigned color = 0xFF000000u | ((unsigned)td_player.red << 16) |
+					                 ((unsigned)td_player.green << 8) | td_player.blue;
 					libvxl_map_set(&td_world, x, y, z, color);
 				} else {
 					libvxl_map_setair(&td_world, x, y, z);
 				}
+				td_horde_map_edit(x, y, z, data[2] == TD_BUILD_BLOCK ? 1 : 0);
 			}
 			td_send_raw(data, len);
-			if(td_host)
-				enet_host_flush(td_host);
+			td_flush();
 			break;
 		}
 		case PACKET_BLOCKLINE_ID: {
-			/* the echo of the line tool, sampled along its whole
-			   length: one cell inside the zone vetoes the whole
-			   stroke, the same silence as the single block */
+			/* the line tool, sampled along its whole length: one
+			   cell the zone holds vetoes the whole stroke in
+			   silence, and the field's own word - the line of
+			   columns, held out together - speaks on a stroke that
+			   would seal the last way in */
+			static int line_x[1024], line_y[1024], line_z[1024];
+			int sx, sy, sz, ex, ey, ez;
+			int steps = 0, veto = 0, nline = 0;
+			int lx, ly, lz, ax, ay, az;
 			if(len < 1 + 1 + 24)
 				break;
-			int sx, sy, sz, ex, ey, ez;
 			memcpy(&sx, data + 2, 4);
 			memcpy(&sy, data + 6, 4);
 			memcpy(&sz, data + 10, 4);
 			memcpy(&ex, data + 14, 4);
 			memcpy(&ey, data + 18, 4);
 			memcpy(&ez, data + 22, 4);
-			int steps = 0;
-			int lx = ex - sx, ly = ey - sy, lz = ez - sz;
-			int ax = lx < 0 ? -lx : lx, ay = ly < 0 ? -ly : ly, az = lz < 0 ? -lz : lz;
+			lx = ex - sx;
+			ly = ey - sy;
+			lz = ez - sz;
+			ax = lx < 0 ? -lx : lx;
+			ay = ly < 0 ? -ly : ly;
+			az = lz < 0 ? -lz : lz;
 			if(ax > steps)
 				steps = ax;
 			if(ay > steps)
 				steps = ay;
 			if(az > steps)
 				steps = az;
-			int veto = 0;
-			for(int i = 0; i <= steps && !veto; ++i) {
+			if(steps > 1023)
+				steps = 1023;
+			for(int i = 0; i <= steps; ++i) {
 				int bx = sx, by = sy, bz = sz;
 				if(steps) {
 					bx = sx + (int)((long)lx * i / steps);
 					by = sy + (int)((long)ly * i / steps);
 					bz = sz + (int)((long)lz * i / steps);
 				}
-				if(td_core_zone_cell(bx, by, bz))
+				if(td_core_zone_cell(bx, by, bz)) {
 					veto = 1;
+					break;
+				}
+				if(nline < 1024) {
+					line_x[nline] = bx;
+					line_y[nline] = by;
+					line_z[nline] = bz;
+					++nline;
+				}
 			}
-			if(veto)
+			if(veto == 1)
+				break; /* the zone's silence */
+			if(td_horde_running() && !td_horde_can_build_line(line_x, line_y, nline)) {
+				td_send_chat("That block would seal the last way in.");
 				break;
+			}
 			if(td_world_valid) {
-				unsigned color = 0xFF000000u | ((unsigned)td_player.red << 16) | ((unsigned)td_player.green << 8) | td_player.blue;
-				for(int i = 0; i <= steps; ++i) {
-					int bx = sx, by = sy, bz = sz;
-					if(steps) {
-						bx = sx + (int)((long)lx * i / steps);
-						by = sy + (int)((long)ly * i / steps);
-						bz = sz + (int)((long)lz * i / steps);
-					}
-					if(bx >= 0 && bx < td_world_w && by >= 0 && by < td_world_h && bz >= 0 && bz < td_world_d)
+				unsigned color = 0xFF000000u | ((unsigned)td_player.red << 16) |
+				                 ((unsigned)td_player.green << 8) | td_player.blue;
+				for(int i = 0; i < nline; ++i) {
+					const int bx = line_x[i], by = line_y[i], bz = line_z[i];
+					if(bx >= 0 && bx < td_world_w && by >= 0 && by < td_world_h && bz >= 0 && bz < td_world_d) {
 						libvxl_map_set(&td_world, bx, by, bz, color);
+						td_horde_map_edit(bx, by, bz, 1);
+					}
 				}
 			}
 			td_send_raw(data, len);
-			if(td_host)
-				enet_host_flush(td_host);
+			td_flush();
 			break;
 		}
 		default:
-			/* position, orientation, input, weapon input, tool, colour,
-			   grenade, chat, and the rest: read, kept, unanswered - the
-			   stones that spend them arrive with the horde */
+			/* the grenade the client throws is read and shelved:
+			   the client animates its own throw, and the burst this
+			   host does not speak - the craters are a later stone */
 			break;
 	}
 }
 
+/* ------------------------------------------------------------------ */
+/* the service thread                                                  */
+/* ------------------------------------------------------------------ */
+
 static void* td_server_thread(void* arg) {
-	(void)arg;
 	ENetEvent event;
+	(void)arg;
 	while(td_running) {
+		/* the world's clock, the host's own: stepped whole at the
+		   cadence the physics asks, the leftovers caught up in
+		   slices, a stall resynchronised rather than chased */
+		{
+			struct timespec ts;
+			double now;
+			clock_gettime(CLOCK_MONOTONIC, &ts);
+			now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+			if(td_tick_last <= 0.0 || now - td_tick_last > 1.0)
+				td_tick_last = now;
+			while(td_running && now >= td_tick_last + TD_TICK) {
+				td_tick_last += TD_TICK;
+				td_world_time += TD_TICK;
+				td_world_tick();
+			}
+			if(td_running && now >= td_update_last + (double)TD_UPDATE_EVERY * TD_TICK) {
+				td_update_last = now;
+				td_world_update();
+			}
+		}
 		/* the core's own word again every five seconds, the trail's
 		   own rhythm, so a client that finishes loading mid game is
 		   owed it too */
@@ -541,22 +2745,22 @@ static void* td_server_thread(void* arg) {
 			if(now >= td_core_last_sent + TD_CORE_RESEND_SECONDS) {
 				td_core_last_sent = now;
 				td_send_core();
-				if(td_host)
-					enet_host_flush(td_host);
+				td_flush();
 			}
 		}
-		while(td_running && enet_host_service(td_host, &event, 100) > 0) {
+		while(td_running && enet_host_service(td_host, &event, 5) > 0) {
 			switch(event.type) {
 				case ENET_EVENT_TYPE_CONNECT:
-					/* one seat at the table: a second joiner replaces the
-					   first rather than standing behind the same peer */
+					/* one seat at the table: a second joiner replaces
+					   the first rather than standing behind it */
 					if(td_peer && td_peer != event.peer)
 						enet_peer_reset(td_peer);
 					td_peer = event.peer;
 					td_player.spawned = 0;
-					/* a fresh seat: the extension claim of the peer
-					   before is worth nothing to this one */
+					/* a fresh seat: the claims of the peer before are
+					   worth nothing to this one */
 					td_ext_smoke = 0;
+					td_ext_outfit = 0;
 					td_core_last_sent = 0;
 					td_send_map_and_state();
 					break;
@@ -568,6 +2772,7 @@ static void* td_server_thread(void* arg) {
 					if(td_peer == event.peer)
 						td_peer = NULL;
 					td_player.spawned = 0;
+					td_player.alive = 0;
 					break;
 				default:
 					break;
@@ -577,6 +2782,33 @@ static void* td_server_thread(void* arg) {
 	return NULL;
 }
 
+/* ------------------------------------------------------------------ */
+/* the horde's columns: the loader the field reads                      */
+/* ------------------------------------------------------------------ */
+
+static int td_column_loader(void* ctx, int x, int y, uint64_t* out) {
+	(void)ctx;
+	if(!td_world_valid || !out)
+		return 0;
+	if(x < 0 || x >= td_world_w || y < 0 || y >= td_world_h || td_world_d > 64) {
+		*out = 0;
+		return 1;
+	}
+	{
+		uint64_t col = 0;
+		for(int z = 0; z < td_world_d && z < 64; ++z) {
+			if(libvxl_map_issolid(&td_world, x, y, z))
+				col |= (uint64_t)1 << z;
+		}
+		*out = col;
+	}
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* the host's own start and stop                                       */
+/* ------------------------------------------------------------------ */
+
 static void td_release_map(void) {
 	if(td_world_valid) {
 		libvxl_free(&td_world);
@@ -585,6 +2817,8 @@ static void td_release_map(void) {
 	td_world_w = td_world_h = td_world_d = 0;
 	td_core_valid = 0;
 	td_ext_smoke = 0;
+	td_ext_outfit = 0;
+	td_horde_armed = 0;
 	free(td_map_zlib);
 	td_map_zlib = NULL;
 	td_map_zlib_size = 0;
@@ -605,6 +2839,8 @@ void td_server_stop(void) {
 		td_host = NULL;
 	}
 	td_peer = NULL;
+	td_horde_stop();
+	memset(td_zombies, 0, sizeof(td_zombies));
 	td_release_map();
 }
 
@@ -619,122 +2855,149 @@ int td_server_start(const char* map_path) {
 		td_server_stop();
 	}
 
-	size_t vxl_size = 0;
-	unsigned char* vxl = file_load_sized(map_path, &vxl_size);
-	if(!vxl || !vxl_size) {
-		log_warn("Tower Defense server: could not read map %s", map_path);
-		free(vxl);
-		return 0;
-	}
+	{
+		size_t vxl_size = 0;
+		unsigned char* vxl = file_load_sized(map_path, &vxl_size);
+		if(!vxl || !vxl_size) {
+			log_warn("Tower Defense server: could not read map %s", map_path);
+			free(vxl);
+			return 0;
+		}
 
-	/* The live world: a libvxl copy of the file, the column's canvas
-	   and the horde's future ground. libvxl owns no byte of the file,
-	   so the buffer stays this host's to free. */
-	size_t side = 512, depth = 64;
-	if(!libvxl_size(&side, &depth, vxl, vxl_size)) {
-		log_warn("Tower Defense server: %s is not a map the server can load", map_path);
-		free(vxl);
-		return 0;
-	}
-	memset(&td_world, 0, sizeof(td_world));
-	if(!libvxl_create(&td_world, side, side, depth, vxl, vxl_size)) {
-		log_warn("Tower Defense server: could not load %s into the live world", map_path);
-		free(vxl);
-		return 0;
-	}
-	td_world_valid = 1;
-	td_world_w = (int)side;
-	td_world_h = (int)side;
-	td_world_d = (int)depth;
-	td_build_core();
+		/* the settings beside the map, read before the world is
+		   built: the core's cell and the fronts' sites */
+		td_load_settings(map_path);
 
-	/* The served stream: the live world written back out - the column
-	   included, exactly what the client loads - and zlib'd. The bound
-	   guards a re-encode of the same spans the file already holds;
-	   four files' worth and a megabyte is far past any of it. */
-	size_t write_bound = vxl_size * 4 + 1048576;
-	unsigned char* written = write_bound ? malloc(write_bound) : NULL;
-	size_t written_size = 0;
-	if(!written) {
-		log_warn("Tower Defense server: could not allocate the map writer");
-		libvxl_free(&td_world);
-		td_world_valid = 0;
-		free(vxl);
-		return 0;
-	}
-	libvxl_write(&td_world, written, &written_size);
-	if(!written_size) {
-		log_warn("Tower Defense server: could not write the map %s back out", map_path);
-		free(written);
-		libvxl_free(&td_world);
-		td_world_valid = 0;
-		free(vxl);
-		return 0;
-	}
+		/* The live world: a libvxl copy of the file, the column's
+		   canvas and the horde's ground. */
+		{
+			size_t side = 512, depth = 64;
+			if(!libvxl_size(&side, &depth, vxl, vxl_size)) {
+				log_warn("Tower Defense server: %s is not a map the server can load", map_path);
+				free(vxl);
+				return 0;
+			}
+			memset(&td_world, 0, sizeof(td_world));
+			if(!libvxl_create(&td_world, side, side, depth, vxl, vxl_size)) {
+				log_warn("Tower Defense server: could not load %s into the live world", map_path);
+				free(vxl);
+				return 0;
+			}
+			td_world_valid = 1;
+			td_world_w = (int)side;
+			td_world_h = (int)side;
+			td_world_d = (int)depth;
+			td_build_core();
 
-	struct libdeflate_compressor* compressor = libdeflate_alloc_compressor(6);
-	if(!compressor) {
-		log_warn("Tower Defense server: could not allocate the map compressor");
-		free(written);
-		libvxl_free(&td_world);
-		td_world_valid = 0;
-		free(vxl);
-		return 0;
-	}
-	size_t bound = libdeflate_zlib_compress_bound(compressor, written_size);
-	unsigned char* zlib_data = bound ? malloc(bound) : NULL;
-	size_t zlib_size = zlib_data ? libdeflate_zlib_compress(compressor, written, written_size, zlib_data, bound) : 0;
-	libdeflate_free_compressor(compressor);
-	free(written);
-	free(vxl);
-	if(!zlib_size) {
-		log_warn("Tower Defense server: could not compress map %s", map_path);
-		free(zlib_data);
-		libvxl_free(&td_world);
-		td_world_valid = 0;
-		return 0;
+			/* the horde's own start: the columns read, the config
+			   the settings and the source's defaults fill */
+			{
+				td_horde_config cfg;
+				td_horde_config_default(&cfg);
+				cfg.core_x = td_core_x;
+				cfg.core_y = td_core_y;
+				cfg.core_top_z = td_core_valid ? td_core_top_z : -1;
+				if(td_map_spawn_n > 0) {
+					for(int c = 0; c < td_map_spawn_n && c < TD_H_SITES; ++c) {
+						cfg.spawn_x[c] = td_map_spawn_x[c];
+						cfg.spawn_y[c] = td_map_spawn_y[c];
+						cfg.spawn_z[c] = td_map_spawn_z[c];
+					}
+					cfg.spawn_named = 1;
+					cfg.spawn_count = td_map_spawn_n;
+					cfg.spawn_point_cap = td_map_spawn_n;
+				}
+				if(!td_horde_start(&cfg, td_column_loader, NULL)) {
+					log_warn("Tower Defense server: the horde could not read %s", map_path);
+				} else {
+					log_info("Tower Defense server: the horde stands, core at %d, %d", td_core_x, td_core_y);
+				}
+			}
+
+			/* The served stream: the live world written back out -
+			   the column included, exactly what the client loads -
+			   and zlib'd. */
+			{
+				size_t write_bound = vxl_size * 4 + 1048576;
+				unsigned char* written = write_bound ? malloc(write_bound) : NULL;
+				size_t written_size = 0;
+				if(!written) {
+					log_warn("Tower Defense server: could not allocate the map writer");
+					libvxl_free(&td_world);
+					td_world_valid = 0;
+					free(vxl);
+					return 0;
+				}
+				libvxl_write(&td_world, written, &written_size);
+				if(!written_size) {
+					log_warn("Tower Defense server: could not write the map %s back out", map_path);
+					free(written);
+					libvxl_free(&td_world);
+					td_world_valid = 0;
+					free(vxl);
+					return 0;
+				}
+				{
+					struct libdeflate_compressor* compressor = libdeflate_alloc_compressor(6);
+					if(!compressor) {
+						log_warn("Tower Defense server: could not allocate the map compressor");
+						free(written);
+						libvxl_free(&td_world);
+						td_world_valid = 0;
+						free(vxl);
+						return 0;
+					}
+					{
+						size_t bound = libdeflate_zlib_compress_bound(compressor, written_size);
+						unsigned char* zlib_data = bound ? malloc(bound) : NULL;
+						size_t zlib_size = zlib_data ? libdeflate_zlib_compress(compressor, written, written_size, zlib_data, bound) : 0;
+						libdeflate_free_compressor(compressor);
+						free(written);
+						free(vxl);
+						if(!zlib_size) {
+							log_warn("Tower Defense server: could not compress map %s", map_path);
+							free(zlib_data);
+							libvxl_free(&td_world);
+							td_world_valid = 0;
+							return 0;
+						}
+						td_map_zlib = zlib_data;
+						td_map_zlib_size = zlib_size;
+					}
+				}
+			}
+		}
 	}
 
 	/* the network layer's own enet_initialize already ran at startup;
 	   calling it again is the library's own idempotent way */
 	if(enet_initialize() != 0) {
 		log_warn("Tower Defense server: could not initialize ENet");
-		free(zlib_data);
-		libvxl_free(&td_world);
-		td_world_valid = 0;
+		td_release_map();
 		return 0;
 	}
 
-	ENetAddress address;
-	if(enet_address_set_host(&address, "127.0.0.1") != 0)
-		address.host = ENET_HOST_ANY;
-	address.port = TD_SERVER_PORT;
-	/* loopback only: the host serves this one player in this one process
-	   and never faces the network beyond the machine it runs on */
-	td_host = enet_host_create(&address, 2, 1, 0, 0);
-	if(!td_host) {
-		/* someone else owns the port - an XRspades training host most
-		   likely - and the join that follows may still find it */
-		log_debug("Tower Defense server: port %d is already owned", TD_SERVER_PORT);
-		free(zlib_data);
-		libvxl_free(&td_world);
-		td_world_valid = 0;
-		return 0;
-	}
-
-	/* The client compresses everything it sends: network_init_host turns
-	   ENet's range coder on and every datagram leaves flagged, so a host
-	   without the decoder reads noise and never even sees the connect
-	   request - the join then dies as "No response" while the port the
-	   XRspades checkout cannot take anymore is still this host's. Decode
-	   on the way in only: what this host sends stays plain, which every
-	   ENet peer reads, and over loopback the coder saves nothing - the
-	   same one-way coder the XRspades training host runs. */
 	{
-		/* the host holds the struct pointer for its whole life, so the
-		   struct lives at file scope; the coder context is rebuilt per
-		   host, so a destroy that fires with the host never leaves a
-		   stale context behind for the next start */
+		ENetAddress address;
+		if(enet_address_set_host(&address, "127.0.0.1") != 0)
+			address.host = ENET_HOST_ANY;
+		address.port = TD_SERVER_PORT;
+		/* loopback only: the host serves this one player in this one
+		   process and never faces the network beyond the machine */
+		td_host = enet_host_create(&address, 2, 1, 0, 0);
+		if(!td_host) {
+			/* someone else owns the port - an XRspades training host
+			   most likely - and the join that follows may still find it */
+			log_debug("Tower Defense server: port %d is already owned", TD_SERVER_PORT);
+			td_release_map();
+			return 0;
+		}
+	}
+
+	/* The client compresses everything it sends: decode on the way in
+	   only - what this host sends stays plain, which every ENet peer
+	   reads, and over loopback the coder saves nothing. */
+	{
 		static ENetCompressor inbound;
 		void* coder = enet_range_coder_create();
 		memset(&inbound, 0, sizeof(inbound));
@@ -748,11 +3011,26 @@ int td_server_start(const char* map_path) {
 		}
 	}
 
-	td_map_zlib = zlib_data;
-	td_map_zlib_size = zlib_size;
 	snprintf(td_map_path_current, sizeof(td_map_path_current), "%s", map_path);
 	memset(&td_player, 0, sizeof(td_player));
+	memset(td_zombies, 0, sizeof(td_zombies));
 	td_peer = NULL;
+	td_world_time = 0.0;
+	td_tick_last = 0.0;
+	td_update_last = 0.0;
+	td_horde_told = -1;
+	td_horde_wave_told = 0;
+	td_core_alarm_at = 0.0;
+	td_route_next = 0.0;
+	td_trail_resend_next = 0.0;
+	for(int c = 0; c < TD_H_SITES; ++c) {
+		td_pack_tail[c] = -1;
+		td_trail_sent_any[c] = 0;
+		td_trail_sent_n[c] = 0;
+	}
+	td_rng_state = (uint32_t)time(NULL) ^ 0x9E3779B9u;
+	if(td_rng_state == 0)
+		td_rng_state = 1;
 
 	td_running = 1;
 	if(pthread_create(&td_thread, NULL, td_server_thread, NULL) != 0) {
@@ -765,6 +3043,6 @@ int td_server_start(const char* map_path) {
 		return 0;
 	}
 
-	log_info("Tower Defense server: hosting %s (%zu bytes, %zu compressed) on 127.0.0.1:%d", map_path, written_size, zlib_size, TD_SERVER_PORT);
+	log_info("Tower Defense server: hosting %s (%zu compressed, the horde stands) on 127.0.0.1:%d", map_path, td_map_zlib_size, TD_SERVER_PORT);
 	return 1;
 }
