@@ -117,6 +117,8 @@ void td_horde_map_edit(int x, int y, int z, int solid);
 int td_horde_phase(void);
 int td_horde_wave(void);
 int td_horde_core_hp(void);
+int td_horde_core_max_hp(void);
+void td_horde_add_core_max_hp(int amount);
 int td_horde_up(void);
 int td_horde_placed(void);
 int td_horde_wave_cleared(void);

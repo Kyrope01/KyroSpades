@@ -2973,6 +2973,43 @@ assert "if(a <= e && text[e] == ']')" in td_c20
 # the walk always moves, even at the dict's closing brace
 assert 'may be the dict' in td_c20
 
+# td_c21: the store, the mode's third stone. The client had the window and
+# the cards; the server had none of it. A purse staked at first spawn, a
+# credit per kill, a bonus per wave, and the /buy word answered on the
+# same chat the players' own talk rides.
+td_c21 = (root / 'src/td_server.c').read_text()
+assert '#define TD_STORE_ITEMS 38' in td_c21
+assert '#define TD_STORE_PER_KILL 1' in td_c21
+assert '#define TD_STORE_START 24' in td_c21
+assert '#define TD_STORE_WAVE_BONUS 10' in td_c21
+# the catalogue keeps the client's own names and prices, wire-synchronous
+assert '{"rifle_lvl4", "SV99 Forest Camo", 500,' in td_c21
+assert '{"spade_lvl3", "Lightsaber", 600,' in td_c21
+# the purse's own words, spoken to the player
+assert 'Zedcreds in hand.' in td_c21
+assert 'Wave bonus: +%d Zedcreds; %d in hand.' in td_c21
+assert 'Not enough Zedcreds: %d asked, %d in hand.' in td_c21
+assert 'Spawn in before you buy.' in td_c21
+assert 'No such thing: /buy %s' in td_c21
+assert 'Already bought: %s' in td_c21
+assert 'It needs %s first.' in td_c21
+assert '%s bought for %d Zedcreds; %d in hand.' in td_c21
+# the sentries wait for their own stone, politely
+assert 'The sentries stand with a later stone.' in td_c21
+# the /buy word rides the chat the client already sends
+assert 'case PACKET_CHATMESSAGE_ID:' in td_c21
+assert 'td_store_command(line);' in td_c21
+# the store's own sub rides the wire on change and every five seconds
+assert 'SMOKE_SUB_STORE' in td_c21
+assert 'if(td_ext_smoke)\n\t\ttd_store_state_send(now);' in td_c21
+# the core's own mending cap grows with the store's word
+td_c21_h = (root / 'src/td_horde.c').read_text()
+assert 'int td_horde_core_max_hp(void)' in td_c21_h
+assert 'void td_horde_add_core_max_hp(int amount)' in td_c21_h
+td_c21_hh = (root / 'src/td_horde.h').read_text()
+assert 'int td_horde_core_max_hp(void);' in td_c21_hh
+assert 'void td_horde_add_core_max_hp(int amount);' in td_c21_hh
+
 harness_c19 = r'''
 #include <assert.h>
 #include <math.h>

@@ -137,6 +137,104 @@ static const uint32_t td_front_colour[TD_H_SITES] = {
 	0x40FF40, 0x00F0E8, 0xB050FF, 0xC8FF40, 0x20D0A0
 };
 
+/* ------------------------------------------------------------------ */
+/* the store: the catalogue, the coin of the horde                      */
+/* ------------------------------------------------------------------ */
+
+/* The store's own catalogue, the wire's own indices - the same 38
+   cards the client's shelf reads, the skus its /buy words carry, the
+   prices its pak words say. The server is the only place a Zedcred is
+   counted, so the wire says the prices again: the shelf can never
+   show another number than the one the buy charges. */
+#define TD_STORE_ITEMS 38
+#define TD_STORE_NONE 255
+enum {
+	TD_STORE_WEAPON = 0,      /* arg: the gun unlocked */
+	TD_STORE_GUN_DAMAGE,      /* arg: the gun paid a damage band */
+	TD_STORE_AMMO,
+	TD_STORE_GRENADES,
+	TD_STORE_HEALTH,
+	TD_STORE_BLOCKS,
+	TD_STORE_MAX_HP,          /* arg: the bonus, permanent */
+	TD_STORE_SPEED,           /* arg: the percent, permanent */
+	TD_STORE_CORE_REPAIR,     /* arg: the health mended */
+	TD_STORE_CORE_MAX_HP,     /* arg: the plating, permanent */
+	TD_STORE_TURRET,          /* arg: the level (a later stone) */
+	TD_STORE_WEAPON_SKIN      /* arg: the gun dressed */
+};
+typedef struct {
+	const char* sku;
+	const char* label;
+	int price;
+	unsigned char category;
+	unsigned char effect;
+	unsigned char arg;
+	unsigned char max_level; /* 255: a consumable, always another */
+	unsigned char prereq;    /* TD_STORE_NONE: none */
+} td_store_item;
+static const td_store_item td_store_catalog[TD_STORE_ITEMS] = {
+	{"rifle", "Rifle", 0, 0, TD_STORE_WEAPON, 0, 1, TD_STORE_NONE},
+	{"smg", "SMG", 20, 0, TD_STORE_WEAPON, 1, 1, TD_STORE_NONE},
+	{"shotgun", "Shotgun", 30, 0, TD_STORE_WEAPON, 2, 1, TD_STORE_NONE},
+	{"rifle_dmg1", "Rifle: heavy round", 25, 1, TD_STORE_GUN_DAMAGE, 0, 1, 0},
+	{"rifle_dmg2", "Rifle: heaviest", 40, 1, TD_STORE_GUN_DAMAGE, 0, 1, 3},
+	{"smg_dmg1", "SMG: heavy round", 30, 1, TD_STORE_GUN_DAMAGE, 1, 1, 1},
+	{"smg_dmg2", "SMG: heaviest", 45, 1, TD_STORE_GUN_DAMAGE, 1, 1, 5},
+	{"shotgun_dmg1", "Shotgun: buck shot", 35, 1, TD_STORE_GUN_DAMAGE, 2, 1, 2},
+	{"shotgun_dmg2", "Shotgun: slug", 50, 1, TD_STORE_GUN_DAMAGE, 2, 1, 7},
+	{"ammo", "Ammo refill", 5, 1, TD_STORE_AMMO, 0, 255, TD_STORE_NONE},
+	{"grenades", "Grenade", 6, 1, TD_STORE_GRENADES, 1, 255, TD_STORE_NONE},
+	{"hp1", "Tough skin I", 15, 1, TD_STORE_MAX_HP, 25, 1, TD_STORE_NONE},
+	{"hp2", "Tough skin II", 25, 1, TD_STORE_MAX_HP, 25, 1, 11},
+	{"hp3", "Tough skin III", 40, 1, TD_STORE_MAX_HP, 25, 1, 12},
+	{"speed1", "Light feet I", 20, 1, TD_STORE_SPEED, 10, 1, TD_STORE_NONE},
+	{"speed2", "Light feet II", 35, 1, TD_STORE_SPEED, 10, 1, 14},
+	{"health", "Field dressing", 8, 1, TD_STORE_HEALTH, 0, 255, TD_STORE_NONE},
+	{"blocks", "Block bundle", 4, 1, TD_STORE_BLOCKS, 10, 255, TD_STORE_NONE},
+	{"repair", "Patch the core", 12, 2, TD_STORE_CORE_REPAIR, 25, 255, TD_STORE_NONE},
+	{"core_hp1", "Core plating I", 18, 2, TD_STORE_CORE_MAX_HP, 25, 1, TD_STORE_NONE},
+	{"core_hp2", "Core plating II", 30, 2, TD_STORE_CORE_MAX_HP, 25, 1, 19},
+	{"core_hp3", "Core plating III", 50, 2, TD_STORE_CORE_MAX_HP, 25, 1, 20},
+	{"turret1", "Sentry: SMG", 5, 2, TD_STORE_TURRET, 1, 255, TD_STORE_NONE},
+	{"turret2", "Sentry: MG", 10, 2, TD_STORE_TURRET, 2, 255, 22},
+	{"turret3", "Sentry: Minigun", 30, 2, TD_STORE_TURRET, 3, 255, 23},
+	{"rifle_lvl1", "M14 Battle Rifle", 0, 0, TD_STORE_WEAPON_SKIN, 0, 1, TD_STORE_NONE},
+	{"rifle_lvl2", "Ballista", 100, 0, TD_STORE_WEAPON_SKIN, 0, 1, 25},
+	{"rifle_lvl3", "Rifolver", 250, 0, TD_STORE_WEAPON_SKIN, 0, 1, 26},
+	{"smg_lvl1", "MP5K", 0, 0, TD_STORE_WEAPON_SKIN, 1, 1, TD_STORE_NONE},
+	{"smg_lvl2", "AK-47", 100, 0, TD_STORE_WEAPON_SKIN, 1, 1, 28},
+	{"smg_lvl3", "M4 Magpul", 250, 0, TD_STORE_WEAPON_SKIN, 1, 1, 29},
+	{"shotgun_lvl2", "SPAS-12", 100, 0, TD_STORE_WEAPON_SKIN, 2, 1, TD_STORE_NONE},
+	{"shotgun_lvl3", "Remington", 300, 0, TD_STORE_WEAPON_SKIN, 2, 1, 31},
+	{"spade_lvl2", "Bastard Sword", 300, 0, TD_STORE_WEAPON_SKIN, 3, 1, TD_STORE_NONE},
+	{"spade_lvl3", "Lightsaber", 600, 0, TD_STORE_WEAPON_SKIN, 3, 1, 33},
+	{"rpg", "RPG-7", 400, 0, TD_STORE_WEAPON_SKIN, 4, 1, TD_STORE_NONE},
+	{"rifle_lvl4", "SV99 Forest Camo", 500, 0, TD_STORE_WEAPON_SKIN, 0, 1, 27},
+	{"smg_lvl4", "M134 Minigun", 500, 0, TD_STORE_WEAPON_SKIN, 1, 1, 30}
+};
+
+/* The coin of the horde, the source's own numbers: a grunt's bounty,
+   the purse a first rise opens, and the pay of a wave, the bonus plus
+   the wave's own number. */
+#define TD_STORE_PER_KILL 1
+#define TD_STORE_START 24
+#define TD_STORE_WAVE_BONUS 10
+
+static int td_zc = 0;              /* Zedcreds in hand */
+static int td_zc_staked = 0;       /* the purse opens once, at the first rise */
+static unsigned char td_store_level[TD_STORE_ITEMS];
+static int td_gun_damage_bonus[3];/* a paid band, by gun */
+static int td_max_hp_bonus = 0;
+static int td_player_grenades = 3;
+static int td_player_blocks = 50;
+static double td_store_resend_next = 0.0;
+static int td_store_sent_any = 0;
+static unsigned char td_store_sent_level[TD_STORE_ITEMS];
+static int td_store_sent_zc = -1, td_store_sent_wave = -1,
+           td_store_sent_phase = -1, td_store_sent_core = -1,
+           td_store_sent_core_max = -1, td_store_sent_weapon = -1,
+           td_store_sent_grenades = -1, td_store_sent_blocks = -1;
+
 /* The person the mode hosts: one seat, the id the client already
    holds, its body the physics steps between its own reports. */
 static struct {
@@ -812,6 +910,20 @@ static void td_spawn_player(void) {
 		td_horde_armed = 1;
 		td_horde_restart(td_world_time);
 	}
+
+	/* the purse opens once, at the first rise: the opening hand of
+	   the economy, and the ladder's free rungs with it - the dresses
+	   that cost nothing are owned by all, so a defender who never
+	   opens the store still wears one */
+	if(!td_zc_staked) {
+		char text[96];
+		td_zc_staked = 1;
+		td_zc = TD_STORE_START;
+		td_store_level[25] = 1; /* rifle_lvl1: the rifle's own first dress */
+		td_store_level[28] = 1; /* smg_lvl1: the SMG's own first dress */
+		snprintf(text, sizeof(text), "%d Zedcreds in hand.", td_zc);
+		td_send_chat(text);
+	}
 }
 
 /* The person's own fall and hurts: SetHP, the word the client takes
@@ -821,8 +933,9 @@ static void td_set_player_hp(int value, int kill_type, float sx, float sy, float
 	unsigned char buf[1 + 1 + 1 + 12];
 	if(value < 0)
 		value = 0;
-	if(value > 100)
-		value = 100;
+	/* the store's own plating: the ceiling the tough skin cards raise */
+	if(value > 100 + td_max_hp_bonus)
+		value = 100 + td_max_hp_bonus;
 	td_player.hp = value;
 	if(td_player.hp <= 0) {
 		td_kill_player(-1, kill_type);
@@ -973,6 +1086,10 @@ static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type) {
 	if(!z->used || !z->alive)
 		return;
 	td_horde_on_zombie_killed();
+	/* a walker down pays its bounty to the hand that felled it, and
+	   nothing to a fall of its own */
+	if(killer_id >= 0)
+		td_zc += TD_STORE_PER_KILL;
 	{
 		const int fallen_ahead = z->ahead_id;
 		for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
@@ -2016,7 +2133,8 @@ static int td_ray_bands(const td_physics_body* eye_body, td_zombie* z) {
 		band = 2; /* arms: the outer lateral edge */
 	else
 		band = 0; /* torso */
-	return gun->damage[band];
+	/* the store's paid band rides on the round, whatever the band */
+	return gun->damage[band] + td_gun_damage_bonus[td_player.weapon % 3];
 }
 
 /* One round down the wire's eye: the nearest walker the ray meets,
@@ -2054,7 +2172,8 @@ static void td_fire_round(void) {
 		int kill_type = TD_KILL_WEAPON;
 		if(dmg <= 0)
 			return;
-		if(dmg == td_guns[td_player.weapon % 3].damage[1])
+		if(dmg == td_guns[td_player.weapon % 3].damage[1]
+		   + td_gun_damage_bonus[td_player.weapon % 3])
 			kill_type = TD_KILL_HEADSHOT;
 		td_hurt_zombie(z, hp, kill_type);
 	}
@@ -2088,6 +2207,286 @@ static void td_restock_player(void) {
 	buf[2] = (unsigned char)gun->clip;
 	buf[3] = (unsigned char)(gun->stock > 255 ? 255 : gun->stock);
 	td_send_raw_unreliable(buf, sizeof(buf));
+}
+
+/* ------------------------------------------------------------------ */
+/* the store: the word that buys, the purse it charges                   */
+/* ------------------------------------------------------------------ */
+
+/* The sku the word carries, matched whole and in its own case (the
+   word is lowered before it arrives here). */
+static int td_store_find(const char* sku, size_t len) {
+	for(int k = 0; k < TD_STORE_ITEMS; ++k)
+		if(strlen(td_store_catalog[k].sku) == len
+		   && memcmp(td_store_catalog[k].sku, sku, len) == 0)
+			return k;
+	return -1;
+}
+
+/* The effect carried out. False when it cannot stand - a core at full
+   health asks for no patch, a hand full of grenades for no tenth - and
+   the caller refuses the buy without a word of it. */
+static int td_store_apply(int index) {
+	const td_store_item* item = &td_store_catalog[index];
+	switch(item->effect) {
+		case TD_STORE_WEAPON:
+			if(item->arg > 2)
+				return 0;
+			/* the gun goes straight to the hands that bought it */
+			td_player.weapon = (unsigned char)item->arg;
+			td_restock_player();
+			return 1;
+		case TD_STORE_GUN_DAMAGE:
+			if(item->arg > 2)
+				return 0;
+			++td_gun_damage_bonus[item->arg];
+			return 1;
+		case TD_STORE_AMMO:
+			td_restock_player();
+			return 1;
+		case TD_STORE_GRENADES:
+			if(td_player_grenades >= 8)
+				return 0;
+			++td_player_grenades;
+			return 1;
+		case TD_STORE_HEALTH:
+			if(!td_player.alive || !td_player.spawned)
+				return 0;
+			if(td_player.hp >= 100 + td_max_hp_bonus)
+				return 0;
+			td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_WEAPON, 0.0F, 0.0F, 0.0F);
+			return 1;
+		case TD_STORE_BLOCKS:
+			if(td_player_blocks >= 50)
+				return 0;
+			td_player_blocks += (int)item->arg;
+			if(td_player_blocks > 50)
+				td_player_blocks = 50;
+			return 1;
+		case TD_STORE_MAX_HP:
+			td_max_hp_bonus += (int)item->arg;
+			return 1;
+		case TD_STORE_SPEED:
+			/* the feet are the client's own to move; the card's rung
+			   is the whole of the server's word here */
+			return 1;
+		case TD_STORE_CORE_REPAIR: {
+			int max, hp, heal;
+			if(!td_horde_running())
+				return 0;
+			max = td_horde_core_max_hp();
+			hp = td_horde_core_hp();
+			if(hp >= max)
+				return 0;
+			heal = (int)item->arg;
+			if(heal > max - hp)
+				heal = max - hp;
+			td_horde_on_core_damaged(-heal);
+			return 1;
+		}
+		case TD_STORE_CORE_MAX_HP:
+			if(!td_horde_running())
+				return 0;
+			td_horde_add_core_max_hp((int)item->arg);
+			return 1;
+		case TD_STORE_TURRET:
+			/* the sentries are a stone still to come; the word is
+			   answered, the purse pays nothing */
+			td_send_chat("The sentries stand with a later stone.");
+			return 0;
+		case TD_STORE_WEAPON_SKIN:
+			/* a dress is worn, not fired: the ownership is the whole
+			   of the server's effect, the client reads the rung */
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+/* The words for what stands in the store: the three shelves, and what
+   each of them carries. */
+static void td_store_shelf_words(void) {
+	static const char* names[3] = {"Weapons", "Perks", "Core"};
+	char text[1024];
+	size_t pos = 0;
+	pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "The store's shelves: ");
+	for(int cat = 0; cat < 3; ++cat) {
+		int first = 1;
+		pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "%s%s (", cat ? ", " : "", names[cat]);
+		for(int k = 0; k < TD_STORE_ITEMS && pos < sizeof(text) - 2; ++k) {
+			if(td_store_catalog[k].category != cat)
+				continue;
+			pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "%s%s", first ? "" : " ", td_store_catalog[k].sku);
+			first = 0;
+		}
+		pos += (size_t)snprintf(text + pos, sizeof(text) - pos, ")");
+	}
+	snprintf(text + pos, sizeof(text) - pos, ". Say /buy <name> for one; a class wears the best dress owned.");
+	td_send_chat(text);
+}
+
+/* The word that buys: /buy <sku> charges the purse, and the answer is
+   the purse's own. The server is the only place a Zedcred is counted,
+   so a client's window is a view - what it asks for is asked here. */
+static void td_store_command(const char* line) {
+	const char* rest = line + 4;
+	char sku[32];
+	size_t n = 0;
+	int index;
+	const td_store_item* item;
+
+	if(!td_player.alive || !td_player.spawned) {
+		td_send_chat("Spawn in before you buy.");
+		return;
+	}
+	while(*rest == ' ' || *rest == '\t')
+		++rest;
+	if(!rest[0] || strcmp(rest, "help") == 0) {
+		td_store_shelf_words();
+		return;
+	}
+	while(rest[n] && rest[n] != ' ' && rest[n] != '\t' && n < sizeof(sku) - 1) {
+		sku[n] = rest[n];
+		++n;
+	}
+	sku[n] = '\0';
+	index = td_store_find(sku, n);
+	if(index < 0) {
+		char text[96];
+		snprintf(text, sizeof(text), "No such thing: /buy %s", sku);
+		td_send_chat(text);
+		return;
+	}
+	item = &td_store_catalog[index];
+	/* already bought to its cap? a consumable at the cap is a card
+	   that may always be bought another of */
+	if(item->max_level != TD_STORE_NONE && (int)td_store_level[index] >= (int)item->max_level) {
+		char text[96];
+		snprintf(text, sizeof(text), "Already bought: %s", item->label);
+		td_send_chat(text);
+		return;
+	}
+	if(item->prereq != TD_STORE_NONE && td_store_level[item->prereq] < 1) {
+		char text[96];
+		snprintf(text, sizeof(text), "It needs %s first.", td_store_catalog[item->prereq].label);
+		td_send_chat(text);
+		return;
+	}
+	if(td_zc < item->price) {
+		char text[96];
+		snprintf(text, sizeof(text), "Not enough Zedcreds: %d asked, %d in hand.", item->price, td_zc);
+		td_send_chat(text);
+		return;
+	}
+	/* the card is owned the moment the verdict speaks, so the effects
+	   read the new rung there; one that cannot be carried out is
+	   refused, the ownership taken back, the purse paying nothing */
+	++td_store_level[index];
+	if(!td_store_apply(index)) {
+		--td_store_level[index];
+		return;
+	}
+	td_zc -= item->price;
+	{
+		char text[128];
+		snprintf(text, sizeof(text), "%s bought for %d Zedcreds; %d in hand.", item->label, item->price, td_zc);
+		td_send_chat(text);
+	}
+}
+
+/* The smoke's sixth sub: the purse, the wave and the core the world
+   stands at, what the hand owns and what the cards ask - the store's
+   whole word, said on change and every five seconds besides, the same
+   clock the trails keep. */
+static void td_store_state_send(double now) {
+	unsigned char buf[8 + 12 + 1 + 2 * 64 + 1 + 3 * TD_STORE_ITEMS + 6];
+	size_t pos = 0;
+	int zc = td_zc < 0 ? 0 : td_zc;
+	int wave = td_horde_running() ? td_horde_wave() : 0;
+	int phase = td_horde_running() ? td_horde_phase() : 0;
+	int core_hp = td_horde_running() ? td_horde_core_hp() : 0;
+	int core_max = td_horde_running() ? td_horde_core_max_hp() : 0;
+	int owned = 0;
+
+	if(core_hp > 65535)
+		core_hp = 65535;
+	if(core_max > 65535)
+		core_max = 65535;
+	if(td_store_sent_any
+	   && td_store_sent_zc == zc && td_store_sent_wave == wave
+	   && td_store_sent_phase == phase && td_store_sent_core == core_hp
+	   && td_store_sent_core_max == core_max
+	   && td_store_sent_weapon == (int)td_player.weapon
+	   && td_store_sent_grenades == td_player_grenades
+	   && td_store_sent_blocks == td_player_blocks
+	   && now < td_store_resend_next
+	   && memcmp(td_store_sent_level, td_store_level, sizeof(td_store_level)) == 0)
+		return;
+	td_store_sent_zc = zc;
+	td_store_sent_wave = wave;
+	td_store_sent_phase = phase;
+	td_store_sent_core = core_hp;
+	td_store_sent_core_max = core_max;
+	td_store_sent_weapon = (int)td_player.weapon;
+	td_store_sent_grenades = td_player_grenades;
+	td_store_sent_blocks = td_player_blocks;
+	memcpy(td_store_sent_level, td_store_level, sizeof(td_store_level));
+	td_store_sent_any = 1;
+	td_store_resend_next = now + 5.0;
+
+	buf[pos++] = SMOKE_PACKET_ID;
+	buf[pos++] = SMOKE_SUB_STORE;
+	td_put_u16le(buf + pos, (unsigned)zc);
+	pos += 2;
+	buf[pos++] = (unsigned char)wave;
+	buf[pos++] = (unsigned char)phase;
+	td_put_u16le(buf + pos, (unsigned)core_hp);
+	pos += 2;
+	td_put_u16le(buf + pos, (unsigned)core_max);
+	pos += 2;
+	buf[pos++] = (unsigned char)(td_player.weapon % 3);
+	buf[pos++] = (unsigned char)td_player_grenades;
+	buf[pos++] = (unsigned char)td_player_blocks;
+	/* the owned rungs first their count, then the pairs themselves */
+	for(int k = 0; k < TD_STORE_ITEMS && owned < 64; ++k) {
+		if(!td_store_level[k])
+			continue;
+		++owned;
+	}
+	buf[pos++] = (unsigned char)owned;
+	owned = 0;
+	for(int k = 0; k < TD_STORE_ITEMS && owned < 64; ++k) {
+		if(!td_store_level[k])
+			continue;
+		buf[pos++] = (unsigned char)k;
+		buf[pos++] = td_store_level[k];
+		++owned;
+	}
+	/* the prices the purse pays, one pair a card: what the wire says
+	   is what the buy charges, and the shelf can never show another
+	   number */
+	buf[pos++] = (unsigned char)(TD_STORE_ITEMS < 64 ? TD_STORE_ITEMS : 64);
+	for(int k = 0; k < TD_STORE_ITEMS && k < 64; ++k) {
+		int ask = td_store_catalog[k].price;
+		if(ask < 0)
+			ask = 0;
+		if(ask > 65535)
+			ask = 65535;
+		buf[pos++] = (unsigned char)k;
+		td_put_u16le(buf + pos, (unsigned)ask);
+		pos += 2;
+	}
+	/* the core's own cell: a ground of 0 says a world with no core */
+	if(td_core_valid) {
+		td_put_u16le(buf + pos, (unsigned)td_core_x);
+		td_put_u16le(buf + pos + 2, (unsigned)td_core_y);
+		buf[pos + 4] = (unsigned char)td_core_top_z;
+		buf[pos + 5] = (unsigned char)td_core_ground_z;
+	} else {
+		memset(buf + pos, 0, 6);
+	}
+	pos += 6;
+	td_send_raw(buf, pos);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2352,6 +2751,14 @@ static void td_horde_host_tick(void) {
 					td_route_next = 0.0;
 					snprintf(text, sizeof(text), "Wave cleared; the core mends to %d", td_horde_core_hp());
 					td_send_chat(text);
+					/* the pay of the wave: a bonus that climbs with it,
+					   the purse the richer for the wave it stood */
+					{
+						const int bonus = TD_STORE_WAVE_BONUS + td_horde_wave();
+						td_zc += bonus;
+						snprintf(text, sizeof(text), "Wave bonus: +%d Zedcreds; %d in hand.", bonus, td_zc);
+						td_send_chat(text);
+					}
 					break;
 				}
 				case TD_HORDE_VICTORY:
@@ -2382,6 +2789,11 @@ static void td_horde_host_tick(void) {
 			}
 		}
 	}
+
+	/* the store's own word: the purse, said on change and every
+	   five seconds, the same clock the trails keep */
+	if(td_ext_smoke)
+		td_store_state_send(now);
 
 	/* the spawns due: the wave's walkers rise on their floors */
 	{
@@ -2560,9 +2972,40 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 				if(td_ext_smoke) {
 					td_core_last_sent = time(NULL);
 					td_send_core();
+					/* the store's own word is owed at once too: a
+					   client that claims the smoke speaks the store */
+					td_store_resend_next = 0.0;
+					td_send_chat("The store answers /buy: say it, and the purse is charged.");
 					td_flush();
 				}
 			}
+			break;
+		}
+		case PACKET_CHATMESSAGE_ID: {
+			/* the client's own words: a /buy the store answers here,
+			   the rest of the talk is nobody's to answer */
+			char line[128];
+			size_t n = 0;
+			size_t k;
+			if(len < 3)
+				break;
+			{
+				size_t off = 2; /* past the player and the team */
+				if((unsigned char)data[2] == 0xFFu)
+					off = 3; /* the UTF-8 chat's own prefix */
+				for(k = 0; off + k < len && n < sizeof(line) - 1; ++k) {
+					char c = (char)data[off + k];
+					if(!c)
+						break;
+					if(c >= 'A' && c <= 'Z')
+						c = (char)(c - 'A' + 'a');
+					line[n++] = c;
+				}
+			}
+			line[n] = '\0';
+			if(n >= 4 && memcmp(line, "/buy", 4) == 0
+			   && (n == 4 || line[4] == ' ' || line[4] == '\t'))
+				td_store_command(line);
 			break;
 		}
 		case PACKET_POSITIONDATA_ID:
@@ -2891,6 +3334,20 @@ void td_server_stop(void) {
 	td_peer = NULL;
 	td_horde_stop();
 	memset(td_zombies, 0, sizeof(td_zombies));
+	/* the purse closes with the world it belonged to */
+	td_zc = 0;
+	td_zc_staked = 0;
+	memset(td_store_level, 0, sizeof(td_store_level));
+	memset(td_gun_damage_bonus, 0, sizeof(td_gun_damage_bonus));
+	td_max_hp_bonus = 0;
+	td_player_grenades = 3;
+	td_player_blocks = 50;
+	td_store_resend_next = 0.0;
+	td_store_sent_any = 0;
+	memset(td_store_sent_level, 0, sizeof(td_store_sent_level));
+	td_store_sent_zc = td_store_sent_wave = td_store_sent_phase = -1;
+	td_store_sent_core = td_store_sent_core_max = -1;
+	td_store_sent_weapon = td_store_sent_grenades = td_store_sent_blocks = -1;
 	td_release_map();
 }
 

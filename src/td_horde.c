@@ -1681,6 +1681,22 @@ int td_horde_core_hp(void) {
 	return h_core_hp;
 }
 
+int td_horde_core_max_hp(void) {
+	return h_cfg.core_hp;
+}
+
+/* The plating the store sells: the ceiling climbs by the amount, the
+   wound it stands with it - the mend and the bites keep the same
+   ceiling, whatever it has climbed to. */
+void td_horde_add_core_max_hp(int amount) {
+	h_cfg.core_hp += amount;
+	if(h_cfg.core_hp < 1)
+		h_cfg.core_hp = 1;
+	h_core_hp += amount;
+	if(h_core_hp < 0)
+		h_core_hp = 0;
+}
+
 int td_horde_up(void) {
 	return h_up;
 }
