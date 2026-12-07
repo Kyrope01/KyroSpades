@@ -2648,7 +2648,8 @@ assert 'mu_text(ctx, current->caption)' not in hud_c10
 assert 'mu_layout_height(ctx, 0);' not in hud_c10
 assert '(current->image.texture_id || current->image.pixels) ? &current->image : NULL' in hud_c10
 news3 = (root / 'resources' / 'Banner' / 'news.json').read_text()
-assert news3.count('"caption": "placeholder"') == 3
+# the captions are Simon's to edit at will; only the shape of the tiles is pinned
+assert news3.count('"caption"') == 4
 
 
 # The banner moves into its own folder and grows a manual: the book is
@@ -2677,3 +2678,30 @@ assert '"tiles"' in banner_json
 assert '\\"image\\"' in banner_json
 assert 'json_object_get_string(s, "image")' in hud_c11
 assert not (root / 'resources' / 'news.json').exists()
+
+
+# Fresh news at every launch: the strip's book is fetched from the repo's
+# main branch once a launch - over the blocking HTTPS client, on its own
+# detached thread - and the strip reloads when the fresh book lands. The
+# local copy shows first and stays when the machine is offline; pictures
+# download only when their name is missing on the machine.
+hud_c12 = (root / 'src/hud.c').read_text()
+assert 'raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner/news.json' in hud_c12
+assert '#include "httpclient.h"' in hud_c12
+assert 'httpclient_download(SERVERLIST_NEWS_BOOK_URL, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0' in hud_c12
+assert 'pthread_create(&serverlist_news_thread, NULL, hud_serverlist_news_fetch, NULL)' in hud_c12
+assert 'pthread_detach(serverlist_news_thread)' in hud_c12
+assert 'opts.user_agent = "KyroSpades";' in hud_c12
+assert 'opts.connect_timeout_ms = 5000;' in hud_c12
+assert 'opts.io_timeout_ms = 10000;' in hud_c12
+assert 'serverlist_news_fresh = 1;' in hud_c12
+assert 'if(serverlist_news_fresh) {' in hud_c12
+assert 'hud_serverlist_news_fetch_pictures(&opts);' in hud_c12
+assert "strchr(image, '/')" in hud_c12
+assert 'if(!serverlist_news_fetch_started) {' in hud_c12
+assert hud_c12.count('httpclient_response_free(&res);') >= 2
+banner_json2 = (root / 'resources' / 'Banner' / 'news.json').read_text()
+assert 'fetches this file' in banner_json2
+assert 'main branch' in banner_json2
+assert 'NEW file name' in banner_json2
+assert 'Welcome to KyroSpades !' in banner_json2

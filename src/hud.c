@@ -26,6 +26,13 @@
 #include <float.h>
 #include <limits.h>
 #include <ctype.h>
+#include <pthread.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include "lodepng/lodepng.h"
 #include "aimtrainer.h"
@@ -46,6 +53,7 @@ extern float tactical_sprint_amount;
 #include "hud.h"
 #include "recorder.h"
 #include "http.h"
+#include "httpclient.h"
 #include "parson.h"
 #include "config.h"
 #include "daytime_weather.h"
@@ -5663,6 +5671,85 @@ static void hud_serverlist_clear_news(void) {
         serverlist_news_exists = 0;
 }
 
+/* Fresh news at every launch: the book lives in the repo, and the client
+   asks GitHub for it each time it starts. The HTTPS client blocks, so the
+   fetch rides its own short-lived thread; until it lands the strip shows
+   the local copy, and when the fresh book arrives the strip reloads from
+   it. Pictures download only when their name is missing on the machine -
+   a picture that changes under the same name is pushed by renaming it. */
+#define SERVERLIST_NEWS_BOOK_URL \
+        "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner/news.json"
+#define SERVERLIST_NEWS_IMAGE_URL \
+        "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner/%s"
+
+static pthread_t serverlist_news_thread;
+static int serverlist_news_fetch_started = 0;
+static volatile int serverlist_news_fresh = 0;
+
+/* Every picture the fresh book names, when the machine does not hold it
+   yet. Names stay plain file names: never a path, never a traversal. */
+static void hud_serverlist_news_fetch_pictures(const httpclient_options* opts) {
+        size_t size = 0;
+        unsigned char* data = file_load_sized("Banner/news.json", &size);
+        JSON_Value* js = data ? json_parse_string((char*)data) : NULL;
+        JSON_Object* book = js ? json_value_get_object(js) : NULL;
+        JSON_Array* tiles = book ? json_object_get_array(book, "tiles") : NULL;
+        for(size_t k = 0; tiles && k < json_array_get_count(tiles); k++) {
+                JSON_Object* s = json_array_get_object(tiles, (unsigned)k);
+                const char* image = s ? json_object_get_string(s, "image") : NULL;
+                if(!image || !*image || strchr(image, '/') || strchr(image, '\\') || strchr(image, ':'))
+                        continue;
+                char path[256];
+                size_t probe = 0;
+                snprintf(path, sizeof(path), "Banner/%s", image);
+                unsigned char* local = file_load_sized(path, &probe);
+                if(local) {
+                        free(local);
+                        continue;
+                }
+                char url[512];
+                snprintf(url, sizeof(url), SERVERLIST_NEWS_IMAGE_URL, image);
+                char err[256] = {0};
+                httpclient_response res;
+                httpclient_response_init(&res);
+                if(httpclient_download(url, path, opts, &res, err, sizeof(err)) != 0)
+                        log_debug("news fetch: picture %s did not arrive: %s", image, err);
+                httpclient_response_free(&res);
+        }
+        if(js)
+                json_value_free(js);
+        free(data);
+}
+
+static void* hud_serverlist_news_fetch(void* arg) {
+        (void)arg;
+        /* a release install may not ship the folder; the book needs it */
+#ifdef _WIN32
+        _mkdir("Banner");
+#else
+        mkdir("Banner", 0755);
+#endif
+        httpclient_options opts;
+        httpclient_options_init(&opts);
+        opts.user_agent = "KyroSpades";
+        opts.connect_timeout_ms = 5000;
+        opts.io_timeout_ms = 10000;
+        httpclient_response res;
+        httpclient_response_init(&res);
+        char err[256] = {0};
+        /* the client writes through a temporary name and renames into
+           place, so a failed or interrupted fetch never breaks the local
+           copy the strip is already showing */
+        if(httpclient_download(SERVERLIST_NEWS_BOOK_URL, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0) {
+                hud_serverlist_news_fetch_pictures(&opts);
+                serverlist_news_fresh = 1;
+        } else {
+                log_debug("news fetch: the fresh book did not arrive: %s", err);
+        }
+        httpclient_response_free(&res);
+        return NULL;
+}
+
 /* The news strip rides a plain file in the game's own folder now, not the
    defunct aos.party endpoint: Banner/news.json, one JSON object whose
    "tiles" array carries the strip - the "_help" key beside it is the
@@ -5818,10 +5905,21 @@ static void hud_serverlist_init() {
                 serverlist_checked_for_updates = 1;
         }
 #endif
-        /* The news tiles come from the game's own folder now, a file the
-           repo ships: nothing leaves the machine for them anymore. */
+        /* The news tiles read the game's own copy first - instant, and
+           there even offline - then a fresh book is fetched from the repo
+           once a launch, and the strip reloads when it lands. */
         if(!serverlist_news_exists)
                 hud_serverlist_load_news();
+        if(!serverlist_news_fetch_started) {
+                if(pthread_create(&serverlist_news_thread, NULL, hud_serverlist_news_fetch, NULL) == 0) {
+                        pthread_detach(serverlist_news_thread);
+                        serverlist_news_fetch_started = 1;
+                }
+        }
+        if(serverlist_news_fresh) {
+                serverlist_news_fresh = 0;
+                hud_serverlist_load_news();
+        }
 
         serverlist_con_established = request_serverlist != NULL;
         memcpy(serverlist_input, settings.last_address, sizeof settings.last_address);
