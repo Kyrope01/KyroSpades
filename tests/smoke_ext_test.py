@@ -2757,3 +2757,25 @@ td_c14 = (root / 'src/td_server.c').read_text()
 assert 'unsigned char state[1 + 31 + 52];' in td_c14
 assert 'unsigned char state[31 + 52];' not in td_c14
 assert 'td_send_raw(state, pos);' in td_c14
+
+
+# The embedded server's second stone: the client's ENet host compresses
+# everything it sends (network_init_host turns the range coder on and flags
+# every datagram), so the host needs the decoder on the way in or it reads
+# noise and never sees the connect at all - the join then dies as a silent
+# "No response" while holding the port. The tower also draws the chat popup
+# itself now: the popup only rendered in-game and on the server list, so
+# the screen's own failure messages never reached the player.
+hud_c15 = (root / 'src/hud.c').read_text()
+assert hud_c15.count('window_time() - chat_popup_timer < chat_popup_duration') == 3
+assert hud_c15.count('mu_begin_window_ex(ctx, "Tower Defense", mu_rect(200, 250, 300, 100),') == 1
+assert 'mu_text(ctx, chat_popup);' in hud_c15
+assert 'mu_bring_to_front(ctx, cnt);' in hud_c15
+td_c15 = (root / 'src/td_server.c').read_text()
+assert 'enet_host_compress(td_host, &inbound);' in td_c15
+assert 'enet_range_coder_create()' in td_c15
+assert 'inbound.decompress = enet_range_coder_decompress;' in td_c15
+assert 'inbound.destroy = enet_range_coder_destroy;' in td_c15
+assert 'enet_host_compress_with_range_coder(td_host);' in td_c15
+net_c15 = (root / 'src/network.c').read_text()
+assert 'enet_host_compress_with_range_coder(client);' in net_c15

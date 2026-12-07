@@ -401,6 +401,32 @@ int td_server_start(const char* map_path) {
 		return 0;
 	}
 
+	/* The client compresses everything it sends: network_init_host turns
+	   ENet's range coder on and every datagram leaves flagged, so a host
+	   without the decoder reads noise and never even sees the connect
+	   request - the join then dies as "No response" while the port the
+	   XRspades checkout cannot take anymore is still this host's. Decode
+	   on the way in only: what this host sends stays plain, which every
+	   ENet peer reads, and over loopback the coder saves nothing - the
+	   same one-way coder the XRspades training host runs. */
+	{
+		/* the host holds the struct pointer for its whole life, so the
+		   struct lives at file scope; the coder context is rebuilt per
+		   host, so a destroy that fires with the host never leaves a
+		   stale context behind for the next start */
+		static ENetCompressor inbound;
+		void* coder = enet_range_coder_create();
+		memset(&inbound, 0, sizeof(inbound));
+		if(coder) {
+			inbound.context = coder;
+			inbound.decompress = enet_range_coder_decompress;
+			inbound.destroy = enet_range_coder_destroy;
+			enet_host_compress(td_host, &inbound);
+		} else {
+			enet_host_compress_with_range_coder(td_host);
+		}
+	}
+
 	td_map_vxl = vxl;
 	td_map_vxl_size = vxl_size;
 	td_map_zlib = zlib_data;

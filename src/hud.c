@@ -7201,6 +7201,27 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_end_window(ctx);
         }
 
+        /* the mode's own failures never showed: the chat popup only
+           draws in-game and on the server list, so the tower carries its
+           own copy of the modal, sized off the font like the server
+           list's reason box */
+        if(window_time() - chat_popup_timer < chat_popup_duration
+           && mu_begin_window_ex(ctx, "Tower Defense", mu_rect(200, 250, 300, 100),
+                                                         MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
+                mu_Container* cnt = mu_get_current_container(ctx);
+                mu_bring_to_front(ctx, cnt);
+                int th = ctx->text_height(ctx->style->font);
+                int pad = th;
+                int w = ctx->text_width(ctx->style->font, chat_popup, 0) + 4 * th;
+                int max_w = settings.window_width * 92 / 100;
+                if(w > max_w) w = max_w;
+                int h = ctx->style->title_height + 2 * th + 2 * pad;
+                cnt->rect = mu_rect((settings.window_width - w) / 2, (settings.window_height - h) / 3, w, h);
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                mu_text(ctx, chat_popup);
+                mu_end_window(ctx);
+        }
+
         /* the join the buttons requested runs now that the frame is built */
         if(towerdefense_join_pending) {
                 towerdefense_join_pending = false;
