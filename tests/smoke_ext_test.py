@@ -2825,3 +2825,19 @@ assert '(float)td_core_top_z + 1.0F' in td_c16
 assert td_c16.count('td_send_raw(data, len);') == 2
 assert 'memcpy(&x, data + 3, 4);' in td_c16
 assert 'memcpy(&sx, data + 2, 4);' in td_c16
+
+# td_c17: the maps travel with the exe. A runtime install (the CI zips)
+# keeps its TD maps in resources/TowerDefense/Maps beside client.exe, and
+# the game may be started from a working directory that is not that folder
+# (shortcut, launcher, archive viewer), so towerdefense_find_root walks the
+# picked root first, then the executable's own folder, in both case
+# spellings, and says so in the log when nothing is found.
+hud_c_td = (root / 'src/hud.c').read_text()
+assert '#include <SDL.h>' in hud_c_td
+assert 'char* base = SDL_GetBasePath();' in hud_c_td
+assert 'SDL_free(base);' in hud_c_td
+assert "base[n - 1] == '\\\\'" in hud_c_td
+assert '"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps", "Maps"' in hud_c_td
+assert 'for(int r = 0; r < 2; r++)' in hud_c_td
+assert 'snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", roots[r]);' in hud_c_td
+assert 'no Maps folder found' in hud_c_td

@@ -27,6 +27,7 @@
 #include <limits.h>
 #include <ctype.h>
 #include <pthread.h>
+#include <SDL.h> /* SDL_GetBasePath: the TD maps travel with the exe */
 
 #ifdef _WIN32
 #include <direct.h>
@@ -6958,15 +6959,38 @@ static void towerdefense_find_root(void) {
         } else {
                 snprintf(towerdefense_root, sizeof(towerdefense_root), ".");
         }
-        static const char* maps_subdirs[] = {"Resources/TowerDefense/Maps", "Maps"};
-        for(size_t k = 0; k < sizeof(maps_subdirs) / sizeof(maps_subdirs[0]); k++) {
-                char dir[512];
-                snprintf(dir, sizeof(dir), "%s/%s", towerdefense_root, maps_subdirs[k]);
-                if(file_dir_exists(dir)) {
-                        snprintf(towerdefense_maps_dir, sizeof(towerdefense_maps_dir), "%s", dir);
-                        return;
+        /* Two roots to search: the picked folder first, then the folder the
+           executable itself lives in. A shortcut, a launcher or an archive
+           viewer can start the game from a working directory that is not the
+           install folder, and the maps travel with the exe in resources/. */
+        char roots[2][512];
+        snprintf(roots[0], sizeof(roots[0]), "%s", towerdefense_root);
+        roots[1][0] = '\0';
+        char* base = SDL_GetBasePath();
+        if(base) {
+                size_t n = strlen(base);
+                while(n > 0 && (base[n - 1] == '/' || base[n - 1] == '\\'))
+                        base[--n] = '\0';
+                snprintf(roots[1], sizeof(roots[1]), "%s", base);
+                SDL_free(base);
+        }
+        /* Both spellings: Windows matches any case, the case-sensitive Linux
+           and macOS file systems do not. */
+        static const char* maps_subdirs[] = {"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps", "Maps"};
+        for(int r = 0; r < 2; r++) {
+                if(!roots[r][0])
+                        continue;
+                for(size_t k = 0; k < sizeof(maps_subdirs) / sizeof(maps_subdirs[0]); k++) {
+                        char dir[600];
+                        snprintf(dir, sizeof(dir), "%s/%s", roots[r], maps_subdirs[k]);
+                        if(file_dir_exists(dir)) {
+                                snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", roots[r]);
+                                snprintf(towerdefense_maps_dir, sizeof(towerdefense_maps_dir), "%s", dir);
+                                return;
+                        }
                 }
         }
+        log_warn("Tower Defense: no Maps folder found beside the game or in %s", towerdefense_root);
 }
 
 static void towerdefense_roster_cb(const char* name, void* user) {
