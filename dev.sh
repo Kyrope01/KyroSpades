@@ -110,12 +110,16 @@ fi
 
 # The mode's own sounds: every wav the mode ships lives in the one
 # common folder, boss samples and turret voices alike; the stock
-# shells stay put.
+# shells stay put. Strays at the checkout root or beside the exe are
+# moved in too - CMake copies the whole resources tree next to the
+# exe, so a stray there lands in the player's install root.
 echo "==> mode sounds"
 sounds_dir="resources/TowerDefense/wav"
 mkdir -p "$sounds_dir"
 moved=0
-for f in resources/wav/FireTurretMG*.wav resources/wav/SpinTick.wav \
+for f in resources/FireTurretMG*.wav resources/SpinTick.wav \
+         build/KyroSpades/FireTurretMG*.wav build/KyroSpades/SpinTick.wav \
+         resources/wav/FireTurretMG*.wav resources/wav/SpinTick.wav \
          build/KyroSpades/wav/FireTurretMG*.wav build/KyroSpades/wav/SpinTick.wav \
          resources/TowerDefense/Sounds/*.wav \
          resources/TowerDefense/wav/Turrets/*.wav; do

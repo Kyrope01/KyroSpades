@@ -2841,3 +2841,18 @@ assert '"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps", "Maps"' in
 assert 'for(int r = 0; r < 2; r++)' in hud_c_td
 assert 'snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", roots[r]);' in hud_c_td
 assert 'no Maps folder found' in hud_c_td
+
+# td_c18: the mode's sounds live in TowerDefense/wav, nowhere else. CMake
+# copies the whole resources tree next to the exe, so a stray copy at the
+# checkout root lands in the player's install root beside client.exe and
+# masks the real samples; the one common folder keeps them.
+td_c18_dev = (root / 'dev.sh').read_text()
+assert 'resources/FireTurretMG*.wav resources/SpinTick.wav' in td_c18_dev
+assert 'build/KyroSpades/FireTurretMG*.wav build/KyroSpades/SpinTick.wav' in td_c18_dev
+td_c18_turrets = (root / 'src/smoke_ext_turrets.c').read_text()
+assert 'TowerDefense/wav/FireTurretMG%d%d.wav' in td_c18_turrets
+assert 'TowerDefense/wav/SpinTick.wav' in td_c18_turrets
+for td_c18_name in ('FireTurretMG11.wav', 'FireTurretMG14.wav', 'FireTurretMG24.wav',
+                    'FireTurretMG34.wav', 'SpinTick.wav', 'Boss1.wav'):
+    assert (root / 'resources/TowerDefense/wav' / td_c18_name).exists(), td_c18_name
+    assert not (root / 'resources' / td_c18_name).exists(), td_c18_name
