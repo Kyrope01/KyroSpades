@@ -15,25 +15,25 @@
         "source": "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner",
         "tiles": [
                 {
-                        "caption": "Welcome to KyroSpades !",
+                        "image": "Banner1.png",
                         "url": "",
                         "tilesize": 2.2,
-                        "color": 7923320
+                        "color":
                 },
                 {
-                        "caption": "Enjoy, and",
+                        "caption": "Welcome to KyroSpades !",
                         "url": "",
                         "tilesize": 1.2,
                         "color": 5217279
                 },
                 {
-                        "caption": "Have fun !",
+                        "caption": "Enjoy, and have fun !",
                         "url": "",
                         "tilesize": 1.2,
                         "color": 16756815
                 },
                 {
-                        "caption": "placeholder",
+                        "caption": "Current version : (placeholder)",
                         "url": "",
                         "tilesize": 1.2,
                         "color": 11554815
