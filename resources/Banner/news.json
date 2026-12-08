@@ -15,7 +15,7 @@
         "source": "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner",
         "tiles": [
                 {
-                        "caption": "Welcome to KyroSpades !",
+                        "caption": "Welcome to KyroSpades !\n Enjoy, and\nhave fun !",
                         "url": "",
                         "tilesize": 2.2,
                         "color": 5217279                        
@@ -26,7 +26,7 @@
                         "tilesize": 2.2
                 },
                 {
-                        "caption": "Enjoy, and\nhave fun !",
+                        "caption": "New mode !\nTower Defense\n(beta)",
                         "url": "",
                         "tilesize": 1.2,
                         "color": 16756815
