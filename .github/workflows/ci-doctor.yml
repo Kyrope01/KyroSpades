@@ -1,12 +1,15 @@
 name: CI failure report
 
-# The CI's own doctor: when a Build KS-Beta run fails, the failing
-# jobs' logs land in an issue the whole team can read without digging
-# through the Actions tab. One issue per run, found by its title, so a
-# re-run never opens a second page for the same failure. When the
-# doctor itself stumbles, it does not die in silence: it notes every
-# command's own error into its step summary, so its run page says
-# what went wrong even when the issue could not be posted.
+# The CI's own doctor: when a Build KS-Beta run fails, the failing jobs'
+# logs land somewhere the whole team can read without digging through the
+# Actions tab. The issue tracker comes first - one issue per run, found by
+# its title, so a re-run never opens a second page for the same failure.
+# When the repository's issue tracker is turned off the report rides on
+# the failing commit itself, as a commit comment, so the page appears even
+# on a repository with no issues at all. When the doctor itself stumbles,
+# it does not die in silence: it notes every command's own error into its
+# step summary, so its run page says what went wrong even when nothing
+# could be posted.
 on:
   workflow_run:
     # The build workflow carries no name: of its own, so GitHub calls it
@@ -18,7 +21,8 @@ on:
 permissions:
   actions: read
   issues: write
-  contents: read
+  # The fallback channel: a comment on the failing commit.
+  contents: write
 
 jobs:
   report:
@@ -27,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Post the failing jobs' logs as an issue
+      - name: Post the failing jobs' logs
         env:
           GH_TOKEN: ${{ github.token }}
           # The job checks nothing out, so no git remote names the
@@ -42,9 +46,8 @@ jobs:
           # The doctor collects its wounds instead of dying of them:
           # every command's failure is noted with its own error text
           # into the step summary, so a failing doctor explains itself
-          # on its own run page - the issue it wanted to post says why
-          # it could not be posted. Only the failed posting at the end
-          # reddens the run.
+          # on its own run page. Only when no channel at all took the
+          # report does the run redden.
           set -uo pipefail
           NOTES=""
           FAILED=0
@@ -52,7 +55,12 @@ jobs:
             NOTES="$NOTES$1"$'\n'
             echo "doctor: $1" >&2
           }
-          # The failed jobs' own log first; the whole run's tail as a
+          # The jobs table first: when a runner was never acquired
+          # there are no logs at all, and the table is the only thing
+          # that says which leg went down.
+          JOBS="$(gh run view "$RUN_ID" 2>gh_jobs.err)" \
+            || note "gh run view failed: $(head -c 300 gh_jobs.err)"
+          # The failed jobs' own log next; the whole run's tail as a
           # fallback when the failed-view comes back empty.
           LOG="$(gh run view "$RUN_ID" --log-failed 2>gh_view.err | tail -c 24000)" \
             || note "gh run view --log-failed failed: $(head -c 300 gh_view.err)"
@@ -60,33 +68,57 @@ jobs:
             LOG="$(gh run view "$RUN_ID" --log 2>gh_view2.err | tail -c 24000)" \
               || note "gh run view --log failed: $(head -c 300 gh_view2.err)"
           fi
-          if [ -z "$LOG" ]; then
-            LOG="(no log could be read for run $RUN_ID)"
+          if [ -z "$LOG" ] && [ -z "$JOBS" ]; then
+            JOBS="(no log could be read for run $RUN_ID)"
           fi
           {
-            echo "The run $RUN_URL (commit \`$HEAD_SHA\`) failed."
+            echo "## CI failure report (run #$RUN_NUMBER)"
             echo
-            echo '```'
-            echo "$LOG"
-            echo '```'
+            echo "The run $RUN_URL (commit \`$HEAD_SHA\`) failed."
+            if [ -n "$JOBS" ]; then
+              echo
+              echo '```'
+              echo "$JOBS" | head -60
+              echo '```'
+            fi
+            if [ -n "$LOG" ]; then
+              echo
+              echo '```'
+              echo "$LOG"
+              echo '```'
+            fi
           } > body.md
+          # Channel one: the issue tracker, one page per run.
           TITLE="CI failure report (run #$RUN_NUMBER)"
           EXISTING="$(gh issue list --state open --search "$TITLE" --json number --limit 1 --jq '.[0].number // 0' 2>gh_list.err)" \
             || note "gh issue list failed: $(head -c 300 gh_list.err)"
-          if [ "$EXISTING" != "0" ] && [ -n "$EXISTING" ]; then
+          POSTED=0
+          if [ -n "$EXISTING" ] && [ "$EXISTING" != "0" ]; then
             if gh issue comment "$EXISTING" --body-file body.md 2>gh_comment.err; then
               echo "doctor: commented on issue #$EXISTING"
-            else
-              note "gh issue comment failed: $(head -c 300 gh_comment.err)"
-              FAILED=1
+              POSTED=1
             fi
           else
             if gh issue create --title "$TITLE" --body-file body.md 2>gh_create.err; then
               echo "doctor: issue created"
-            else
-              note "gh issue create failed: $(head -c 300 gh_create.err)"
-              FAILED=1
+              POSTED=1
             fi
+          fi
+          # Channel two: the repository's issue tracker is turned off
+          # (or the issue could not be posted), so the report rides on
+          # the failing commit itself - a comment everyone sees on the
+          # commit's own page.
+          if [ "$POSTED" != "1" ]; then
+            note "the issue could not be posted: $(cat gh_create.err gh_comment.err 2>/dev/null | head -c 300)"
+            if gh api --method POST "repos/$GH_REPO/commits/$HEAD_SHA/comments" -F body=@body.md 2>gh_api.err; then
+              echo "doctor: reported as a comment on the commit"
+              POSTED=1
+            else
+              note "commit comment failed: $(head -c 300 gh_api.err)"
+            fi
+          fi
+          if [ "$POSTED" != "1" ]; then
+            FAILED=1
           fi
           {
             echo "## CI failure report"

@@ -9,6 +9,12 @@ jobs:
     name: Build for ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # The hosted macOS runners go through capacity crunches for days on end
+    # ("not acquired by Runner of type hosted"); a leg that never started
+    # says nothing about the code and must not redden the whole run, spook
+    # the doctor or hold the Beta's users on the platforms that did build.
+    # The leg still shows its own red X in the Actions tab.
+    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
@@ -486,6 +492,11 @@ jobs:
     name: Build for iOS
     runs-on: macos-15
     timeout-minutes: 90
+    # Same hosted-macOS capacity story as the macos-15-intel leg above: the
+    # run stays green when the runner never shows up, the job keeps its own
+    # red X, and the release (which globs its files) simply ships without
+    # the ipa until the runners come back.
+    continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
