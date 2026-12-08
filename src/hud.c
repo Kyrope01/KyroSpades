@@ -5749,7 +5749,7 @@ static void hud_serverlist_news_fetch_pictures(const char* base, const httpclien
                         /* the new picture has landed: the strip swaps to it */
                         serverlist_news_fresh = 1;
                 } else {
-                        log_debug("news fetch: picture %s did not arrive: %s", image, err);
+                        log_warn("news fetch: picture %s did not arrive: %s", image, err);
                 }
                 httpclient_response_free(&res);
         }
@@ -5782,13 +5782,16 @@ static void* hud_serverlist_news_fetch(void* arg) {
            place, so a failed or interrupted fetch never breaks the local
            copy the strip is already showing */
         if(httpclient_download(url, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0) {
+                /* the fresh book landed - said out loud, so a strip that
+                   never changes can tell a failed fetch from a slow one */
+                log_info("news fetch: the fresh book arrived");
                 /* the fresh book may name a new home: its pictures come
                    from there, and the next launch fetches from there */
                 hud_serverlist_news_base(base, sizeof(base));
                 hud_serverlist_news_fetch_pictures(base, &opts);
                 serverlist_news_fresh = 1;
         } else {
-                log_debug("news fetch: the fresh book did not arrive: %s", err);
+                log_warn("news fetch: the fresh book did not arrive: %s", err);
         }
         httpclient_response_free(&res);
         return NULL;
@@ -5858,7 +5861,7 @@ static void hud_serverlist_load_news(void) {
                                 }
                         }
                         free(img_data);
-                        log_debug("news tile picture %s: %s", path,
+                        log_info("news tile picture %s: %s", path,
                                   (current->image.texture_id || current->image.pixels) ? "loaded" : "missing");
                 }
                 current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;

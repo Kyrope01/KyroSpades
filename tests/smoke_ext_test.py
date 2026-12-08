@@ -2804,6 +2804,11 @@ assert 'hud_serverlist_news_fetch_pictures(base, &opts);' in hud_c12
 assert "strchr(image, '/')" in hud_c12
 assert 'if(!serverlist_news_fetch_started) {' in hud_c12
 assert hud_c12.count('httpclient_response_free(&res);') >= 2
+# the fetch speaks at the default level: its failures warn with the
+# error text (a silent debug log hid them), its arrival says so
+assert 'log_warn("news fetch: the fresh book did not arrive: %s", err)' in hud_c12
+assert 'log_warn("news fetch: picture %s did not arrive: %s", image, err)' in hud_c12
+assert 'log_info("news fetch: the fresh book arrived")' in hud_c12
 banner_json2 = (root / 'resources' / 'Banner' / 'news.json').read_text()
 assert 'fetches this file' in banner_json2
 assert 'Welcome to KyroSpades !' in banner_json2
