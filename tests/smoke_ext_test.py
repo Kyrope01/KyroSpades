@@ -2722,6 +2722,13 @@ assert 'request_news' not in td_c
 # is a coloured card with nothing but its frame and its caption.
 hud_c10 = (root / 'src/hud.c').read_text()
 assert 'mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER)' in hud_c10
+# the caption's own line breaks: a \n splits the word over rows,
+# each row centred, the stack centred top to bottom
+assert "strchr(current->caption, '\\n')" in hud_c10
+assert 'row_rect.y = tile.y + (tile.h - row_rect.h * rows) / 2;' in hud_c10
+assert ('mu_draw_control_text(ctx, line, row_rect, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER)'
+        in hud_c10)
+assert "while(start[n] && start[n] != '\\n' && n < sizeof(line) - 1)" in hud_c10
 assert 'mu_draw_box(ctx, tile, tile_color)' in hud_c10
 assert 'mu_draw_rect(ctx, tile, mu_color(red(current->color)' in hud_c10
 assert 'mu_text(ctx, current->caption)' not in hud_c10

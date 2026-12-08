@@ -4,7 +4,7 @@
                 "The client fetches this file at every launch, from the \"source\" url (point it to this .json in your main branch): the game's local copy shows first, the fresh one replaces it seconds later. Fallback to local when the machine is offline.",
                 "\"source\" is the base URL this .json file and its pictures are fetched from. Point it at your own repository to serve your own news; absent or empty, the client's built-in placeholder is used.",
                 "A tile can either be a COLOURED CARD or a PICTURE.",
-                "Coloured card: { \"caption\": \"...\", \"color\": 7923320, \"tilesize\": 2.2, \"url\": \"\" }. The caption is drawn centred inside the card. The \"color\" in this lines control the text color(decimal form of 0xRRGGBB (7923320 is 0x78F178=green).",
+                "Coloured card: { \"caption\": \"...\", \"color\": 7923320, \"tilesize\": 2.2, \"url\": \"\" }. The caption is drawn centred inside the card. A \\n in the caption splits it over two lines (each line centred). The \"color\" in this lines control the text color(decimal form of 0xRRGGBB (7923320 is 0x78F178=green).",
                 "Pictures download again at every launch, and the strip keeps showing the old one until the new has landed, this way clients always get the freshest news.",
                 "Picture: { \"image\": \"banner1.png\", \"tilesize\": 2.2, \"url\": \"\" }. The image is a PNG file located in this same Banner folder, named here by its file name; it is drawn stretched to the whole tile, with no caption.",
                 "IMPORTANT for pictures: PNG format (RGB or RGBA), any resolution - they are stretched, so a banner-like ratio around tilesize:1 fits; keep files light (a few hundred KB at most).",

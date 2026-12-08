@@ -6542,7 +6542,32 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                                                 mu_draw_box(ctx, tile, tile_color);
                                                 mu_Color old_text = ctx->style->colors[MU_COLOR_TEXT];
                                                 ctx->style->colors[MU_COLOR_TEXT] = tile_color;
-                                                mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+/* the caption's own line breaks: a \n in the book splits the
+                                                   word over rows - each row centred in the tile, the stack
+                                                   itself centred top to bottom. A word without a break
+                                                   rides the old one-row answer. */
+                                                if(strchr(current->caption, '\n')) {
+                                                    char line[sizeof(current->caption)];
+                                                    const char* start = current->caption;
+                                                    int rows = 1;
+                                                    mu_Rect row_rect = tile;
+                                                    for(const char* p = current->caption; *p; p++)
+                                                        if(*p == '\n')
+                                                            rows++;
+                                                    row_rect.h = ctx->text_height(ctx->style->font);
+                                                    row_rect.y = tile.y + (tile.h - row_rect.h * rows) / 2;
+                                                    for(int r = 0; r < rows; r++) {
+                                                        size_t n = 0;
+                                                        while(start[n] && start[n] != '\n' && n < sizeof(line) - 1)
+                                                            n++;
+                                                        memcpy(line, start, n);
+                                                        line[n] = '\0';
+                                                        mu_draw_control_text(ctx, line, row_rect, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+                                                        start += n + (start[n] == '\n' ? 1 : 0);
+                                                        row_rect.y += row_rect.h;
+                                                    }
+                                                } else
+                                                    mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
                                                 ctx->style->colors[MU_COLOR_TEXT] = old_text;
                                         }
                                         mu_layout_end_column(ctx);
