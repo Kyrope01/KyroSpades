@@ -5818,6 +5818,7 @@ static void hud_serverlist_load_news(void) {
         JSON_Array* news = json_object_get_array(book, "tiles");
         int news_entries = json_array_get_count(news);
         if(!js || !book || !news || news_entries < 1) {
+                log_warn("Banner/news.json failed to parse; the strip keeps its tiles");
                 json_value_free(js);
                 free(data);
                 return;

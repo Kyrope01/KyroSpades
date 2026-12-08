@@ -2728,8 +2728,23 @@ assert 'mu_text(ctx, current->caption)' not in hud_c10
 assert 'mu_layout_height(ctx, 0);' not in hud_c10
 assert '(current->image.texture_id || current->image.pixels) ? &current->image : NULL' in hud_c10
 news3 = (root / 'resources' / 'Banner' / 'news.json').read_text()
-# the captions are Simon's to edit at will; only the shape of the tiles is pinned
-assert news3.count('"caption"') == 4
+# the strip's book must parse: a broken json means a silent strip
+import json as _json
+_book = _json.loads(news3)
+assert isinstance(_book.get('source'), str)
+_tiles = _book.get('tiles')
+assert isinstance(_tiles, list) and 1 <= len(_tiles) <= 7
+for _t in _tiles:
+    assert isinstance(_t, dict)
+    assert isinstance(_t.get('tilesize'), (int, float)) and _t['tilesize'] > 0
+    assert ('image' in _t) ^ ('caption' in _t)
+    if 'caption' in _t:
+        assert isinstance(_t['caption'], str)
+        assert isinstance(_t.get('color'), (int, float))
+        assert 'image' not in _t
+    else:
+        assert isinstance(_t['image'], str)
+        assert 'color' not in _t and 'caption' not in _t
 
 
 # The banner moves into its own folder and grows a manual: the book is
@@ -2752,6 +2767,8 @@ assert 'int tile_h = news_cnt->body.h - ctx->style->padding * 2;' in hud_c11
 assert 'mu_input_scroll(ctx, ctx->scroll_delta_y, -ctx->scroll_delta_y)' in hud_c11
 assert 'int has_image = current->image.texture_id || current->image.pixels;' in hud_c11
 assert 'if(!has_image) {' in hud_c11
+# a broken book is said out loud, not a silent strip
+assert 'log_warn("Banner/news.json failed to parse; the strip keeps its tiles")' in hud_c11
 banner_json = (root / 'resources' / 'Banner' / 'news.json').read_text()
 assert '"_help"' in banner_json
 assert '"tiles"' in banner_json
@@ -3169,9 +3186,10 @@ assert ('!td_horde_solid(t->x, t->y, t->z + 1)\n'
 # word 255 answers with the bench, never a blue rise.
 td_c26 = (root / 'src/td_server.c').read_text()
 assert '#define TD_TEAM_SPECTATOR 255' in td_c26
-# the store keeps its two words: a new gun and the ammo card
-assert td_c26.count('td_restock_player();') == 2
-assert "The store's own word, and never the trigger's" in td_c26
+# the store keeps its three words: a new gun, the ammo card, the
+# reload's answer
+assert td_c26.count('td_restock_player();') == 3
+assert "The store's own word, the rise's own hand, and the reload's own" in td_c26
 # the trigger's block carries no restock
 shot = td_c26[td_c26.index('the client sends no Hit */'):
              td_c26.index("the sentries' own beat, then the horde's")]
@@ -3191,6 +3209,27 @@ assert ('td_player.alive = 0;\n'
 # the old blue clamp is gone from both seats
 assert 'data[2] > 1 ? 0 : data[2]' not in td_c26
 assert 'body[1] > 1 ? 0 : body[1]' not in td_c26
+
+# td_c27: the reload's own answer. The client leads the gesture, the
+# server pays the reserve back once the hand has had its time - never
+# an echo that would race the local transfer.
+td_c27 = (root / 'src/td_server.c').read_text()
+assert '#define TD_RELOAD_TIME 2.5' in td_c27
+assert '#define TD_RELOAD_SHELL_STEP 0.5' in td_c27
+assert '#define TD_RELOAD_REPLY_MARGIN 0.25' in td_c27
+assert 'static double td_reload_reply_at = -1.0;' in td_c27
+assert 'static unsigned char td_reload_reply_gun = 0;' in td_c27
+# the seat on the wire: the pre-reload word is read, never echoed
+assert 'case PACKET_WEAPONRELOAD_ID:' in td_c27
+assert 'len < 1 + 3' in td_c27
+assert 'const int spent = gun->clip - (int)data[2];' in td_c27
+assert 'td_reload_reply_gun = td_player.weapon;' in td_c27
+assert 'TD_RELOAD_SHELL_STEP * (spent > 0 ? spent : 0)' in td_c27
+# the tick pays the answer, guarded on the same gun and the living hand
+assert ('if(td_reload_reply_at >= 0.0 && now >= td_reload_reply_at) {') in td_c27
+assert ('td_player.weapon == td_reload_reply_gun && td_player.alive'
+        in td_c27)
+assert td_c27.count('td_reload_reply_at = -1.0;') == 2
 
 harness_c19 = r'''
 #include <assert.h>

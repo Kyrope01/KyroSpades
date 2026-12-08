@@ -344,6 +344,17 @@ static double td_update_last = 0.0;
 static double td_respawn_at = -1.0;
 #define TD_RESPAWN_SECONDS 5.0
 
+/* The reload's own answer, on the host's clock: the client's hand
+   fills the magazine alone (2.5 s the clip guns, 0.5 s a shell),
+   and when the work is done the answer pays the reserve it spent
+   back in full - the magazine is the field's only limit, the
+   reserve never runs dry. -1 stands for "no hand is working". */
+static double td_reload_reply_at = -1.0;
+static unsigned char td_reload_reply_gun = 0;
+#define TD_RELOAD_TIME 2.5
+#define TD_RELOAD_SHELL_STEP 0.5
+#define TD_RELOAD_REPLY_MARGIN 0.25
+
 static ENetHost* td_host = NULL;
 static ENetPeer* td_peer = NULL;
 static pthread_t td_thread;
@@ -2269,11 +2280,11 @@ static void td_spade_swing(void) {
 	}
 }
 
-/* The store's own word, and never the trigger's: a new gun arrives
-   with its magazine, the ammo card tops the reserve back to its
-   brim. A shot spends no restock - the magazine the client counts
-   is its own to spend and to reload, and only a purchase answers
-   with this packet. */
+/* The store's own word, the rise's own hand, and the reload's own
+   answer: a new gun arrives with its magazine, the ammo card tops
+   the reserve, a finished reload is paid its reserve back in full.
+   The trigger itself spends no restock - the magazine the client
+   counts is its own to spend and to reload. */
 static void td_restock_player(void) {
 	unsigned char buf[4];
 	const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
@@ -3528,6 +3539,17 @@ static void td_world_tick(void) {
 			td_kill_player(-1, TD_KILL_FALL);
 	}
 
+	/* the reload's own answer, on its own clock: by now the hand has
+	   filled the magazine, so the answer leaves the clip as the hand
+	   left it and gives the reserve it spent back in full. A hand
+	   that changed guns never hears the old hand's answer, and the
+	   bench hears none at all */
+	if(td_reload_reply_at >= 0.0 && now >= td_reload_reply_at) {
+		td_reload_reply_at = -1.0;
+		if(td_player.weapon == td_reload_reply_gun && td_player.alive)
+			td_restock_player();
+	}
+
 	/* the person's own shots, cast here: the client sends no Hit */
 	if(td_player.spawned && td_player.alive && td_player.tool == TD_TOOL_WEAPON &&
 	   td_player.primary && now >= td_player.next_shot) {
@@ -3691,6 +3713,26 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 		case PACKET_KILLACTION_ID:
 			/* the client's own echo of its death; the respawn itself
 			   is the host's own clock, td_respawn_at */
+			break;
+		case PACKET_WEAPONRELOAD_ID:
+			/* the person's own reload, its own hand at work: the
+			   word says the magazine the hand started from, so
+			   the answer's clock waits out the hand's own - a
+			   shell a step for the shotgun, one breath for the
+			   clip guns, and a breath more so the answer never
+			   races the hand it answers */
+			if(len < 1 + 3 || !td_player.spawned)
+				break;
+			{
+				const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+				const int spent = gun->clip - (int)data[2];
+				td_reload_reply_gun = td_player.weapon;
+				td_reload_reply_at = td_world_time
+					+ (td_player.weapon % 3 == 2
+					   ? TD_RELOAD_SHELL_STEP * (spent > 0 ? spent : 0)
+					   : TD_RELOAD_TIME)
+					+ TD_RELOAD_REPLY_MARGIN;
+			}
 			break;
 		case PACKET_EXISTINGPLAYER_ID: {
 			/* the join (or the respawn): id, team, weapon, held,
