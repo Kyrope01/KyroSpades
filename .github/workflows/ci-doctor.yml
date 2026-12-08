@@ -6,7 +6,10 @@ name: CI failure report
 # re-run never opens a second page for the same failure.
 on:
   workflow_run:
-    workflows: ["Build KS-Beta.yml", "Build KS-Beta"]
+    # The build workflow carries no name: of its own, so GitHub calls it
+    # by its path. The path form is the one that matches; the bare file
+    # name and a future name: are kept beside it.
+    workflows: [".github/workflows/Build KS-Beta.yml", "Build KS-Beta.yml", "Build KS-Beta"]
     types: [completed]
 
 permissions:
