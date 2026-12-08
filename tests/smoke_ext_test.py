@@ -3243,6 +3243,16 @@ assert ('td_player.weapon == td_reload_reply_gun && td_player.alive'
         in td_c27)
 assert td_c27.count('td_reload_reply_at = -1.0;') == 2
 
+# http_c1: the news strip's fetch verifies against the roots it actually
+# needs - raw.githubusercontent.com chains through DigiCert's 2020
+# intermediates, and the bundle carries both roots beside its own three.
+http_c1 = (root / 'src/httpclient.c').read_text()
+assert 'The news strip fetches its book from raw.githubusercontent.com' \
+    in http_c1
+assert '"DigiCert Global Root CA"' in http_c1
+assert '"DigiCert Global Root G2"' in http_c1
+assert http_c1.count('-----BEGIN CERTIFICATE-----') == 5
+
 harness_c19 = r'''
 #include <assert.h>
 #include <math.h>
