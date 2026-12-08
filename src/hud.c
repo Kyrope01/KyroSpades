@@ -6993,8 +6993,12 @@ static void towerdefense_short_name(char* dst, size_t size, const char* path) {
    checkout comes first: on case-insensitive Windows the game folder's
    stock bsresources "maps" also answers for "Maps", and its
    shot0560.vxl would head the roster. The maps themselves live under
-   Resources/TowerDefense/Maps in the checkout; a runtime install keeps
-   a plain Maps folder beside the server. Either answers. */
+   Resources/TowerDefense/Maps in the checkout; a runtime install
+   flattens that - cmake's copy_directory pours the contents of
+   resources/ out beside the exe, so TowerDefense/Maps sits at the
+   install's root - and a server of its own keeps a plain Maps folder
+   beside it. The mode's own spellings answer first; the plain one
+   waits. */
 /* Where the executable itself lives: shortcuts and launchers start the
    game from working directories that are not the install folder, and the
    maps travel with the exe. SDL answers this on the platforms that use it;
@@ -7061,18 +7065,29 @@ static void towerdefense_find_root(void) {
         roots[1][0] = '\0';
         td_exe_dir(roots[1], sizeof(roots[1]));
         /* Both spellings: Windows matches any case, the case-sensitive Linux
-           and macOS file systems do not. */
-        static const char* maps_subdirs[] = {"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps", "Maps"};
-        for(int r = 0; r < 2; r++) {
-                if(!roots[r][0])
-                        continue;
-                for(size_t k = 0; k < sizeof(maps_subdirs) / sizeof(maps_subdirs[0]); k++) {
-                        char dir[600];
-                        snprintf(dir, sizeof(dir), "%s/%s", roots[r], maps_subdirs[k]);
-                        if(file_dir_exists(dir)) {
-                                snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", roots[r]);
-                                snprintf(towerdefense_maps_dir, sizeof(towerdefense_maps_dir), "%s", dir);
-                                return;
+           and macOS file systems do not. A runtime install flattens
+           resources/ beside the exe (TowerDefense/Maps), so the mode's own
+           folders answer first on every root; the plain "Maps" - the stock
+           bsresources folder every install also carries, or a stale one an
+           old checkout keeps - only answers when no folder of the mode's
+           own does, or shot0560.vxl heads the roster again. */
+        static const char* maps_subdirs[] = {"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps",
+                                             "TowerDefense/Maps", "TowerDefense/maps"};
+        static const char* stock_subdirs[] = {"Maps"};
+        for(int pass = 0; pass < 2; pass++) {
+                for(int r = 0; r < 2; r++) {
+                        if(!roots[r][0])
+                                continue;
+                        const char* const* list = pass ? stock_subdirs : maps_subdirs;
+                        const size_t listsz = pass ? 1 : sizeof(maps_subdirs) / sizeof(maps_subdirs[0]);
+                        for(size_t k = 0; k < listsz; k++) {
+                                char dir[600];
+                                snprintf(dir, sizeof(dir), "%s/%s", roots[r], list[k]);
+                                if(file_dir_exists(dir)) {
+                                        snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", roots[r]);
+                                        snprintf(towerdefense_maps_dir, sizeof(towerdefense_maps_dir), "%s", dir);
+                                        return;
+                                }
                         }
                 }
         }

@@ -2937,11 +2937,15 @@ assert 'memcpy(&x, data + 3, 4);' in td_c16
 assert 'memcpy(&sx, data + 2, 4);' in td_c16
 
 # td_c17: the maps travel with the exe. A runtime install (the CI zips)
-# keeps its TD maps in resources/TowerDefense/Maps beside client.exe, and
-# the game may be started from a working directory that is not that folder
-# (shortcut, launcher, archive viewer), so towerdefense_find_root walks the
-# picked root first, then the executable's own folder, in both case
-# spellings, and says so in the log when nothing is found.
+# flattens resources/ beside client.exe - cmake's copy_directory pours the
+# contents out, so the mode's maps sit in TowerDefense/Maps at the
+# install's root - and the game may be started from a working directory
+# that is not that folder (shortcut, launcher, archive viewer), so
+# towerdefense_find_root walks the picked root first, then the
+# executable's own folder, in both case spellings, and says so in the log
+# when nothing is found. The mode's own folders answer first on every
+# root; the plain "Maps" waits, or the stock shot0560.vxl heads the
+# roster.
 hud_c_td = (root / 'src/hud.c').read_text()
 assert '#include <SDL.h>' in hud_c_td
 # SDL is only linked on the SDL platforms (Android/macOS); on GLFW desktops
@@ -2953,7 +2957,11 @@ assert '_NSGetExecutablePath' in hud_c_td
 assert 'char* base = SDL_GetBasePath();' in hud_c_td
 assert 'SDL_free(base);' in hud_c_td
 assert "base[n - 1] == '\\\\'" in hud_c_td
-assert '"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps", "Maps"' in hud_c_td
+assert 'maps_subdirs[] = {"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps",' in hud_c_td
+assert '"TowerDefense/Maps", "TowerDefense/maps"};' in hud_c_td
+assert 'stock_subdirs[] = {"Maps"};' in hud_c_td
+assert 'list = pass ? stock_subdirs : maps_subdirs;' in hud_c_td
+assert 'for(int pass = 0; pass < 2; pass++)' in hud_c_td
 assert 'for(int r = 0; r < 2; r++)' in hud_c_td
 assert 'snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", roots[r]);' in hud_c_td
 assert 'no Maps folder found' in hud_c_td
