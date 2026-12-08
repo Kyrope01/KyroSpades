@@ -6970,6 +6970,9 @@ static http_t* towerdefense_coop_request = NULL;
    connection stands and switches huds, the same truncation the server list
    defers. Both Start and Play only request the join here. */
 static bool towerdefense_join_pending = false;
+/* The join the Join button asks: a fellow's host, not the embedded
+   server - the field's word is the whole address. */
+static bool towerdefense_join_host = false;
 
 /* The short name of a map file: no folder, no suffix - the spelling the
    server writes into its record book. */
@@ -7272,18 +7275,20 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 }
                 mu_end_panel(ctx);
 
-                /* the coop invite code: the field and its Join button sit
-                   beside each other, both dark and inert until the feature
-                   that spends them arrives - the veil is the store's own
-                   recipe, a wash drawn over a NOINTERACT widget */
+                /* the coop invite code: the field takes a host's own word -
+                   16777343:32890 or 192.168.1.4:32890 - and the Join button
+                   beside it walks there. The word a host hands its fellows
+                   is its own machine's address; the veils are gone, the
+                   field spends its word now */
                 int code_w = ctx->text_width(ctx->style->font, "Friend code:", 0) * 2.0F;
                 int join_w = ctx->text_width(ctx->style->font, "Join", 0) * 2.0F;
                 mu_layout_row(ctx, 3, (int[]) {code_w, -join_w, -1}, 0);
                 mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
-                hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT);
-                mu_draw_rect(ctx, ctx->last_rect, mu_color(0, 0, 0, 140));
-                mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);
-                mu_draw_rect(ctx, ctx->last_rect, mu_color(0, 0, 0, 140));
+                hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0);
+                if(mu_button_ex(ctx, "Join", 0, 0)) {
+                        towerdefense_join_host = true;
+                        towerdefense_join_pending = true;
+                }
 
                 /* half the space it used to fill: the maps own the screen */
                 mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.14F);
@@ -7332,6 +7337,36 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
         /* the join the buttons requested runs now that the frame is built */
         if(towerdefense_join_pending) {
                 towerdefense_join_pending = false;
+                if(towerdefense_join_host) {
+                        /* The coop word: a fellow's own host, walked to
+                           directly - no embedded server to start, no map to
+                           pick, the field's whole word is the address. The
+                           dotted form is packed into the integer the aos://
+                           link speaks; the integer form rides as it is. */
+                        char addr[64];
+                        const char* code = towerdefense_friend_code;
+                        unsigned a, b, c, d, port;
+                        towerdefense_join_host = false;
+                        if(!code[0]) {
+                                log_warn("Tower Defense: no friend code to join");
+                                chat_showpopup("Type the host's code first", 5.0F, rgb(255, 0, 0));
+                                return;
+                        }
+                        if(sscanf(code, "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port) == 5
+                           && a < 256u && b < 256u && c < 256u && d < 256u
+                           && port > 0u && port < 65536u) {
+                                snprintf(addr, sizeof(addr), "aos://%u:%u",
+                                         (a << 24) | (b << 16) | (c << 8) | d, port);
+                        } else if(sscanf(code, "%u:%u", &a, &b) == 2 && b > 0u && b < 65536u) {
+                                snprintf(addr, sizeof(addr), "aos://%u:%u", a, b);
+                        } else {
+                                log_warn("Tower Defense: the code does not read as an address");
+                                chat_showpopup("The code does not read as an address", 5.0F, rgb(255, 0, 0));
+                                return;
+                        }
+                        server_c(addr, "Tower Defense", 0);
+                        return;
+                }
                 /* The mode's own ground: the embedded server hosts the picked
                    map in-process on 127.0.0.1:32890 before the join walks the
                    loopback to it - the same port the XRspades training host

@@ -2565,7 +2565,7 @@ assert 'server_c("aos://16777373:32890", "Tower Defense", 0)' not in hud_c5
 assert 'server_c("aos://16777343:32890", "Tower Defense", 0)' in hud_c5
 assert 'towerdefense_scores.txt' in hud_c5
 assert 'Termina_FieldsTD' in hud_c5
-assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c5
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c5
 assert 'towerdefense_coop_url' in hud_c5
 assert 'towerdefense_scan_maps' in hud_c5
 assert 'hud_serverlist_load_news' in hud_c5
@@ -2599,7 +2599,7 @@ assert 'towerdefense_join_pending' in hud_c6
 assert 'if(mu_button(ctx, "Start"))' in hud_c6
 assert '"Selected: %s"' in hud_c6
 assert hud_c6.count('server_c("aos://16777343:32890", "Tower Defense", 0)') == 1
-assert hud_c6.count('towerdefense_join_pending') == 4
+assert hud_c6.count('towerdefense_join_pending') == 5
 
 
 # The picker's buttons render: microui expands a negative cell width from
@@ -2847,16 +2847,18 @@ assert 'Welcome to KyroSpades !' in banner_json3
 
 # The Tower Defense screen's two buttons find their places: START stands in
 # the Selected row beside the picked map and launches the embedded server,
-# while JOIN sits beside the friend code field, dark and inert with the
-# field itself until the coop feature arrives. A start that fails now says
+# while JOIN sits beside the friend code field - the coop's first stone
+# spends the word: the veils are gone, the field takes the host's own
+# address and the button walks there. A start that fails still says
 # so on the chat instead of joining a dead port for a few silent seconds,
 # and the embedded server's StateData buffer counts its own id byte.
 hud_c14 = (root / 'src/hud.c').read_text()
 assert 'if(mu_button(ctx, "Start"))' in hud_c14
 assert 'mu_button(ctx, "Play")' not in hud_c14
-assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c14
-assert 'mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);' in hud_c14
-assert hud_c14.count('mu_draw_rect(ctx, ctx->last_rect, mu_color(0, 0, 0, 140));') == 2
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c14
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' not in hud_c14
+assert 'mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);' not in hud_c14
+assert 'if(mu_button_ex(ctx, "Join", 0, 0)) {' in hud_c14
 assert 'if(!td_server_start(td_map_path)) {' in hud_c14
 assert 'The embedded server could not start (see the log)' in hud_c14
 assert 'The map could not be found on disk' in hud_c14
@@ -2864,7 +2866,7 @@ assert hud_c14.count('chat_showpopup') >= 2
 td_c14 = (root / 'src/td_server.c').read_text()
 assert 'unsigned char state[1 + 31 + 52];' in td_c14
 assert 'unsigned char state[31 + 52];' not in td_c14
-assert 'td_send_raw(state, pos);' in td_c14
+assert 'td_send_seat(seat, state, pos);' in td_c14
 
 
 # The embedded server's second stone: the client's ENet host compresses
@@ -2930,7 +2932,7 @@ assert td_c16.count('td_put_f32le(state + pos + 20, 62.9F);') == 1
 assert td_c16.count('td_put_f32le(state + pos + 44, 62.9F);') == 1
 assert '(float)td_core_top_z + 1.0F' in td_c16
 # the echo still stands outside the zone, and the live world keeps it
-assert td_c16.count('td_send_raw(data, len);') == 2
+assert td_c16.count('td_send_raw(data, len);') == 4
 assert 'memcpy(&x, data + 3, 4);' in td_c16
 assert 'memcpy(&sx, data + 2, 4);' in td_c16
 
@@ -2991,7 +2993,7 @@ assert 'Wave cleared; the core mends to %d' in td_c19
 assert 'The safety net takes the wave: it stood too long.' in td_c19
 assert 'Every wave is down. Victory!' in td_c19
 assert 'The core has fallen. Defeat.' in td_c19
-assert td_c19.count('That block would seal the last way in.') == 3
+assert td_c19.count('That block would seal the last way in.') == 5
 assert td_c19.count('libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0x7F3080FFu);') == 2
 assert 'state[pos++] = 0xFF; /* fog 0x80E8FF: blue, green, red */' in td_c19
 assert 'state[pos++] = 0xC4; /* team 1 "Blue": the wire\'s blue is the byte\'s first */' in td_c19
@@ -3252,6 +3254,55 @@ assert 'The news strip fetches its book from raw.githubusercontent.com' \
 assert '"DigiCert Global Root CA"' in http_c1
 assert '"DigiCert Global Root G2"' in http_c1
 assert http_c1.count('-----BEGIN CERTIFICATE-----') == 5
+
+# td_c28: four seats at the table - the coop's first stone. The seats
+# replace the single peer: every world word broadcasts to all of them,
+# the intro (handshake, map, StateData) rides to one seat and names it
+# - the StateData's own player id byte is the seat's number, so a
+# client's every word already carries its own name and the table
+# relays rather than rewrites - and the walkers start above the seats
+# (the host keeps the 0 it always was, the fellows take one to three,
+# the fifth word at a full table goes home). A guest's builds walk the
+# same vetoes as the host's, under the builder's own colour, and the
+# gameplay itself (the purse, the horde's aim, the sentries) still
+# answers the host's hand alone until the next stone.
+td_c28 = (root / 'src/td_server.c').read_text()
+assert '#define TD_COOP_MAX 4' in td_c28
+assert 'static ENetPeer* td_seats[TD_COOP_MAX];' in td_c28
+assert '#define TD_ZOMBIE_ID_FIRST 4' in td_c28
+assert 'static void td_send_seat(int seat, const unsigned char* data, size_t len) {' in td_c28
+assert 'static void td_relay_others(int seat, const unsigned char* data, size_t len) {' in td_c28
+assert 'static void td_relay_others_unreliable(int seat, const unsigned char* data, size_t len) {' in td_c28
+assert 'static int td_seat_of(const ENetPeer* peer) {' in td_c28
+assert 'static int td_seat_others(void) {' in td_c28
+assert 'static void td_send_map_and_state(int seat) {' in td_c28
+assert "state[pos++] = (unsigned char)seat; /* the seat's own name at the table */" in td_c28
+assert 'static void td_handle_packet(int seat, const unsigned char* data, size_t len) {' in td_c28
+assert 'td_handle_packet(seat, event.packet->data,' in td_c28
+assert 'static void td_handle_guest(int seat, const unsigned char* data, size_t len) {' in td_c28
+assert 'static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {' in td_c28
+assert 'enet_peer_reset(event.peer);' in td_c28
+assert 'if(td_seat_others())' in td_c28
+assert 'plain talk rides on to the rest of the table' in td_c28
+assert 'td_relay_others_unreliable(seat, data, len);' in td_c28
+assert "the rest of a fellow's word waits for its own stone" in td_c28
+assert 'td_peer' not in td_c28
+
+# hud_c17: the Join spends its word. The field takes a host's own
+# address - dotted, packed into the integer the aos:// link speaks, or
+# already the integer itself - and the join road never starts the
+# embedded server: the address is the whole word.
+hud_c17 = (root / 'src/hud.c').read_text()
+assert 'static bool towerdefense_join_host = false;' in hud_c17
+assert 'if(towerdefense_join_host) {' in hud_c17
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c17
+assert 'if(mu_button_ex(ctx, "Join", 0, 0)) {' in hud_c17
+assert 'sscanf(code, "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port) == 5' in hud_c17
+assert '(a << 24) | (b << 16) | (c << 8) | d, port);' in hud_c17
+assert 'sscanf(code, "%u:%u", &a, &b) == 2' in hud_c17
+assert 'server_c(addr, "Tower Defense", 0);' in hud_c17
+assert "Type the host's code first" in hud_c17
+assert 'The code does not read as an address' in hud_c17
 
 harness_c19 = r'''
 #include <assert.h>

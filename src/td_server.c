@@ -90,10 +90,12 @@
 #define TD_CORE_ZONE_RADIUS 5
 #define TD_CORE_RESEND_SECONDS 5
 
-/* The walkers: ids 1 through 250, the person the id 0 the client
-   already is. The source's own bounds, the wave's whole weight. */
+/* The walkers: ids 4 through 253. The host is the id 0 the client
+   already is and its fellow defenders hold the ids one to three,
+   so the horde's own bounds start above the seats at the table.
+   The source's own bounds, the wave's whole weight. */
 #define TD_ZOMBIE_MAX 250
-#define TD_ZOMBIE_ID_FIRST 1
+#define TD_ZOMBIE_ID_FIRST 4
 #define TD_ZOMBIE_ID_LAST (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX - 1)
 #define TD_HEEL_N 64
 #define TD_TICK (1.0 / 60.0)
@@ -356,7 +358,17 @@ static unsigned char td_reload_reply_gun = 0;
 #define TD_RELOAD_REPLY_MARGIN 0.25
 
 static ENetHost* td_host = NULL;
-static ENetPeer* td_peer = NULL;
+/* Four seats at the table: the host's own client in the first, up to
+   three fellow defenders behind it. A seat's number is the player id
+   its StateData hands it, so every word a client speaks back already
+   carries its own name - the table relays, it never rewrites. */
+#define TD_COOP_MAX 4
+static ENetPeer* td_seats[TD_COOP_MAX];
+static unsigned char td_seat_alive[TD_COOP_MAX];
+static unsigned char td_seat_blue[TD_COOP_MAX];
+static unsigned char td_seat_green[TD_COOP_MAX];
+static unsigned char td_seat_red[TD_COOP_MAX];
+static char td_seat_name[TD_COOP_MAX][TD_SERVER_MAX_NAME + 1];
 static pthread_t td_thread;
 static volatile int td_running = 0;
 
@@ -436,20 +448,92 @@ static void td_put_vec3(unsigned char* out, float x, float y, float z) {
    rides plain: a lost packet is the next one's business. */
 static void td_send_raw(const unsigned char* data, size_t len) {
 	ENetPacket* packet;
-	if(!td_peer || !data || !len)
+	int seat;
+	if(!data || !len)
 		return;
-	packet = enet_packet_create(data, len, ENET_PACKET_FLAG_RELIABLE);
-	if(packet)
-		enet_peer_send(td_peer, 0, packet);
+	for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+		if(!td_seats[seat])
+			continue;
+		packet = enet_packet_create(data, len, ENET_PACKET_FLAG_RELIABLE);
+		if(packet)
+			enet_peer_send(td_seats[seat], 0, packet);
+	}
 }
 
 static void td_send_raw_unreliable(const unsigned char* data, size_t len) {
 	ENetPacket* packet;
-	if(!td_peer || !data || !len)
+	int seat;
+	if(!data || !len)
 		return;
-	packet = enet_packet_create(data, len, 0);
+	for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+		if(!td_seats[seat])
+			continue;
+		packet = enet_packet_create(data, len, 0);
+		if(packet)
+			enet_peer_send(td_seats[seat], 0, packet);
+	}
+}
+
+/* One seat's own word: the map's ride and the answers owed to a
+   single defender, never the whole table's. */
+static void td_send_seat(int seat, const unsigned char* data, size_t len) {
+	ENetPacket* packet;
+	if(seat < 0 || seat >= TD_COOP_MAX || !td_seats[seat] || !data || !len)
+		return;
+	packet = enet_packet_create(data, len, ENET_PACKET_FLAG_RELIABLE);
 	if(packet)
-		enet_peer_send(td_peer, 0, packet);
+		enet_peer_send(td_seats[seat], 0, packet);
+}
+
+/* The table's own relay: one defender's word passed to every seat
+   but their own. */
+static void td_relay_others(int seat, const unsigned char* data, size_t len) {
+	ENetPacket* packet;
+	int s;
+	if(!data || !len)
+		return;
+	for(s = 0; s < TD_COOP_MAX; ++s) {
+		if(s == seat || !td_seats[s])
+			continue;
+		packet = enet_packet_create(data, len, ENET_PACKET_FLAG_RELIABLE);
+		if(packet)
+			enet_peer_send(td_seats[s], 0, packet);
+	}
+}
+
+static void td_relay_others_unreliable(int seat, const unsigned char* data, size_t len) {
+	ENetPacket* packet;
+	int s;
+	if(!data || !len)
+		return;
+	for(s = 0; s < TD_COOP_MAX; ++s) {
+		if(s == seat || !td_seats[s])
+			continue;
+		packet = enet_packet_create(data, len, 0);
+		if(packet)
+			enet_peer_send(td_seats[s], 0, packet);
+	}
+}
+
+/* Which seat a peer holds, or -1 when the word is nobody's at the
+   table. */
+static int td_seat_of(const ENetPeer* peer) {
+	int s;
+	if(!peer)
+		return -1;
+	for(s = 0; s < TD_COOP_MAX; ++s)
+		if(td_seats[s] == peer)
+			return s;
+	return -1;
+}
+
+/* Whether any fellow sits at the table behind the host. */
+static int td_seat_others(void) {
+	int s;
+	for(s = 1; s < TD_COOP_MAX; ++s)
+		if(td_seats[s])
+			return 1;
+	return 0;
 }
 
 static void td_flush(void) {
@@ -826,7 +910,7 @@ static void td_build_core(void) {
    own plates - fog 0x80E8FF, the builders Blue 0x0000C4, the horde
    Zombies 0x1B5E20 - and the union that points the client's own
    intel and tent drawings at the core. */
-static void td_send_map_and_state(void) {
+static void td_send_map_and_state(int seat) {
 	unsigned char handshake[5];
 	unsigned char version_get[1] = {PACKET_VERSIONGET_ID};
 	unsigned char map_start[5];
@@ -837,12 +921,12 @@ static void td_send_map_and_state(void) {
 
 	handshake[0] = PACKET_HANDSHAKEINIT_ID;
 	td_put_u32le(handshake + 1, 0);
-	td_send_raw(handshake, sizeof(handshake));
-	td_send_raw(version_get, sizeof(version_get));
+	td_send_seat(seat, handshake, sizeof(handshake));
+	td_send_seat(seat, version_get, sizeof(version_get));
 
 	map_start[0] = PACKET_MAPSTART_ID;
 	td_put_u32le(map_start + 1, (uint32_t)td_map_zlib_size);
-	td_send_raw(map_start, sizeof(map_start));
+	td_send_seat(seat, map_start, sizeof(map_start));
 
 	while(offset < td_map_zlib_size) {
 		size_t take = td_map_zlib_size - offset;
@@ -850,12 +934,12 @@ static void td_send_map_and_state(void) {
 			take = TD_SERVER_MAP_CHUNK;
 		chunk[0] = PACKET_MAPCHUNK_ID;
 		memcpy(chunk + 1, td_map_zlib + offset, take);
-		td_send_raw(chunk, 1 + take);
+		td_send_seat(seat, chunk, 1 + take);
 		offset += take;
 	}
 
 	state[pos++] = PACKET_STATEDATA_ID;
-	state[pos++] = 0; /* the local player's id */
+	state[pos++] = (unsigned char)seat; /* the seat's own name at the table */
 	state[pos++] = 0xFF; /* fog 0x80E8FF: blue, green, red */
 	state[pos++] = 0xE8;
 	state[pos++] = 0x80;
@@ -898,7 +982,7 @@ static void td_send_map_and_state(void) {
 		memset(state + pos, 0, 48);
 	}
 	pos += 48;
-	td_send_raw(state, pos);
+	td_send_seat(seat, state, pos);
 
 	td_flush();
 }
@@ -3571,9 +3655,230 @@ static void td_world_tick(void) {
 /* ------------------------------------------------------------------ */
 
 /* One packet from the client, read and answered. */
-static void td_handle_packet(const unsigned char* data, size_t len) {
+/* A fellow's rise: the word their own client spoke, seated under
+   their own name near the core the table defends. The whole table
+   hears the rise, and the newcomer hears the host's seat when the
+   host already stands. */
+static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
+	const size_t header = 1 + 1 + 1 + 1 + 4 + 1 + 1 + 1;
+	unsigned char color[5];
+	unsigned char create[1 + 3 + 12 + TD_SERVER_MAX_NAME + 1];
+	size_t pos = 0;
+	size_t name_len;
+	float x = 256.0F, y = 256.0F, z = 3.0F;
+	if(len < 1 + header + 1)
+		return;
+	{
+		const unsigned char* body = data + 1;
+		td_seat_alive[seat] = 1;
+		td_seat_blue[seat] = body[8];
+		td_seat_green[seat] = body[9];
+		td_seat_red[seat] = body[10];
+		name_len = len - 1 - header;
+		if(name_len > TD_SERVER_MAX_NAME)
+			name_len = TD_SERVER_MAX_NAME;
+		memcpy(td_seat_name[seat], body + header, name_len);
+		td_seat_name[seat][name_len] = 0;
+	}
+	if(td_core_valid) {
+		int bx = td_core_x - 2 + (int)(td_rng() % 6);
+		int by = td_core_y - 2 + (int)(td_rng() % 6);
+		if(bx < 2) bx = 2;
+		if(by < 2) by = 2;
+		x = (float)bx + 0.5F;
+		y = (float)by + 0.5F;
+		z = (float)td_core_top_z - 1.0F;
+	}
+	color[0] = PACKET_SETCOLOR_ID;
+	color[1] = (unsigned char)seat;
+	color[2] = td_seat_blue[seat];
+	color[3] = td_seat_green[seat];
+	color[4] = td_seat_red[seat];
+	td_send_raw(color, sizeof(color));
+	create[pos++] = PACKET_CREATEPLAYER_ID;
+	create[pos++] = (unsigned char)seat;
+	create[pos++] = data[3] > 2 ? 0 : data[3]; /* the weapon they wore in */
+	create[pos++] = data[2] > 1 ? TD_TEAM_SPECTATOR : data[2];
+	td_put_vec3(create + pos, x, y, z);
+	pos += 12;
+	{
+		size_t n = strlen(td_seat_name[seat]);
+		memcpy(create + pos, td_seat_name[seat], n);
+		pos += n;
+		create[pos++] = 0;
+	}
+	td_send_raw(create, pos);
+	/* the host's own seat, told to the newcomer alone */
+	if(td_player.spawned && td_player.team != TD_TEAM_SPECTATOR) {
+		pos = 0;
+		color[1] = 0;
+		color[2] = td_player.blue;
+		color[3] = td_player.green;
+		color[4] = td_player.red;
+		td_send_seat(seat, color, sizeof(color));
+		create[pos++] = PACKET_CREATEPLAYER_ID;
+		create[pos++] = 0;
+		create[pos++] = td_player.weapon;
+		create[pos++] = td_player.team;
+		td_put_vec3(create + pos, td_player.body.pos.x,
+		             td_player.body.pos.y, td_player.body.pos.z);
+		pos += 12;
+		{
+			size_t n = strlen(td_player.name);
+			memcpy(create + pos, td_player.name, n);
+			pos += n;
+			create[pos++] = 0;
+		}
+		td_send_seat(seat, create, pos);
+	}
+	td_flush();
+}
+
+/* The fellows' own words: a guest's word already carries its own
+   name - the StateData seated it - so the table's answer is the
+   wire's own word, relayed whole. The gameplay still answers the
+   host's hand alone this stone: the purse, the horde's aim and the
+   sentries give each defender their own with the next one. */
+static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
+	switch(data[0]) {
+		case PACKET_CHATMESSAGE_ID:
+			/* the talk rides on, to every seat but the speaker's */
+			td_relay_others(seat, data, len);
+			td_flush();
+			break;
+		case PACKET_GRENADE_ID:
+			/* the throw the table sees whole; the burst stays this
+			   host's own silence for now */
+			if(len >= 2)
+				td_relay_others(seat, data, len);
+			break;
+		case PACKET_WEAPONINPUT_ID:
+			/* the trigger the fellows watch */
+			if(len >= 3)
+				td_relay_others_unreliable(seat, data, len);
+			break;
+		case PACKET_POSITIONDATA_ID:
+		case PACKET_ORIENTATIONDATA_ID:
+			/* the step itself, unreliable as the walkers' own */
+			td_relay_others_unreliable(seat, data, len);
+			break;
+		case PACKET_EXISTINGPLAYER_ID:
+			td_spawn_guest(seat, data, len);
+			break;
+		case PACKET_BLOCKACTION_ID: {
+			/* the same word the host's own builds walk: the zone's
+			   silence, the field's own word, the world that keeps
+			   what was built - under the builder's own colour */
+			int x, y, z;
+			if(len < 1 + 1 + 1 + 12)
+				break;
+			memcpy(&x, data + 3, 4);
+			memcpy(&y, data + 7, 4);
+			memcpy(&z, data + 11, 4);
+			if(td_core_zone_cell(x, y, z))
+				break;
+			if(data[2] == TD_BUILD_BLOCK && td_horde_running() &&
+			   !td_horde_can_build(x, y, z)) {
+				td_send_chat("That block would seal the last way in.");
+				break;
+			}
+			if(td_world_valid && x >= 0 && x < td_world_w && y >= 0 && y < td_world_h && z >= 0 && z < td_world_d) {
+				if(data[2] == TD_BUILD_BLOCK) {
+					unsigned color = 0xFF000000u | ((unsigned)td_seat_red[seat] << 16) |
+				                 ((unsigned)td_seat_green[seat] << 8) | td_seat_blue[seat];
+					libvxl_map_set(&td_world, x, y, z, color);
+				} else {
+					libvxl_map_setair(&td_world, x, y, z);
+				}
+				td_horde_map_edit(x, y, z, data[2] == TD_BUILD_BLOCK ? 1 : 0);
+			}
+			td_send_raw(data, len);
+			td_flush();
+			break;
+		}
+		case PACKET_BLOCKLINE_ID: {
+			/* the line tool, sampled whole, the same vetoes and the
+			   same keep as a single block */
+			static int line_x[1024], line_y[1024], line_z[1024];
+			int sx, sy, sz, ex, ey, ez;
+			int steps = 0, veto = 0, nline = 0;
+			int lx, ly, lz, ax, ay, az;
+			if(len < 1 + 1 + 24)
+				break;
+			memcpy(&sx, data + 2, 4);
+			memcpy(&sy, data + 6, 4);
+			memcpy(&sz, data + 10, 4);
+			memcpy(&ex, data + 14, 4);
+			memcpy(&ey, data + 18, 4);
+			memcpy(&ez, data + 22, 4);
+			lx = ex - sx;
+			ly = ey - sy;
+			lz = ez - sz;
+			ax = lx < 0 ? -lx : lx;
+			ay = ly < 0 ? -ly : ly;
+			az = lz < 0 ? -lz : lz;
+			if(ax > steps)
+				steps = ax;
+			if(ay > steps)
+				steps = ay;
+			if(az > steps)
+				steps = az;
+			if(steps > 1023)
+				steps = 1023;
+			for(int i = 0; i <= steps; ++i) {
+				int bx = sx, by = sy, bz = sz;
+				if(steps) {
+					bx = sx + (int)((long)lx * i / steps);
+					by = sy + (int)((long)ly * i / steps);
+					bz = sz + (int)((long)lz * i / steps);
+				}
+				if(td_core_zone_cell(bx, by, bz)) {
+					veto = 1;
+					break;
+				}
+				if(nline < 1024) {
+					line_x[nline] = bx;
+					line_y[nline] = by;
+					line_z[nline] = bz;
+					++nline;
+				}
+			}
+			if(veto == 1)
+				break; /* the zone's silence */
+			if(td_horde_running() && !td_horde_can_build_line(line_x, line_y, nline)) {
+				td_send_chat("That block would seal the last way in.");
+				break;
+			}
+			if(td_world_valid) {
+				unsigned color = 0xFF000000u | ((unsigned)td_seat_red[seat] << 16) |
+			                 ((unsigned)td_seat_green[seat] << 8) | td_seat_blue[seat];
+				for(int i = 0; i < nline; ++i) {
+					const int bx = line_x[i], by = line_y[i], bz = line_z[i];
+					if(bx >= 0 && bx < td_world_w && by >= 0 && by < td_world_h && bz >= 0 && bz < td_world_d) {
+						libvxl_map_set(&td_world, bx, by, bz, color);
+						td_horde_map_edit(bx, by, bz, 1);
+					}
+				}
+			}
+			td_send_raw(data, len);
+			td_flush();
+			break;
+		}
+		default:
+			/* the rest of a fellow's word waits for its own stone */
+			break;
+	}
+}
+
+static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 	if(!data || len < 1)
 		return;
+	if(seat) {
+		/* a fellow defender's word: the host's own seat keeps the
+		   gameplay, the guest's word walks its own road */
+		td_handle_guest(seat, data, len);
+		return;
+	}
 	switch(data[0]) {
 		case PACKET_HANDSHAKERETURN_ID:
 		case PACKET_MAPCACHED_ID:
@@ -3661,13 +3966,23 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 				td_send_chat(text);
 			} else if(line[0] == '/')
 				td_send_chat("Commands here: /dosh, /money, /buy, /turret");
+			else
+				/* plain talk rides on to the rest of the table */
+				td_relay_others(seat, data, len);
 			break;
 		}
 		case PACKET_POSITIONDATA_ID:
 			td_on_position(data + 1, len - 1);
+			/* the host's own step, told to the rest of the table:
+			   the body the horde aims with is the word the
+			   fellows see */
+			if(td_seat_others())
+				td_relay_others_unreliable(seat, data, len);
 			break;
 		case PACKET_ORIENTATIONDATA_ID:
 			td_on_orientation(data + 1, len - 1);
+			if(td_seat_others())
+				td_relay_others_unreliable(seat, data, len);
 			break;
 		case PACKET_INPUTDATA_ID: {
 			/* the person's own keys, the physics' own words */
@@ -3879,10 +4194,16 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 			td_flush();
 			break;
 		}
+		case PACKET_GRENADE_ID:
+			/* the throw itself is shelved no more when fellows
+			   watch: the client animates its own arm, the table
+			   sees the flight whole - the burst this host does not
+			   speak stays a later stone (the craters) */
+			if(len >= 2 && td_seat_others())
+				td_relay_others(seat, data, len);
+			break;
 		default:
-			/* the grenade the client throws is read and shelved:
-			   the client animates its own throw, and the burst this
-			   host does not speak - the craters are a later stone */
+			/* the rest of the client's word nobody answers here */
 			break;
 	}
 }
@@ -3928,32 +4249,60 @@ static void* td_server_thread(void* arg) {
 		}
 		while(td_running && enet_host_service(td_host, &event, 5) > 0) {
 			switch(event.type) {
-				case ENET_EVENT_TYPE_CONNECT:
-					/* one seat at the table: a second joiner replaces
-					   the first rather than standing behind it */
-					if(td_peer && td_peer != event.peer)
-						enet_peer_reset(td_peer);
-					td_peer = event.peer;
-					td_player.spawned = 0;
-					/* a fresh seat: the claims of the peer before are
-					   worth nothing to this one, and nobody's clock
-					   waits for it */
-					td_respawn_at = -1.0;
-					td_ext_smoke = 0;
-					td_ext_outfit = 0;
-					td_core_last_sent = 0;
-					td_send_map_and_state();
+				case ENET_EVENT_TYPE_CONNECT: {
+					/* four seats at the table: the host's own client
+					   and up to three fellow defenders, each told
+					   their own name - the player id - by the word
+					   the map rides on */
+					int seat;
+					int taken = -1;
+					for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+						if(!td_seats[seat]) {
+							taken = seat;
+							break;
+						}
+					}
+					if(taken < 0) {
+						/* the table is full: the word goes home, the
+						   table keeps its four */
+						enet_peer_reset(event.peer);
+						break;
+					}
+					td_seats[taken] = event.peer;
+					td_seat_alive[taken] = 0;
+					if(taken == 0) {
+						/* the host's own seat: the claims of the peer
+						   before are worth nothing to this one, and
+						   nobody's clock waits for it */
+						td_player.spawned = 0;
+						td_respawn_at = -1.0;
+						td_ext_smoke = 0;
+						td_ext_outfit = 0;
+						td_core_last_sent = 0;
+					}
+					td_send_map_and_state(taken);
 					break;
-				case ENET_EVENT_TYPE_RECEIVE:
-					td_handle_packet(event.packet->data, event.packet->dataLength);
+				}
+				case ENET_EVENT_TYPE_RECEIVE: {
+					int seat = td_seat_of(event.peer);
+					if(seat >= 0)
+						td_handle_packet(seat, event.packet->data,
+						                     event.packet->dataLength);
 					enet_packet_destroy(event.packet);
 					break;
-				case ENET_EVENT_TYPE_DISCONNECT:
-					if(td_peer == event.peer)
-						td_peer = NULL;
-					td_player.spawned = 0;
-					td_player.alive = 0;
+				}
+				case ENET_EVENT_TYPE_DISCONNECT: {
+					int seat = td_seat_of(event.peer);
+					if(seat >= 0) {
+						td_seats[seat] = NULL;
+						td_seat_alive[seat] = 0;
+						if(seat == 0) {
+							td_player.spawned = 0;
+							td_player.alive = 0;
+						}
+					}
 					break;
+				}
 				default:
 					break;
 			}
@@ -4018,7 +4367,7 @@ void td_server_stop(void) {
 		enet_host_destroy(td_host);
 		td_host = NULL;
 	}
-	td_peer = NULL;
+	memset(td_seats, 0, sizeof(td_seats));
 	td_horde_stop();
 	memset(td_zombies, 0, sizeof(td_zombies));
 	/* the purse closes with the world it belonged to */
@@ -4214,7 +4563,7 @@ int td_server_start(const char* map_path) {
 	snprintf(td_map_path_current, sizeof(td_map_path_current), "%s", map_path);
 	memset(&td_player, 0, sizeof(td_player));
 	memset(td_zombies, 0, sizeof(td_zombies));
-	td_peer = NULL;
+	memset(td_seats, 0, sizeof(td_seats));
 	td_world_time = 0.0;
 	td_tick_last = 0.0;
 	td_update_last = 0.0;
@@ -4238,7 +4587,7 @@ int td_server_start(const char* map_path) {
 		td_running = 0;
 		enet_host_destroy(td_host);
 		td_host = NULL;
-		td_peer = NULL;
+		memset(td_seats, 0, sizeof(td_seats));
 		td_release_map();
 		return 0;
 	}
