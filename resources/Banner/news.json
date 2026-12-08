@@ -17,22 +17,22 @@
                 {
                         "caption": "Welcome to KyroSpades !",
                         "url": "",
-                        "tilesize": 2.2
+                        "tilesize": 2.2,
                         "color": 5217279                        
                 },
                 {
                         "image": "Banner1.png",
                         "url": "",
-                        "tilesize": 2.2,
+                        "tilesize": 2.2
                 },
                 {
-                        "caption": "Enjoy, and \n have fun !",
+                        "caption": "Enjoy, and\nhave fun !",
                         "url": "",
                         "tilesize": 1.2,
                         "color": 16756815
                 },
                 {
-                        "caption": "Current version :\n (placeholder)",
+                        "caption": "Current version :\n(placeholder)",
                         "url": "",
                         "tilesize": 2.2,
                         "color": 11554815
