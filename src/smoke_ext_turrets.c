@@ -3,7 +3,11 @@
    file only draws what the wire says, the way SentryEntity.cpp does in
    XRSpades. The two pillar blocks stay solid in the map: the terrain
    mesh hides them and the model stands in their place, its feet on the
-   ground face under the pillar. The models load from TowerDefense/kv6/Turrets/ the
+   ground face under the pillar. The wire's own list sets those cells
+   solid here too, and clears them when a gun leaves the list: the
+   server says the same cells with its block actions, but the wire is
+   the one road that always lands, and the pillar must collide and
+   stop bullets whatever becomes of the packets. The models load from TowerDefense/kv6/Turrets/ the
    first time a gun stands; a missing file leaves the gun that much
    less visible, never the game down. KyroSpades is GPL-3.0-or-later.
    See LICENSE.
@@ -224,6 +228,17 @@ static const struct smoke_turret* turret_by_id(uint8_t id) {
 static int hidden_cells[SMOKE_MAX][2][3];
 static bool hidden_live[SMOKE_MAX][2];
 
+/* The pillar's own colour by tier, the reference's own greens: the
+   mesh hides the cells, but the map's word is what a dig's crumbs and
+   a spade's burst show. */
+static unsigned int turret_pillar_color(uint8_t level) {
+    switch(level) {
+        case 1: return rgb(0x00, 0xBE, 0x00);
+        case 2: return rgb(0x00, 0x8C, 0x00);
+        default: return rgb(0x00, 0x50, 0x00);
+    }
+}
+
 static void turret_hidden_sync(void) {
     bool named[SMOKE_MAX] = {false};
     for(int k = 0; k < smoke_ext_turret_count(); ++k)
@@ -237,6 +252,8 @@ static void turret_hidden_sync(void) {
             chunk_set_cell_hidden(hidden_cells[id][j][0],
                                   hidden_cells[id][j][1],
                                   hidden_cells[id][j][2], false);
+            map_set(hidden_cells[id][j][0], hidden_cells[id][j][1],
+                    hidden_cells[id][j][2], 0xFFFFFFFFu);
             hidden_live[id][j] = false;
         }
     }
@@ -251,11 +268,15 @@ static void turret_hidden_sync(void) {
                hidden_cells[t->id][j][1] == cell[j][1] &&
                hidden_cells[t->id][j][2] == cell[j][2])
                 continue;
-            if(hidden_live[t->id][j])
+            if(hidden_live[t->id][j]) {
                 chunk_set_cell_hidden(hidden_cells[t->id][j][0],
                                       hidden_cells[t->id][j][1],
                                       hidden_cells[t->id][j][2], false);
+                map_set(hidden_cells[t->id][j][0], hidden_cells[t->id][j][1],
+                        hidden_cells[t->id][j][2], 0xFFFFFFFFu);
+            }
             chunk_set_cell_hidden(cell[j][0], cell[j][1], cell[j][2], true);
+            map_set(cell[j][0], cell[j][1], cell[j][2], turret_pillar_color(t->level));
             for(int c = 0; c < 3; ++c)
                 hidden_cells[t->id][j][c] = cell[j][c];
             hidden_live[t->id][j] = true;

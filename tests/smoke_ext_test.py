@@ -633,6 +633,7 @@ with tempfile.TemporaryDirectory() as d:
         '#include <stdbool.h>\n'
         'int map_object_visible(float x, float y, float z);\n'
         'bool map_isair(int x, int y, int z);\n'
+        'void map_set(int x, int y, int z, unsigned int color);\n'
         '#endif\n')
     (stub / 'matrix.h').write_text(
         '#ifndef MATRIX_H\n#define MATRIX_H\n'
@@ -781,6 +782,20 @@ void chunk_refile_cell(int x, int y, int z) {
     refile_calls++;
 }
 
+/* The map's own word for the pillar: the wire sets the cells solid
+   itself, and a gun the list stops naming gives them back as air. */
+static int map_set_calls;
+static int map_x[32], map_y[32], map_z[32];
+static unsigned int map_color[32];
+void map_set(int x, int y, int z, unsigned int color) {
+    assert(map_set_calls < 32);
+    map_x[map_set_calls] = x;
+    map_y[map_set_calls] = y;
+    map_z[map_set_calls] = z;
+    map_color[map_set_calls] = color;
+    map_set_calls++;
+}
+
 int main(void) {
     uint8_t pkt[1024];
 
@@ -826,6 +841,13 @@ int main(void) {
     assert(hide_calls == 2 && hide_on[0] && hide_on[1]);
     assert(hide_x[0] == 2000 && hide_y[0] == 23 && hide_z[0] == -1000);
     assert(hide_x[1] == 2000 && hide_y[1] == 24 && hide_z[1] == -1000);
+    /* The map's own word for the pillar: the same two cells set solid,
+       in the wire's own colour, so the column collides and stops
+       bullets whatever becomes of the server's block actions. */
+    assert(map_set_calls == 2);
+    assert(map_x[0] == 2000 && map_y[0] == 23 && map_z[0] == -1000);
+    assert(map_x[1] == 2000 && map_y[1] == 24 && map_z[1] == -1000);
+    assert(map_color[0] == rgb(0x00, 0xBE, 0x00) && map_color[1] == rgb(0x00, 0xBE, 0x00));
 
     /* The head's aim: the wire's packs decoded and turned into client
        axes (client y = 63 - wire z, so a positive pitch looks down). */
@@ -895,6 +917,7 @@ int main(void) {
     assert(last_ax == sinf(yaw2) * cosf(pitch1)); /* arrived */
     assert(last_az == cosf(yaw2) * cosf(pitch1));
     assert(hide_calls == 2); /* the same gun: nothing hides twice */
+    assert(map_set_calls == 2); /* and nothing is set twice either */
 
     /* A level-3 gun draws three models beside the shell still falling:
        the base, the head and the spinning barrels, each in its own
@@ -922,6 +945,15 @@ int main(void) {
     assert(!hide_on[3] && hide_x[3] == 2000 && hide_y[3] == 24);
     assert(hide_on[4] && hide_x[4] == 0 && hide_y[4] == 33 && hide_z[4] == 0);
     assert(hide_on[5] && hide_x[5] == 0 && hide_y[5] == 34 && hide_z[5] == 0);
+    /* The old pillar's cells go back to air, the new ones stand solid
+       in the level-3 green. */
+    assert(map_set_calls == 6);
+    assert(map_color[2] == 0xFFFFFFFFu && map_color[3] == 0xFFFFFFFFu);
+    assert(map_x[2] == 2000 && map_y[2] == 23 && map_z[2] == -1000);
+    assert(map_x[3] == 2000 && map_y[3] == 24 && map_z[3] == -1000);
+    assert(map_x[4] == 0 && map_y[4] == 33 && map_z[4] == 0);
+    assert(map_x[5] == 0 && map_y[5] == 34 && map_z[5] == 0);
+    assert(map_color[4] == rgb(0x00, 0x50, 0x00) && map_color[5] == rgb(0x00, 0x50, 0x00));
 
     /* The barrel ring is concentric with its kv6 pivot: the roll is a
        bare rotate about the model's Z, the long axis the head's 90
@@ -982,6 +1014,12 @@ int main(void) {
     assert(render_calls == 0);
     assert(hide_calls == 8 && !hide_on[6] && !hide_on[7]);
     assert(hide_x[6] == 0 && hide_y[6] == 33 && hide_z[6] == 0);
+    /* The pillar leaves the map with the mesh: its cells go back to
+       air, so the ground it stood on is the ground it was. */
+    assert(map_set_calls == 8);
+    assert(map_color[6] == 0xFFFFFFFFu && map_color[7] == 0xFFFFFFFFu);
+    assert(map_x[6] == 0 && map_y[6] == 33 && map_z[6] == 0);
+    assert(map_x[7] == 0 && map_y[7] == 34 && map_z[7] == 0);
 
     /* A shot for a gun the state never named: the queue drains, the
        show stays dark. */
@@ -1033,6 +1071,10 @@ turrets_src = (root / 'src/smoke_ext_turrets.c').read_text()
 assert 'TowerDefense/kv6/Turrets/TurretBaseMG.kv6' in turrets_src
 assert 'TowerDefense/kv6/Turrets/TurretMG3Barrels.kv6' in turrets_src
 assert 'chunk_set_cell_hidden' in turrets_src
+assert 'static unsigned int turret_pillar_color(uint8_t level)' in turrets_src
+assert 'map_set(cell[j][0], cell[j][1], cell[j][2], turret_pillar_color(t->level));' in turrets_src
+assert 'map_set(hidden_cells[id][j][0], hidden_cells[id][j][1],' in turrets_src
+assert 'the wire is\n   the one road that always lands' in turrets_src
 assert 'particle_create_flash' in turrets_src
 assert 'px + sy * 0.18F, hy + 0.05F, pz + cy * 0.18F' in turrets_src
 assert 'chunk_refile_cell' in turrets_src
