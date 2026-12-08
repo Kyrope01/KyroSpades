@@ -2917,7 +2917,12 @@ static void td_turret_tick(double now) {
 		int was_aim;
 		if(!t->used)
 			continue;
-		if(!td_horde_solid(t->x, t->y, t->z) || !td_horde_solid(t->x, t->y, t->z - 1)) {
+		/* the ground the pillar stands on is the third cell it leans on:
+		   dig it out and the whole gun falls with it - the reference lets
+		   a robbed pillar float, this port does not */
+		if(!td_horde_solid(t->x, t->y, t->z + 1)
+		   || !td_horde_solid(t->x, t->y, t->z)
+		   || !td_horde_solid(t->x, t->y, t->z - 1)) {
 			td_turret_erase(k);
 			continue;
 		}

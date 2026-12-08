@@ -3108,6 +3108,20 @@ assert 'Commands here: /dosh, /money, /buy, /turret' in td_c24
 # a stopped world stands the sentries down with it
 assert 'memset(td_turrets, 0, sizeof(td_turrets));' in td_c24
 
+# td_c25: the ground the pillar stands on. The first port checked the
+# pillar's own two blocks alone, so a gun whose ground was dug out
+# floated on - the third cell it leans on is checked here too, and the
+# reference's own floating pillar is a divergence this port takes on
+# purpose.
+td_c25 = (root / 'src/td_server.c').read_text()
+assert 'td_horde_solid(t->x, t->y, t->z + 1)' in td_c25
+assert 'dig it out and the whole gun falls with it' in td_c25
+# the tick leans on three cells at once: the ground, then the pillar
+assert '!td_horde_solid(t->x, t->y, t->z + 1)' in td_c25
+assert ('!td_horde_solid(t->x, t->y, t->z + 1)\n'
+        '\t\t   || !td_horde_solid(t->x, t->y, t->z)\n'
+        '\t\t   || !td_horde_solid(t->x, t->y, t->z - 1)) {') in td_c25
+
 harness_c19 = r'''
 #include <assert.h>
 #include <math.h>
