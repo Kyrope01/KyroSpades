@@ -3085,8 +3085,8 @@ assert 'td_respawn_at = td_world_time + TD_RESPAWN_SECONDS;' in td_c23
 assert 'if(!td_player.alive && td_respawn_at >= 0.0 && now >= td_respawn_at) {' in td_c23
 assert 'td_respawn_at = -1.0;\n\t\ttd_spawn_player();' in td_c23
 assert 'buf[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);' in td_c23
-# a fresh seat and a stopped world both cancel the clock
-assert td_c23.count('td_respawn_at = -1.0;') == 4
+# a fresh seat, a stopped world and the bench's own rise all cancel the clock
+assert td_c23.count('td_respawn_at = -1.0;') == 5
 
 # td_c24: the sentries. The store once turned a sentry card away with a
 # polite word; now the pillar is the server's own play: two real map
@@ -3163,6 +3163,34 @@ assert '!td_horde_solid(t->x, t->y, t->z + 1)' in td_c25
 assert ('!td_horde_solid(t->x, t->y, t->z + 1)\n'
         '\t\t   || !td_horde_solid(t->x, t->y, t->z)\n'
         '\t\t   || !td_horde_solid(t->x, t->y, t->z - 1)) {') in td_c25
+
+# td_c26: the magazine and the bench. The trigger spends no restock - the
+# clip is the client's own count, its reload its own work - and the seat
+# word 255 answers with the bench, never a blue rise.
+td_c26 = (root / 'src/td_server.c').read_text()
+assert '#define TD_TEAM_SPECTATOR 255' in td_c26
+# the store keeps its two words: a new gun and the ammo card
+assert td_c26.count('td_restock_player();') == 2
+assert "The store's own word, and never the trigger's" in td_c26
+# the trigger's block carries no restock
+shot = td_c26[td_c26.index('the client sends no Hit */'):
+             td_c26.index("the sentries' own beat, then the horde's")]
+assert 'td_restock_player' not in shot
+assert 'no restock behind a shot' in shot
+# the bench: the join's word, the seat swap's word, the rise that stays down
+assert 'td_player.team = body[1] > 1 ? TD_TEAM_SPECTATOR : body[1];' in td_c26
+assert ('const unsigned char asked =\n'
+        '\t\t\t\t\tdata[2] > 1 ? TD_TEAM_SPECTATOR : data[2];') in td_c26
+assert 'if(asked == td_player.team)' in td_c26
+assert 'const int bench = td_player.team == TD_TEAM_SPECTATOR;' in td_c26
+assert 'if(!bench && td_core_valid) {' in td_c26
+assert ('if(bench) {\n'
+        '\t\ttd_player.alive = 0;') in td_c26
+assert ('td_player.alive = 0;\n'
+        '\t\t/* a rise the clock still owed is owed no more') in td_c26
+# the old blue clamp is gone from both seats
+assert 'data[2] > 1 ? 0 : data[2]' not in td_c26
+assert 'body[1] > 1 ? 0 : body[1]' not in td_c26
 
 harness_c19 = r'''
 #include <assert.h>

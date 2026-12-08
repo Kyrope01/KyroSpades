@@ -115,6 +115,7 @@
 #define TD_TOOL_WEAPON 2
 #define TD_BUILD_BLOCK 0
 #define TD_DESTROY_BLOCK 1
+#define TD_TEAM_SPECTATOR 255 /* the bench's own word, the client's TEAM_SPECTATOR */
 
 /* The guns, the source's own stock tier: delay, clip, stock, and the
    four bands' damage - torso, head, arms, legs. */
@@ -904,8 +905,19 @@ static void td_spawn_player(void) {
 	unsigned char create[1 + 3 + 12 + TD_SERVER_MAX_NAME + 1];
 	size_t pos = 0;
 	float x = 256.0F, y = 256.0F, z = 3.0F;
+	/* the bench: the word the person wore (255) seats them - the
+	   body does not rise, the CreatePlayer carries the word and a
+	   place to watch from (the reference parks its bench at the
+	   map's corner; the seat the person last stood in sees the
+	   field they defended) */
+	const int bench = td_player.team == TD_TEAM_SPECTATOR;
 
-	if(td_core_valid) {
+	if(bench && td_player.spawned) {
+		x = td_player.body.pos.x;
+		y = td_player.body.pos.y;
+		z = td_player.body.pos.z;
+	}
+	if(!bench && td_core_valid) {
 		int bx = td_core_x - 2 + (int)(td_rng() % 6);
 		int by = td_core_y - 2 + (int)(td_rng() % 6);
 		if(bx < 2) bx = 2;
@@ -937,6 +949,15 @@ static void td_spawn_player(void) {
 	td_send_raw(create, pos);
 
 	td_player.spawned = 1;
+	if(bench) {
+		td_player.alive = 0;
+		/* a rise the clock still owed is owed no more: the bench
+		   is not a respawn countdown away from the field */
+		td_respawn_at = -1.0;
+		td_physics_input_clear(&td_player.input);
+		td_flush();
+		return;
+	}
 	td_player.alive = 1;
 	td_player.hp = 100;
 	td_player.tool = TD_TOOL_WEAPON;
@@ -2248,8 +2269,11 @@ static void td_spade_swing(void) {
 	}
 }
 
-/* Tower Defense never runs out of rounds: the reserve topped back up
-   behind every answer, so the count the packet carries never falls. */
+/* The store's own word, and never the trigger's: a new gun arrives
+   with its magazine, the ammo card tops the reserve back to its
+   brim. A shot spends no restock - the magazine the client counts
+   is its own to spend and to reload, and only a purchase answers
+   with this packet. */
 static void td_restock_player(void) {
 	unsigned char buf[4];
 	const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
@@ -3510,7 +3534,9 @@ static void td_world_tick(void) {
 		const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
 		td_player.next_shot = now + gun->delay;
 		td_fire_round();
-		td_restock_player();
+		/* no restock behind a shot: the magazine is the client's
+		   own count to spend, its own reload to run - the store's
+		   purchase and the rise are the only words that refill */
 	}
 
 	/* the sentries' own beat, then the horde's, after the world's step */
@@ -3675,7 +3701,7 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 			{
 				const unsigned char* body = data + 1;
 				size_t name_len;
-				td_player.team = body[1] > 1 ? 0 : body[1];
+				td_player.team = body[1] > 1 ? TD_TEAM_SPECTATOR : body[1];
 				td_player.weapon = body[2] > 2 ? 0 : body[2];
 				td_player.blue = body[8];
 				td_player.green = body[9];
@@ -3690,13 +3716,22 @@ static void td_handle_packet(const unsigned char* data, size_t len) {
 			break;
 		}
 		case PACKET_CHANGETEAM_ID:
-			/* the seat swap while alive: the honest answer is a
-			   fresh spawn */
+			/* the seat swap: blue or green take the field with a
+			   fresh rise, any other word (255) is the bench's own
+			   name. A word the person already wears changes
+			   nothing - the field owes no free rise to a seat
+			   already sat in */
 			if(len < 1 + 2)
 				break;
 			if(!td_player.spawned)
 				break;
-			td_player.team = data[2] > 1 ? 0 : data[2];
+			{
+				const unsigned char asked =
+					data[2] > 1 ? TD_TEAM_SPECTATOR : data[2];
+				if(asked == td_player.team)
+					break;
+				td_player.team = asked;
+			}
 			td_spawn_player();
 			break;
 		case PACKET_BLOCKACTION_ID: {
