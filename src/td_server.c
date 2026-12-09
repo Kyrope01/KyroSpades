@@ -246,13 +246,8 @@ static int td_gun_damage_bonus[3];/* a paid band, by gun */
 static int td_max_hp_bonus = 0;
 static int td_player_grenades = 3;
 static int td_player_blocks = 50;
-static double td_store_resend_next = 0.0;
-static int td_store_sent_any = 0;
-static unsigned char td_store_sent_level[TD_STORE_ITEMS];
-static int td_store_sent_zc = -1, td_store_sent_wave = -1,
-           td_store_sent_phase = -1, td_store_sent_core = -1,
-           td_store_sent_core_max = -1, td_store_sent_weapon = -1,
-           td_store_sent_grenades = -1, td_store_sent_blocks = -1;
+/* the store's sent state is kept per seat now, with the seat
+   purses below: one purse, one shelf and one sent word a holder */
 
 /* The person the mode hosts: one seat, the id the client already
    holds, its body the physics steps between its own reports. */
@@ -369,6 +364,27 @@ static unsigned char td_seat_blue[TD_COOP_MAX];
 static unsigned char td_seat_green[TD_COOP_MAX];
 static unsigned char td_seat_red[TD_COOP_MAX];
 static char td_seat_name[TD_COOP_MAX][TD_SERVER_MAX_NAME + 1];
+
+/* Every seat its own purse and shelf: the host's purse stays
+   where it always was, a fellow's opens the same way at its own
+   first rise. The smoke claim the store's word rides is kept per
+   seat too, and the store's already-sent word with it. */
+static int td_seat_zc[TD_COOP_MAX];
+static int td_seat_zc_staked[TD_COOP_MAX];
+static unsigned char td_seat_store_level[TD_COOP_MAX][TD_STORE_ITEMS];
+static unsigned char td_seat_weapon[TD_COOP_MAX];
+static int td_seat_ext_smoke[TD_COOP_MAX];
+static int td_store_seat_sent_any[TD_COOP_MAX];
+static double td_store_seat_resend[TD_COOP_MAX];
+static int td_store_seat_sent_zc[TD_COOP_MAX],
+           td_store_seat_sent_wave[TD_COOP_MAX],
+           td_store_seat_sent_phase[TD_COOP_MAX],
+           td_store_seat_sent_core[TD_COOP_MAX],
+           td_store_seat_sent_core_max[TD_COOP_MAX],
+           td_store_seat_sent_weapon[TD_COOP_MAX],
+           td_store_seat_sent_grenades[TD_COOP_MAX],
+           td_store_seat_sent_blocks[TD_COOP_MAX];
+static unsigned char td_store_seat_sent_level[TD_COOP_MAX][TD_STORE_ITEMS];
 static pthread_t td_thread;
 static volatile int td_running = 0;
 
@@ -564,6 +580,24 @@ static void td_send_chat(const char* message) {	size_t len = message ? strlen(me
 		pos += len;
 	}
 	td_send_raw(buf, pos);
+}
+
+/* The word that reaches one seat alone: the store's answers to a
+   fellow's own commands, told to that holder only. */
+static void td_send_seat_chat(int seat, const char* message) {
+	size_t len = message ? strlen(message) : 0;
+	unsigned char buf[256];
+	size_t pos = 0;
+	if(len > 200)
+		len = 200;
+	buf[pos++] = PACKET_CHATMESSAGE_ID;
+	buf[pos++] = PLAYER_ID_SERVER;
+	buf[pos++] = CHAT_SYSTEM;
+	if(len) {
+		memcpy(buf + pos, message, len);
+		pos += len;
+	}
+	td_send_seat(seat, buf, pos);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2498,14 +2532,17 @@ static void td_store_shelf_words(void) {
 /* The word that buys: /buy <sku> charges the purse, and the answer is
    the purse's own. The server is the only place a Zedcred is counted,
    so a client's window is a view - what it asks for is asked here. */
-static void td_store_command(const char* line) {
+static void td_store_command(const char* line, int seat) {
 	const char* rest = line + 4;
 	char sku[32];
 	size_t n = 0;
 	int index;
 	const td_store_item* item;
+	unsigned char* owned = seat ? td_seat_store_level[seat] : td_store_level;
+	int* purse = seat ? &td_seat_zc[seat] : &td_zc;
 
-	if(!td_player.alive || !td_player.spawned) {
+	if(seat ? !td_seat_alive[seat]
+	        : (!td_player.alive || !td_player.spawned)) {
 		td_send_chat("Spawn in before you buy.");
 		return;
 	}
@@ -2532,41 +2569,51 @@ static void td_store_command(const char* line) {
 	   pillar's own price and verdict take over here, and a take that
 	   fails costs nothing */
 	if(item->effect == TD_STORE_TURRET) {
+		if(seat) {
+			/* the pillar still answers the host's hand alone */
+			td_send_seat_chat(seat,
+				"The sentries answer the host's hand only for now.");
+			return;
+		}
 		td_turret_place(item->arg);
 		return;
 	}
 	/* already bought to its cap? a consumable at the cap is a card
 	   that may always be bought another of */
-	if(item->max_level != TD_STORE_NONE && (int)td_store_level[index] >= (int)item->max_level) {
+	if(item->max_level != TD_STORE_NONE && (int)owned[index] >= (int)item->max_level) {
 		char text[96];
 		snprintf(text, sizeof(text), "Already bought: %s", item->label);
 		td_send_chat(text);
 		return;
 	}
-	if(item->prereq != TD_STORE_NONE && td_store_level[item->prereq] < 1) {
+	if(item->prereq != TD_STORE_NONE && owned[item->prereq] < 1) {
 		char text[96];
 		snprintf(text, sizeof(text), "It needs %s first.", td_store_catalog[item->prereq].label);
 		td_send_chat(text);
 		return;
 	}
-	if(td_zc < item->price) {
+	if(*purse < item->price) {
 		char text[96];
-		snprintf(text, sizeof(text), "Not enough Zedcreds: %d asked, %d in hand.", item->price, td_zc);
+		snprintf(text, sizeof(text), "Not enough Zedcreds: %d asked, %d in hand.",
+		         item->price, *purse);
 		td_send_chat(text);
 		return;
 	}
 	/* the card is owned the moment the verdict speaks, so the effects
 	   read the new rung there; one that cannot be carried out is
-	   refused, the ownership taken back, the purse paying nothing */
-	++td_store_level[index];
-	if(!td_store_apply(index)) {
-		--td_store_level[index];
+	   refused, the ownership taken back, the purse paying nothing.
+	   A fellow's own hand drives no body this server stands, so its
+	   word owns the card and its client wears the dress alone */
+	++owned[index];
+	if(!seat && !td_store_apply(index)) {
+		--owned[index];
 		return;
 	}
-	td_zc -= item->price;
+	*purse -= item->price;
 	{
 		char text[128];
-		snprintf(text, sizeof(text), "%s bought for %d Zedcreds; %d in hand.", item->label, item->price, td_zc);
+		snprintf(text, sizeof(text), "%s bought for %d Zedcreds; %d in hand.",
+		         item->label, item->price, *purse);
 		td_send_chat(text);
 	}
 }
@@ -2574,9 +2621,10 @@ static void td_store_command(const char* line) {
 /* The cheat's own fistful: Zedcreds out of thin air, the store's own
    testing purse. The reference sells its dosh at the price of the run's
    book; this seat keeps no book, so the dosh is free. */
-static void td_dosh_command(const char* line) {
+static void td_dosh_command(const char* line, int seat) {
 	const char* rest = line + 5;
 	int give = 0;
+	int* purse = seat ? &td_seat_zc[seat] : &td_zc;
 	while(*rest == ' ' || *rest == '\t')
 		++rest;
 	while(*rest >= '0' && *rest <= '9') {
@@ -2588,7 +2636,7 @@ static void td_dosh_command(const char* line) {
 		td_send_chat("The dosh reads nothing: /dosh 50");
 		return;
 	}
-	td_zc += give;
+	*purse += give;
 	{
 		char text[96];
 		snprintf(text, sizeof(text), "%d more Zedcreds in hand.", give);
@@ -3102,41 +3150,47 @@ static void td_turret_tick(double now) {
    stands at, what the hand owns and what the cards ask - the store's
    whole word, said on change and every five seconds besides, the same
    clock the trails keep. */
-static void td_store_state_send(double now) {
+static void td_store_state_send(int seat, double now) {
 	unsigned char buf[8 + 12 + 1 + 2 * 64 + 1 + 3 * TD_STORE_ITEMS + 6];
 	size_t pos = 0;
-	int zc = td_zc < 0 ? 0 : td_zc;
+	const unsigned char* owned = seat ? td_seat_store_level[seat] : td_store_level;
+	int zc = seat ? td_seat_zc[seat] : td_zc;
 	int wave = td_horde_running() ? td_horde_wave() : 0;
 	int phase = td_horde_running() ? td_horde_phase() : 0;
 	int core_hp = td_horde_running() ? td_horde_core_hp() : 0;
 	int core_max = td_horde_running() ? td_horde_core_max_hp() : 0;
-	int owned = 0;
+	const int weapon = seat ? (int)td_seat_weapon[seat] : (int)td_player.weapon;
+	const int grenades = seat ? 3 : td_player_grenades;
+	const int blocks = seat ? 50 : td_player_blocks;
+	int owned_count = 0;
 
+	if(zc < 0)
+		zc = 0;
 	if(core_hp > 65535)
 		core_hp = 65535;
 	if(core_max > 65535)
 		core_max = 65535;
-	if(td_store_sent_any
-	   && td_store_sent_zc == zc && td_store_sent_wave == wave
-	   && td_store_sent_phase == phase && td_store_sent_core == core_hp
-	   && td_store_sent_core_max == core_max
-	   && td_store_sent_weapon == (int)td_player.weapon
-	   && td_store_sent_grenades == td_player_grenades
-	   && td_store_sent_blocks == td_player_blocks
-	   && now < td_store_resend_next
-	   && memcmp(td_store_sent_level, td_store_level, sizeof(td_store_level)) == 0)
+	if(td_store_seat_sent_any[seat]
+	   && td_store_seat_sent_zc[seat] == zc && td_store_seat_sent_wave[seat] == wave
+	   && td_store_seat_sent_phase[seat] == phase && td_store_seat_sent_core[seat] == core_hp
+	   && td_store_seat_sent_core_max[seat] == core_max
+	   && td_store_seat_sent_weapon[seat] == weapon
+	   && td_store_seat_sent_grenades[seat] == grenades
+	   && td_store_seat_sent_blocks[seat] == blocks
+	   && now < td_store_seat_resend[seat]
+	   && memcmp(td_store_seat_sent_level[seat], owned, sizeof(td_store_level)) == 0)
 		return;
-	td_store_sent_zc = zc;
-	td_store_sent_wave = wave;
-	td_store_sent_phase = phase;
-	td_store_sent_core = core_hp;
-	td_store_sent_core_max = core_max;
-	td_store_sent_weapon = (int)td_player.weapon;
-	td_store_sent_grenades = td_player_grenades;
-	td_store_sent_blocks = td_player_blocks;
-	memcpy(td_store_sent_level, td_store_level, sizeof(td_store_level));
-	td_store_sent_any = 1;
-	td_store_resend_next = now + 5.0;
+	td_store_seat_sent_zc[seat] = zc;
+	td_store_seat_sent_wave[seat] = wave;
+	td_store_seat_sent_phase[seat] = phase;
+	td_store_seat_sent_core[seat] = core_hp;
+	td_store_seat_sent_core_max[seat] = core_max;
+	td_store_seat_sent_weapon[seat] = weapon;
+	td_store_seat_sent_grenades[seat] = grenades;
+	td_store_seat_sent_blocks[seat] = blocks;
+	memcpy(td_store_seat_sent_level[seat], owned, sizeof(td_store_level));
+	td_store_seat_sent_any[seat] = 1;
+	td_store_seat_resend[seat] = now + 5.0;
 
 	buf[pos++] = SMOKE_PACKET_ID;
 	buf[pos++] = SMOKE_SUB_STORE;
@@ -3148,23 +3202,23 @@ static void td_store_state_send(double now) {
 	pos += 2;
 	td_put_u16le(buf + pos, (unsigned)core_max);
 	pos += 2;
-	buf[pos++] = (unsigned char)(td_player.weapon % 3);
-	buf[pos++] = (unsigned char)td_player_grenades;
-	buf[pos++] = (unsigned char)td_player_blocks;
+	buf[pos++] = (unsigned char)(weapon % 3);
+	buf[pos++] = (unsigned char)grenades;
+	buf[pos++] = (unsigned char)blocks;
 	/* the owned rungs first their count, then the pairs themselves */
-	for(int k = 0; k < TD_STORE_ITEMS && owned < 64; ++k) {
-		if(!td_store_level[k])
+	for(int k = 0; k < TD_STORE_ITEMS && owned_count < 64; ++k) {
+		if(!owned[k])
 			continue;
-		++owned;
+		++owned_count;
 	}
-	buf[pos++] = (unsigned char)owned;
-	owned = 0;
-	for(int k = 0; k < TD_STORE_ITEMS && owned < 64; ++k) {
-		if(!td_store_level[k])
+	buf[pos++] = (unsigned char)owned_count;
+	owned_count = 0;
+	for(int k = 0; k < TD_STORE_ITEMS && owned_count < 64; ++k) {
+		if(!owned[k])
 			continue;
 		buf[pos++] = (unsigned char)k;
-		buf[pos++] = td_store_level[k];
-		++owned;
+		buf[pos++] = owned[k];
+		++owned_count;
 	}
 	/* the prices the purse pays, one pair a card: what the wire says
 	   is what the buy charges, and the shelf can never show another
@@ -3190,7 +3244,7 @@ static void td_store_state_send(double now) {
 		memset(buf + pos, 0, 6);
 	}
 	pos += 6;
-	td_send_raw(buf, pos);
+	td_send_seat(seat, buf, pos);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3459,8 +3513,13 @@ static void td_horde_host_tick(void) {
 					   the purse the richer for the wave it stood */
 					{
 						const int bonus = TD_STORE_WAVE_BONUS + td_horde_wave();
+						int s;
 						td_zc += bonus;
-						snprintf(text, sizeof(text), "Wave bonus: +%d Zedcreds; %d in hand.", bonus, td_zc);
+						for(s = 1; s < TD_COOP_MAX; ++s) {
+							if(td_seats[s])
+								td_seat_zc[s] += bonus;
+						}
+						snprintf(text, sizeof(text), "Wave bonus: +%d Zedcreds.", bonus);
 						td_send_chat(text);
 					}
 					break;
@@ -3495,9 +3554,18 @@ static void td_horde_host_tick(void) {
 	}
 
 	/* the store's own word: the purse, said on change and every
-	   five seconds, the same clock the trails keep */
-	if(td_ext_smoke)
-		td_store_state_send(now);
+	   five seconds, the same clock the trails keep; every seat
+	   hears its own purse said its own way */
+	{
+		int seat;
+		for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+			if(!td_seats[seat])
+				continue;
+			if(seat ? !td_seat_ext_smoke[seat] : !td_ext_smoke)
+				continue;
+			td_store_state_send(seat, now);
+		}
+	}
 
 	/* the spawns due: the wave's walkers rise on their floors */
 	{
@@ -3679,6 +3747,16 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 			name_len = TD_SERVER_MAX_NAME;
 		memcpy(td_seat_name[seat], body + header, name_len);
 		td_seat_name[seat][name_len] = 0;
+		td_seat_weapon[seat] = data[3] > 2 ? 0 : data[3];
+		/* the purse opens at the seat's own first rise, the same
+		   opening stake the host's purse gets */
+		if(!td_seat_zc_staked[seat]) {
+			td_seat_zc_staked[seat] = 1;
+			td_seat_zc[seat] = TD_STORE_START;
+			td_seat_store_level[seat][25] = 1; /* rifle_lvl1 */
+			td_seat_store_level[seat][28] = 1; /* smg_lvl1 */
+			td_store_seat_resend[seat] = 0.0;
+		}
 	}
 	if(td_core_valid) {
 		int bx = td_core_x - 2 + (int)(td_rng() % 6);
@@ -3741,11 +3819,50 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
    sentries give each defender their own with the next one. */
 static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 	switch(data[0]) {
-		case PACKET_CHATMESSAGE_ID:
-			/* the talk rides on, to every seat but the speaker's */
-			td_relay_others(seat, data, len);
+		case PACKET_CHATMESSAGE_ID: {
+			/* the talk rides on, to every seat but the speaker's;
+			   a fellow's own commands are answered here the same
+			   way the host's are, each purse its own */
+			char line[128];
+			size_t n = 0;
+			size_t k;
+			size_t off = 3; /* past the id, the player and the team */
+			if(len < 4)
+				break;
+			if((unsigned char)data[3] == 0xFFu)
+				off = 4; /* the UTF-8 chat prefix */
+			for(k = 0; off + k < len && n < sizeof(line) - 1; ++k) {
+				char c = (char)data[off + k];
+				if(!c)
+					break;
+				if(c >= 'A' && c <= 'Z')
+					c = (char)(c - 'A' + 'a');
+				line[n++] = c;
+			}
+			line[n] = '\0';
+			if(n >= 4 && memcmp(line, "/buy", 4) == 0
+			   && (n == 4 || line[4] == ' ' || line[4] == '\t'))
+				td_store_command(line, seat);
+			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
+				td_dosh_command(line, seat);
+			else if(n >= 7 && (memcmp(line, "/turret", 7) == 0
+			        || memcmp(line, "/sentry", 7) == 0))
+				td_send_seat_chat(seat,
+					"The sentries answer the host's hand only for now.");
+			else if(strcmp(line, "/money") == 0
+			        || strcmp(line, "/credits") == 0) {
+				char text[64];
+				snprintf(text, sizeof(text), "%d Zedcreds in hand.",
+				         td_seat_zc[seat]);
+				td_send_seat_chat(seat, text);
+			} else if(line[0] == '/')
+				td_send_seat_chat(seat,
+					"Commands here: /dosh, /money, /buy");
+			else
+				td_relay_others(seat, data, len);
 			td_flush();
 			break;
+		}
 		case PACKET_GRENADE_ID:
 			/* the throw the table sees whole; the burst stays this
 			   host's own silence for now */
@@ -3762,6 +3879,29 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			/* the step itself, unreliable as the walkers' own */
 			td_relay_others_unreliable(seat, data, len);
 			break;
+		case PACKET_EXTINFO_ID: {
+			/* a fellow's claims: the smoke word this seat speaks
+			   is its own, not the host's */
+			if(len < 2)
+				break;
+			{
+				unsigned count = data[1];
+				if((size_t)len < 1 + 1 + (size_t)count * 2u)
+					break;
+				for(unsigned k = 0; k < count; ++k) {
+					if(data[2 + k * 2u] == SMOKE_EXT_ID
+					   && data[3 + k * 2u] >= 3)
+						td_seat_ext_smoke[seat] = 1;
+				}
+				if(td_seat_ext_smoke[seat]) {
+					td_store_seat_resend[seat] = 0.0;
+					td_send_seat_chat(seat,
+						"The store answers /buy: say it, and the purse is charged.");
+					td_flush();
+				}
+			}
+			break;
+		}
 		case PACKET_EXISTINGPLAYER_ID:
 			td_spawn_guest(seat, data, len);
 			break;
@@ -3920,7 +4060,7 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 					td_send_core();
 					/* the store's own word is owed at once too: a
 					   client that claims the smoke speaks the store */
-					td_store_resend_next = 0.0;
+					td_store_seat_resend[0] = 0.0;
 					td_send_chat("The store answers /buy: say it, and the purse is charged.");
 					td_flush();
 				}
@@ -3954,9 +4094,9 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			line[n] = '\0';
 			if(n >= 4 && memcmp(line, "/buy", 4) == 0
 			   && (n == 4 || line[4] == ' ' || line[4] == '\t'))
-				td_store_command(line);
+				td_store_command(line, 0);
 			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
-				td_dosh_command(line);
+				td_dosh_command(line, 0);
 			else if(n >= 7 && (memcmp(line, "/turret", 7) == 0
 			        || memcmp(line, "/sentry", 7) == 0))
 				td_turret_command(line);
@@ -4299,6 +4439,16 @@ static void* td_server_thread(void* arg) {
 						if(seat == 0) {
 							td_player.spawned = 0;
 							td_player.alive = 0;
+						} else {
+							/* a fellow's purse closes with its seat:
+							   the next holder starts clean */
+							td_seat_zc[seat] = 0;
+							td_seat_zc_staked[seat] = 0;
+							memset(td_seat_store_level[seat], 0, sizeof(td_seat_store_level[seat]));
+							td_seat_weapon[seat] = 0;
+							td_seat_ext_smoke[seat] = 0;
+							td_store_seat_sent_any[seat] = 0;
+							td_store_seat_resend[seat] = 0.0;
 						}
 					}
 					break;
@@ -4378,12 +4528,22 @@ void td_server_stop(void) {
 	td_max_hp_bonus = 0;
 	td_player_grenades = 3;
 	td_player_blocks = 50;
-	td_store_resend_next = 0.0;
-	td_store_sent_any = 0;
-	memset(td_store_sent_level, 0, sizeof(td_store_sent_level));
-	td_store_sent_zc = td_store_sent_wave = td_store_sent_phase = -1;
-	td_store_sent_core = td_store_sent_core_max = -1;
-	td_store_sent_weapon = td_store_sent_grenades = td_store_sent_blocks = -1;
+	{
+		int s;
+		memset(td_seat_zc, 0, sizeof(td_seat_zc));
+		memset(td_seat_zc_staked, 0, sizeof(td_seat_zc_staked));
+		memset(td_seat_store_level, 0, sizeof(td_seat_store_level));
+		memset(td_seat_weapon, 0, sizeof(td_seat_weapon));
+		memset(td_seat_ext_smoke, 0, sizeof(td_seat_ext_smoke));
+		memset(td_store_seat_sent_any, 0, sizeof(td_store_seat_sent_any));
+		memset(td_store_seat_sent_level, 0, sizeof(td_store_seat_sent_level));
+		for(s = 0; s < TD_COOP_MAX; ++s) {
+			td_store_seat_resend[s] = 0.0;
+			td_store_seat_sent_zc[s] = td_store_seat_sent_wave[s] = td_store_seat_sent_phase[s] = -1;
+			td_store_seat_sent_core[s] = td_store_seat_sent_core_max[s] = -1;
+			td_store_seat_sent_weapon[s] = td_store_seat_sent_grenades[s] = td_store_seat_sent_blocks[s] = -1;
+		}
+	}
 	td_respawn_at = -1.0;
 	/* the sentries stand down with the world they stood in */
 	memset(td_turrets, 0, sizeof(td_turrets));

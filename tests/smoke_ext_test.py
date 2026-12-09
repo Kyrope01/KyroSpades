@@ -2923,7 +2923,7 @@ assert 'libvxl_free(&td_world)' in td_c16
 assert 'td_build_core();' in td_c16
 assert 'offer[2] = SMOKE_EXT_ID;' in td_c16
 assert 'offer[3] = SMOKE_IMPLEMENTED_VERSION;' in td_c16
-assert td_c16.count('case PACKET_EXTINFO_ID:') == 1
+assert td_c16.count('case PACKET_EXTINFO_ID:') == 2  # host and guest: each seat claims its own
 assert 'data[2 + k * 2u] == SMOKE_EXT_ID' in td_c16
 assert 'td_ext_smoke = 1;' in td_c16
 assert 'SMOKE_PACKET_ID' in td_c16 and 'SMOKE_SUB_CORE' in td_c16
@@ -3072,7 +3072,7 @@ assert '{"rifle_lvl4", "SV99 Forest Camo", 500,' in td_c21
 assert '{"spade_lvl3", "Lightsaber", 600,' in td_c21
 # the purse's own words, spoken to the player
 assert 'Zedcreds in hand.' in td_c21
-assert 'Wave bonus: +%d Zedcreds; %d in hand.' in td_c21
+assert 'Wave bonus: +%d Zedcreds.' in td_c21
 assert 'Not enough Zedcreds: %d asked, %d in hand.' in td_c21
 assert 'Spawn in before you buy.' in td_c21
 assert 'No such thing: /buy %s' in td_c21
@@ -3083,7 +3083,7 @@ assert '%s bought for %d Zedcreds; %d in hand.' in td_c21
 assert 'The sentries stand with a later stone.' in td_c21
 # the /buy word rides the chat the client already sends
 assert 'case PACKET_CHATMESSAGE_ID:' in td_c21
-assert 'td_store_command(line);' in td_c21
+assert 'td_store_command(line, 0);' in td_c21
 # the chat's message stands past the id, the player and the team: the
 # byte the first read called the word's start was the team's own 0 and
 # every /buy died in silence, a click with no answer
@@ -3093,7 +3093,7 @@ assert "off = 4; /* the UTF-8 chat's own prefix */" in td_c21
 assert 'if(len < 4)' in td_c21
 # the store's own sub rides the wire on change and every five seconds
 assert 'SMOKE_SUB_STORE' in td_c21
-assert 'if(td_ext_smoke)\n\t\ttd_store_state_send(now);' in td_c21
+assert 'td_store_state_send(seat, now);' in td_c21
 # the core's own mending cap grows with the store's word
 td_c21_h = (root / 'src/td_horde.c').read_text()
 assert 'int td_horde_core_max_hp(void)' in td_c21_h
@@ -3108,11 +3108,11 @@ assert 'void td_horde_add_core_max_hp(int amount);' in td_c21_hh
 # free), /money says the purse, and a word the seat does not know is
 # told the three words it does.
 td_c22 = (root / 'src/td_server.c').read_text()
-assert 'static void td_dosh_command(const char* line)' in td_c22
+assert 'static void td_dosh_command(const char* line, int seat)' in td_c22
 assert 'give <= 0 || give > 100000' in td_c22
 assert 'The dosh reads nothing: /dosh 50' in td_c22
 assert '%d more Zedcreds in hand.' in td_c22
-assert 'td_dosh_command(line);' in td_c22
+assert 'td_dosh_command(line, 0);' in td_c22
 assert 'memcmp(line, "/dosh", 5)' in td_c22
 assert 'strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0' in td_c22
 assert 'Commands here: /dosh, /money, /buy' in td_c22
@@ -3299,6 +3299,47 @@ assert 'plain talk rides on to the rest of the table' in td_c28
 assert 'td_relay_others_unreliable(seat, data, len);' in td_c28
 assert "the rest of a fellow's word waits for its own stone" in td_c28
 assert 'td_peer' not in td_c28
+
+# td_c29: every seat its own purse, coop stone B1. The purse, the
+# shelf and the store's already-sent word were one host-wide thing;
+# a fellow's /buy charged the host's purse and read the host's shelf.
+# Now each seat holds its own purse, its own shelf and its own sent
+# word, and the store answers each holder on that seat's wire alone.
+td_c29 = (root / 'src/td_server.c').read_text()
+# the seat's own purse, shelf and smoke claim
+assert 'static int td_seat_zc[TD_COOP_MAX];' in td_c29
+assert 'static int td_seat_zc_staked[TD_COOP_MAX];' in td_c29
+assert 'static unsigned char td_seat_store_level[TD_COOP_MAX][TD_STORE_ITEMS];' in td_c29
+assert 'static int td_seat_ext_smoke[TD_COOP_MAX];' in td_c29
+# the seat-only word, and the store said per seat
+assert 'static void td_send_seat_chat(int seat, const char* message)' in td_c29
+assert 'static void td_store_state_send(int seat, double now)' in td_c29
+assert 'td_send_seat(seat, buf, pos);' in td_c29
+# the host keeps its own calls at seat 0, the guests at their own seat
+assert td_c29.count('td_store_command(line, seat);') == 1
+assert td_c29.count('td_store_command(line, 0);') == 1
+assert td_c29.count('td_dosh_command(line, seat);') == 1
+assert td_c29.count('td_dosh_command(line, 0);') == 1
+# the stake opens a seat's purse at its own first rise
+assert 'td_seat_zc_staked[seat] = 1;' in td_c29
+assert 'td_seat_store_level[seat][25] = 1; /* rifle_lvl1 */' in td_c29
+# the store's word is owed again at stake, claim and seat close
+assert td_c29.count('td_store_seat_resend[seat] = 0.0;') == 3
+# the guest's claim rides its own EXTINFO case
+assert 'td_seat_ext_smoke[seat] = 1;' in td_c29
+assert td_c29.count('td_seat_ext_smoke[seat] = 0;') == 1
+# the wave's pay lands in every holder's purse
+assert 'td_seat_zc[s] += bonus;' in td_c29
+# the guest's own words answered on its seat
+assert '"%d Zedcreds in hand.",' in td_c29
+assert "The sentries answer the host's hand only for now." in td_c29
+# the host's cards still drive the host's body alone
+assert 'if(!seat && !td_store_apply(index))' in td_c29
+assert 'const unsigned char* owned = seat ? td_seat_store_level[seat] : td_store_level;' in td_c29
+assert 'int* purse = seat ? &td_seat_zc[seat] : &td_zc;' in td_c29
+# the old host-wide sent state is gone
+assert 'td_store_resend_next' not in td_c29
+assert 'td_store_sent_' not in td_c29
 
 # hud_c17: the Join spends its word. The field takes a host's own
 # address - dotted, packed into the integer the aos:// link speaks, or
