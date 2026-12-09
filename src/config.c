@@ -37,6 +37,7 @@
 /* Selected defaults matter for configs written before a setting existed:
    an absent key keeps the value here. */
 struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login = 1,
+                                  .smoke_extension = 1,
                                   .killfeed_distance = 1, .iron_sight = 0}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;

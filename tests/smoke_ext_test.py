@@ -360,13 +360,17 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
-# The claim is gated by a setting, so a player can leave the extension off
-# until rendering exists. The config and build files must carry it.
+# The claim is gated by a setting, so a player can leave the extension off.
+# The mode's whole wire rides the claim, so the default and the fresh
+# config template both ship it on; only an explicit zero keeps it off.
 config_h = (root / 'src/config.h').read_text()
 assert 'int smoke_extension;' in config_h
 config_c = (root / 'src/config.c').read_text()
 assert 'IMPORT_SETTING(settings.smoke_extension,' in config_c
 assert 'config_seti("client", "smoke_extension"' in config_c
+assert '.smoke_extension = 1' in config_c
+config_ini = (root / 'resources/config.ini').read_text()
+assert 'smoke_extension' in config_ini
 cmake = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext.c' in cmake
 
