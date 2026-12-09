@@ -1,8 +1,8 @@
 #!/bin/sh
 # The dev loop in one command, from the MSYS2 UCRT64 shell:
-#   sh dev.sh          pull, turret models, smoke tests, build
+#   sh dev.sh          pull, smoke tests, build
 #   sh dev.sh run      the same, then launch the client
-#   sh dev.sh test     pull, turret models, the whole test suite, build
+#   sh dev.sh test     pull, the whole test suite, build
 set -e
 cd "$(dirname "$0")"
 mode="${1:-build}"
@@ -18,55 +18,6 @@ if [ "$(md5sum dev.sh | cut -d' ' -f1)" != "$self_before" ]; then
         exec sh dev.sh "$@"
 fi
 
-# Binary assets never ride git: the tool that pushes the code mangles
-# bytes, and pushing by hand asks for credentials that pull does not.
-# The turret models come straight from the local XRSpades checkout
-# every run, into the git-ignored resources folder. TURRET_ASSETS
-# overrides the default checkout path.
-echo "==> turret models"
-models_src="${TURRET_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Models/Turrets}"
-models_dir="resources/TowerDefense/kv6/Turrets"
-if [ -f "$models_src/TurretBaseMG.kv6" ]; then
-        mkdir -p "$models_dir"
-        for f in TurretBaseMG.kv6 TurretHeadMG1.kv6 TurretHeadMG2.kv6 TurretHeadMG3.kv6 TurretMG3Barrels.kv6 Casing.kv6; do
-                cp -f "$models_src/$f" "$models_dir/$f"
-        done
-        echo "models copied from $models_src"
-else
-        echo "!! no turret models under $models_src" >&2
-        echo "!! set TURRET_ASSETS or the turrets stay invisible" >&2
-fi
-
-# The outfit skins ride the same rule: copied from the local XRSpades
-# checkout every run, never git. SKIN_ASSETS overrides the default path.
-echo "==> player outfit models"
-skins_src="${SKIN_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/Models/Player/Custom}"
-skins_dir="resources/TowerDefense/kv6/Player"
-if [ -f "$skins_src/ZombieGrunt1/Head.kv6" ]; then
-        for d in ZombieGrunt1 ZombieGrunt2 ZombieGrunt3 ZombieSpitter ZombieLeaper ZombiePurple ZombieYellow ZombieTank ZombieBoomer; do
-                mkdir -p "$skins_dir/$d"
-                for f in Dead.kv6 Head.kv6 Torso.kv6 TorsoCrouch.kv6 Arms.kv6 Leg.kv6 LegCrouch.kv6 LegRight.kv6 LegRightCrouch.kv6 Grenade.kv6; do
-                        if [ -f "$skins_src/$d/$f" ]; then
-                                cp -f "$skins_src/$d/$f" "$skins_dir/$d/$f"
-                        fi
-                done
-                # The held tools ride the set's Tool folder in the checkout
-                # and the set's own root here: the spade the zombie digs
-                # with and the pickaxe it bashes with.
-                for f in Spade.kv6 Pickaxe.kv6; do
-                        if [ -f "$skins_src/$d/Tool/$f" ]; then
-                                cp -f "$skins_src/$d/Tool/$f" "$skins_dir/$d/$f"
-                        elif [ -f "$skins_src/$d/$f" ]; then
-                                cp -f "$skins_src/$d/$f" "$skins_dir/$d/$f"
-                        fi
-                done
-        done
-        echo "outfit models copied from $skins_src"
-else
-        echo "!! no outfit models under $skins_src" >&2
-        echo "!! set SKIN_ASSETS or the outfits stay hidden" >&2
-fi
-
 # The mode's assets used to sit scattered through the stock folders;
 # drop the old copies so no stale file outranks the new tree.
 rm -rf "resources/kv6/turrets" "resources/kv6/player_custom" "resources/store" \
@@ -75,9 +26,12 @@ rm -rf "resources/kv6/turrets" "resources/kv6/player_custom" "resources/store" \
        "build/KyroSpades/kv6/TowerDefense" "build/KyroSpades/store" \
        "build/KyroSpades/TowerDefense/Models"
 
-# The store's own words ride the same rule: the mode's intro and the
-# shelf's card texts come from the local XRSpades checkout, never git.
-# STORE_ASSETS overrides the default path.
+# The mode's whole asset tree rides the repo: the turret models, the
+# outfit models, the weapon mods and the sounds all stand in
+# resources/TowerDefense, kept there directly - nothing is copied in
+# from a checkout any more. The store's texts are the one word still
+# borrowed from the local XRSpades checkout; STORE_ASSETS overrides
+# the default path.
 echo "==> store texts"
 store_src="${STORE_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Store}"
 store_dir="resources/TowerDefense/store"
@@ -92,20 +46,6 @@ if [ -f "$store_src/intro.txt" ]; then
 else
         echo "!! no store texts under $store_src" >&2
         echo "!! set STORE_ASSETS or the mode intro stays hidden" >&2
-fi
-
-# The shelf's dresses: the weapon models the cards stand for, copied
-# from the local XRspades checkout every run, never git. MODS_ASSETS
-# overrides the default path.
-echo "==> weapon mods"
-mods_src="${MODS_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/WeaponMods}"
-mods_dir="resources/TowerDefense/kv6/WeaponMods"
-if [ -f "$mods_src/RifleLvl1/Models/Weapons/Rifle/Weapon.kv6" ]; then
-        mkdir -p "$mods_dir"
-        cp -rf "$mods_src/." "$mods_dir/"
-        echo "weapon mods copied from $mods_src"
-else
-        echo "!! no weapon mods under $mods_src, the cards stand without them" >&2
 fi
 
 # The mode's own sounds: every wav the mode ships lives in the one

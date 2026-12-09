@@ -1109,7 +1109,8 @@ assert 'void chunk_refile_cell' in chunk_c
 assert 'static struct chunk_result_packet chunk_result_stash;' in chunk_c
 assert chunk_c.count('chunk_result_deferred') == 4
 dev = (root / 'dev.sh').read_text()
-assert 'TurretBaseMG.kv6' in dev
+assert 'TURRET_ASSETS' not in dev
+assert (root / 'resources/TowerDefense/kv6/Turrets/TurretBaseMG.kv6').exists()
 
 # P3: outfits. The extension's outfit ids name whole model sets: 64 Zombie
 # (three grunts, rotating by player id) through 70 Boomer.
@@ -1870,7 +1871,9 @@ assert 'p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2]' in ne
 cmake4 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_outfits.c' in cmake4
 dev2 = (root / 'dev.sh').read_text()
-assert 'SKIN_ASSETS' in dev2 and 'TowerDefense/kv6/Player' in dev2 and 'ZombieGrunt1' in dev2
+assert 'SKIN_ASSETS' not in dev2
+assert (root / 'resources/TowerDefense/kv6/Player/ZombieGrunt1/Head.kv6').exists()
+assert (root / 'resources/TowerDefense/kv6/Player/ZombieGrunt1/Spade.kv6').exists()
 gitignore = (root / '.gitignore').read_text()
 assert 'resources/TowerDefense/' not in gitignore
 
@@ -2531,17 +2534,20 @@ assert 'grenade.acid = 1;' in network_c2
 assert 'grenade.head = 1;' in network_c2
 assert 'player_team_is_zombie(grenade.team)' in network_c2
 
-# The mode's assets stand under one TowerDefense folder.
+# The mode's assets stand under one TowerDefense folder, and they ride
+# the repo: dev.sh copies none of them from a checkout any more, it only
+# sweeps the sounds home and mirrors the tree into the build.
 dev4 = (root / 'dev.sh').read_text()
-assert 'MODS_ASSETS' in dev4 and 'resources/TowerDefense/kv6/WeaponMods' in dev4
+assert 'TURRET_ASSETS' not in dev4 and 'SKIN_ASSETS' not in dev4 and 'MODS_ASSETS' not in dev4
 assert 'sounds_dir="resources/TowerDefense/wav"' in dev4 and 'FireTurretMG*.wav' in dev4
 assert 'resources/TowerDefense/wav/Turrets/*.wav' in dev4
 assert 'rm -rf resources/TowerDefense/wav/Turrets' in dev4
-assert 'Grenade.kv6' in dev4
-assert 'resources/TowerDefense/kv6/Turrets' in dev4
-assert 'resources/TowerDefense/kv6/Player' in dev4
 assert 'resources/TowerDefense/store' in dev4
 assert 'cp -rf "resources/TowerDefense" "build/KyroSpades/"' in dev4
+assert (root / 'resources/TowerDefense/kv6/Turrets/TurretBaseMG.kv6').exists()
+assert (root / 'resources/TowerDefense/kv6/Player/ZombieGrunt1/Head.kv6').exists()
+assert (root / 'resources/TowerDefense/kv6/Player/ZombieSpitter/Grenade.kv6').exists()
+assert (root / 'resources/TowerDefense/kv6/WeaponMods/RifleLvl1/Weapon.kv6').exists()
 gitignore3 = (root / '.gitignore').read_text()
 assert 'resources/TowerDefense/' not in gitignore3
 assert 'resources/kv6/TowerDefense/' not in gitignore3
@@ -3384,6 +3390,36 @@ assert 'left[0] = PACKET_PLAYERLEFT_ID;' in td_c30
 # the world's end clears the seats' bodies too
 assert 'memset(td_seat_hp, 0, sizeof(td_seat_hp));' in td_c30
 assert 'memset(td_seat_pos, 0, sizeof(td_seat_pos));' in td_c30
+
+# td_c31: the defender's rise rerolls - the source's own defender_spawn
+# ported to the letter. A random land column in a ring around the core,
+# sixteen rolls a ring, a roll kept only when no standing zombie stands
+# within thirty blocks, the ring widening by twenty-five out to six
+# hundred, and the core's own ground the whole-map-pressed last resort.
+# The host and every guest rise by it, first spawn and respawn alike.
+td_c31 = (root / 'src/td_server.c').read_text()
+assert td_c31.count('static void td_defender_spawn(float* ox, float* oy, float* oz) {') == 1
+assert td_c31.count('static void td_random_location(int x1, int y1, int x2, int y2, int* ox, int* oy) {') == 1
+# a land column is one whose layer 62 stands solid, the source's own test
+assert td_c31.count('libvxl_map_issolid(&td_world, i, j, 62)') == 2
+# the source's own numbers: thirty off a standing zombie, fifty out from
+# the core, sixteen rolls, twenty-five a ring, six hundred the ceiling
+assert 'const float keep = 30.0F;' in td_c31
+assert 'for(radius = first_ring; radius < 600; radius += 25) {' in td_c31
+assert 'dx * dx + dy * dy < keep * keep' in td_c31
+# the fallback stands on the core's own ground
+assert 'td_random_location(td_core_x - 2, td_core_y - 2, td_core_x + 3, td_core_y + 3' in td_c31
+# the rise's own height: the column's top plane less the source's 2.4
+assert td_c31.count('(float)top[1] - 2.4F;') == 2
+# every defender rises by it, and the old core-adjacent roll is gone
+assert td_c31.count('td_defender_spawn(&x, &y, &z);') == 2
+assert 'td_rng() % 6' not in td_c31
+assert 'td_core_top_z - 1.0F' not in td_c31
+# the calls sit in their own functions, the CI's own lesson about anchors
+assert 'if(!bench && td_core_valid)\n\t\ttd_defender_spawn(&x, &y, &z);' in td_c31
+assert '\tif(td_core_valid)\n\t\ttd_defender_spawn(&x, &y, &z);' in td_c31
+# the helpers stand before the spawns that call them
+assert td_c31.index('static void td_defender_spawn') < td_c31.index('static void td_spawn_player(void) {')
 
 # hud_c17: the Join spends its word. The field takes a host's own
 # address - dotted, packed into the integer the aos:// link speaks, or

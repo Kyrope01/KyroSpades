@@ -1036,9 +1036,103 @@ static void td_send_map_and_state(int seat) {
 /* the person: spawn, state, and the word of the world to it            */
 /* ------------------------------------------------------------------ */
 
+/* pyspades get_random_location: a land column in the box, on its
+   top. The source's own VoxelMap::random_point - a column whose
+   layer 62 stands solid is land, and a box without any still
+   hands a roll out. */
+static void td_random_location(int x1, int y1, int x2, int y2, int* ox, int* oy) {
+	int land = 0;
+	int i, j;
+	int pick;
+
+	if(x1 < 0) x1 = 0;
+	if(y1 < 0) y1 = 0;
+	if(x2 > 511) x2 = 511;
+	if(y2 > 511) y2 = 511;
+	for(i = x1; i < x2; ++i)
+		for(j = y1; j < y2; ++j)
+			if(libvxl_map_issolid(&td_world, i, j, 62))
+				++land;
+	if(land == 0) {
+		*ox = x1 + (int)(td_rng() % (unsigned)(x2 - x1 > 0 ? x2 - x1 : 1));
+		*oy = y1 + (int)(td_rng() % (unsigned)(y2 - y1 > 0 ? y2 - y1 : 1));
+		return;
+	}
+	pick = (int)(td_rng() % (unsigned)land);
+	for(i = x1; i < x2; ++i)
+		for(j = y1; j < y2; ++j) {
+			if(!libvxl_map_issolid(&td_world, i, j, 62))
+				continue;
+			if(pick == 0) {
+				*ox = i;
+				*oy = j;
+				return;
+			}
+			--pick;
+		}
+}
+
+/* A defender's rise: a random column in a ring around the core,
+   rerolled every respawn, kept 30 blocks off every standing zombie
+   where the map allows. The ring widens until a clean column is
+   found; a map pressed on every side stands the last roll anyway.
+   The source's own defender_spawn, to the letter. */
+static void td_defender_spawn(float* ox, float* oy, float* oz) {
+	const float keep = 30.0F;  /* blocks off a standing zombie */
+	const int first_ring = 50; /* blocks out from the core */
+	const int ring_rolls = 16; /* rolls a ring, then it widens */
+	uint32_t top[2] = {0, 0};
+	int x = 0, y = 0;
+	int radius;
+
+	for(radius = first_ring; radius < 600; radius += 25) {
+		const int reach = radius;
+		int x1 = td_core_x - reach, y1 = td_core_y - reach;
+		int x2 = td_core_x + reach, y2 = td_core_y + reach;
+		int roll;
+
+		if(x1 < 0) x1 = 0;
+		if(y1 < 0) y1 = 0;
+		if(x2 > 511) x2 = 511;
+		if(y2 > 511) y2 = 511;
+		for(roll = 0; roll < ring_rolls; ++roll) {
+			int clean = 1;
+			int k;
+
+			td_random_location(x1, y1, x2, y2, &x, &y);
+			(void)libvxl_map_gettop(&td_world, x, y, top);
+			for(k = 0; k < TD_ZOMBIE_MAX; ++k) {
+				const td_zombie* z = &td_zombies[k];
+				float dx, dy;
+
+				if(!z->used || !z->alive)
+					continue;
+				dx = z->body.pos.x - (float)x;
+				dy = z->body.pos.y - (float)y;
+				if(dx * dx + dy * dy < keep * keep) {
+					clean = 0;
+					break;
+				}
+			}
+			if(clean) {
+				*ox = (float)x + 0.5F;
+				*oy = (float)y + 0.5F;
+				*oz = (float)top[1] - 2.4F;
+				return;
+			}
+		}
+	}
+	/* the whole map pressed: the core's own ground stands in */
+	td_random_location(td_core_x - 2, td_core_y - 2, td_core_x + 3, td_core_y + 3, &x, &y);
+	(void)libvxl_map_gettop(&td_world, x, y, top);
+	*ox = (float)x + 0.5F;
+	*oy = (float)y + 0.5F;
+	*oz = (float)top[1] - 2.4F;
+}
+
 /* The join answered: the colour first, then the spawn. A person
-   stands in the box around the core, the source's own ground, and
-   the horde is armed at the first of them - the walkers' clock
+   stands where the source's own reroll plants a defender, and the
+   horde is armed at the first of them - the walkers' clock
    starts when there is somebody to walk at. */
 static void td_spawn_player(void) {
 	unsigned char color[5];
@@ -1057,15 +1151,8 @@ static void td_spawn_player(void) {
 		y = td_player.body.pos.y;
 		z = td_player.body.pos.z;
 	}
-	if(!bench && td_core_valid) {
-		int bx = td_core_x - 2 + (int)(td_rng() % 6);
-		int by = td_core_y - 2 + (int)(td_rng() % 6);
-		if(bx < 2) bx = 2;
-		if(by < 2) by = 2;
-		x = (float)bx + 0.5F;
-		y = (float)by + 0.5F;
-		z = (float)td_core_top_z - 1.0F;
-	}
+	if(!bench && td_core_valid)
+		td_defender_spawn(&x, &y, &z);
 
 	color[0] = PACKET_SETCOLOR_ID;
 	color[1] = 0;
@@ -3834,15 +3921,8 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 			td_store_seat_resend[seat] = 0.0;
 		}
 	}
-	if(td_core_valid) {
-		int bx = td_core_x - 2 + (int)(td_rng() % 6);
-		int by = td_core_y - 2 + (int)(td_rng() % 6);
-		if(bx < 2) bx = 2;
-		if(by < 2) by = 2;
-		x = (float)bx + 0.5F;
-		y = (float)by + 0.5F;
-		z = (float)td_core_top_z - 1.0F;
-	}
+	if(td_core_valid)
+		td_defender_spawn(&x, &y, &z);
 
 	/* the seat's own standing word starts where the table sees it
 	   sit down, so the teeth read the seat from its first breath,
