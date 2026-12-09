@@ -103,6 +103,13 @@
 
 /* The extension the outfits ride, and its packet. */
 #define TD_EXT_OUTFIT_ID 0x35
+#define TD_EXT_PIEMENU_ID 0x31
+#define TD_EXT_TEAMPLAY_ID 48
+#define TD_PACKET_PIEMENU_ID 0x71
+#define TD_PACKET_TEAMPLAY_ID 112
+#define TD_TEAMPLAY_REASON_MAX 64
+#define TD_PING_DURATION 10.0F
+#define TD_PING_INTERVAL 1.0
 #define TD_PACKET_SETOUTFIT_ID 117
 #define TD_OUTFIT_ZOMBIE 64
 
@@ -374,6 +381,11 @@ static int td_seat_zc_staked[TD_COOP_MAX];
 static unsigned char td_seat_store_level[TD_COOP_MAX][TD_STORE_ITEMS];
 static unsigned char td_seat_weapon[TD_COOP_MAX];
 static int td_seat_ext_smoke[TD_COOP_MAX];
+static int td_seat_ext_pie[TD_COOP_MAX];
+static int td_seat_ext_teamplay[TD_COOP_MAX];
+static int td_seat_ext_outfit[TD_COOP_MAX];
+static unsigned char td_seat_team[TD_COOP_MAX];
+static double td_seat_last_ping[TD_COOP_MAX];
 static int td_store_seat_sent_any[TD_COOP_MAX];
 static double td_store_seat_resend[TD_COOP_MAX];
 static int td_store_seat_sent_zc[TD_COOP_MAX],
@@ -418,6 +430,8 @@ static int td_core_height = 0;
 static int td_core_valid = 0;
 static int td_ext_smoke = 0;
 static int td_ext_outfit = 0;
+static int td_ext_pie = 0;
+static int td_ext_teamplay = 0;
 static time_t td_core_last_sent = 0;
 static double td_core_alarm_at = 0.0;
 
@@ -3902,6 +3916,9 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 	{
 		const unsigned char* body = data + 1;
 		td_seat_alive[seat] = 1;
+		/* the team the fellow sits on, the word the ping and the
+		   telling keep */
+		td_seat_team[seat] = data[2] > 1 ? TD_TEAM_SPECTATOR : data[2];
 		td_seat_blue[seat] = body[8];
 		td_seat_green[seat] = body[9];
 		td_seat_red[seat] = body[10];
@@ -3978,6 +3995,461 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 	td_flush();
 }
 
+/* ------------------------------------------------------------------ */
+/* the pie menu (extension 0x31) and the teamplay word (48)            */
+/* ------------------------------------------------------------------ */
+
+/* The wheel the middle button opens, served whole: a menu a server
+   sends replaces the client built-in rings entirely, ring for ring -
+   so the Tower Defense ring is served first, the page the wheel
+   opens on every time it is opened, and behind it the built-in rings
+   are sent again, their words and their marks. A ring is six slices
+   whatever fills them: the empty ones draw nothing and cannot be
+   chosen. A slice is a chat line the client sends as the player
+   picks it, on team chat or the whole server by its flag, and the
+   client interprets none of it: the turret words and the wave word
+   land in the command's own hands, the mark words carry the aimed
+   place as their first numbers, and the rest are chat as they
+   always were. The context bits are what the crosshair is on when
+   the wheel opens, as the client numbers them. */
+#define TD_PIE_BLOCK 1
+#define TD_PIE_TEAMMATE 2
+#define TD_PIE_ENEMY 4
+#define TD_PIE_SPECTATOR 8
+#define TD_PIE_DEAD 16
+#define TD_PIE_SKY 32
+#define TD_PIE_WORLD (TD_PIE_BLOCK | TD_PIE_SKY)
+#define TD_PIE_PLAYER (TD_PIE_TEAMMATE | TD_PIE_ENEMY)
+
+typedef struct td_pie_slice_def {
+	const char* text;
+	const char* label;
+	const char* tooltip;
+	int global;
+} td_pie_slice_def;
+
+typedef struct td_pie_ring_def {
+	unsigned char contexts;
+	const char* theme;
+	td_pie_slice_def slices[6];
+} td_pie_ring_def;
+
+static const td_pie_ring_def td_pie_rings[] = {
+	{TD_PIE_BLOCK | TD_PIE_TEAMMATE | TD_PIE_ENEMY | TD_PIE_SPECTATOR
+	 | TD_PIE_DEAD | TD_PIE_SKY,
+	 "Tower Defense",
+	 {{"/turret1", "Turret 1", "buys a tier 1 sentry", 0},
+	  {"/turret2", "Turret 2", "buys a tier 2 sentry", 0},
+	  {"/turret3", "Turret 3", "buys a tier 3 sentry", 0},
+	  {"/turretremove", "Take down", "takes down your sentries", 0},
+	  {"/clearwave", "Clear wave",
+	   "Deactivates score tracking for this run", 0},
+	  {"/tips", "Tips", "raises the mode's own page", 0}}},
+	{TD_PIE_BLOCK,
+	 "Point",
+	 {{"/pingmark %h Enemy Here!", "Enemy Here!", "", 0},
+	  {"/pingmark %h Tear It Down!", "Tear It Down!", "", 0},
+	  {"/pingmark %h Watch This Spot", "Watch This Spot", "", 0},
+	  {"/pingmark %h Go Here!", "Go Here!", "", 0},
+	  {"/pingmark %h Let's Dig Here", "Let's Dig Here", "", 0},
+	  {"/pingmark %h Help Me Build", "Help Me Build", "", 0}}},
+	{TD_PIE_WORLD | TD_PIE_DEAD,
+	 "Social",
+	 {{"Affirmative", "", "", 0},
+	  {"Thank You", "", "", 0},
+	  {"Hi!", "", "", 0},
+	  {"Negative", "", "", 0},
+	  {"Sorry!", "", "", 0},
+	  {"Help Me", "", "", 0}}},
+	{TD_PIE_WORLD | TD_PIE_DEAD,
+	 "Tactics",
+	 {{"Attack!", "", "", 0},
+	  {"Get the Intel!", "", "", 0},
+	  {"Enemy Has the Intel!", "", "", 0},
+	  {"Fall Back!", "", "", 0},
+	  {"Regroup on Me", "", "", 0},
+	  {"Defend the Intel!", "", "", 0}}},
+	{TD_PIE_TEAMMATE,
+	 "Warn",
+	 {{"/pm %p Above You!", "Above You!", "", 0},
+	  {"/pm %p On Your Right!", "On Your Right!", "", 0},
+	  {"/pm %p Behind You!", "Behind You!", "", 0},
+	  {"/pm %p Below You!", "Below You!", "", 0},
+	  {"/pm %p Sniper on You!", "Sniper on You!", "", 0},
+	  {"/pm %p On Your Left!", "On Your Left!", "", 0}}},
+	{TD_PIE_TEAMMATE,
+	 "Social",
+	 {{"/pm %p Affirmative", "Affirmative", "", 0},
+	  {"/pm %p Thank You", "Thank You", "", 0},
+	  {"/pm %p Hi!", "Hi!", "", 0},
+	  {"/pm %p Negative", "Negative", "", 0},
+	  {"/pm %p Sorry!", "Sorry!", "", 0},
+	  {"/pm %p Help Me", "Help Me", "", 0}}},
+	{TD_PIE_TEAMMATE,
+	 "Cooperate",
+	 {{"/pm %p Follow Me", "Follow Me", "", 0},
+	  {"/pm %p Cover Me", "Cover Me", "", 0},
+	  {"/pm %p Let Me Through", "Let Me Through", "", 0},
+	  {"/pm %p Stay Here", "Stay Here", "", 0},
+	  {"/pm %p Boost Me Up", "Boost Me Up", "", 0},
+	  {"/pm %p Help Me Build", "Help Me Build", "", 0}}},
+	{TD_PIE_ENEMY,
+	 "Taunt",
+	 {{"I See You", "", "", 1},
+	  {"Nice Try", "", "", 1},
+	  {"Miss Me?", "", "", 1},
+	  {"Too Easy", "", "", 1},
+	  {"Behind You...", "", "", 1},
+	  {"Say Goodbye", "", "", 1}}},
+	{TD_PIE_PLAYER,
+	 "Point",
+	 {{"/pingmark %h Enemy Here!", "Enemy Here!", "", 0},
+	  {"/pingmark %h Tear It Down!", "Tear It Down!", "", 0},
+	  {"/pingmark %h Watch This Spot", "Watch This Spot", "", 0},
+	  {"/pingmark %h Go Here!", "Go Here!", "", 0},
+	  {"/pingmark %h Let's Dig Here", "Let's Dig Here", "", 0},
+	  {"/pingmark %h Help Me Build", "Help Me Build", "", 0}}},
+};
+
+/* One string of the menu wire: a 0xFF the client takes for what
+   follows is UTF-8, the bytes, and the NUL that ends them. Every
+   text the menu serves is plain ASCII, which is UTF-8 as it
+   stands. */
+static void td_pie_string(unsigned char* buf, size_t size, size_t* pos,
+                          const char* s) {
+	if(*pos >= size)
+		return;
+	buf[(*pos)++] = 0xFF;
+	while(*s && *pos + 1 < size)
+		buf[(*pos)++] = (unsigned char)*s++;
+	if(*pos < size)
+		buf[(*pos)++] = 0;
+}
+
+/* The whole menu on the wire, sub 0 of the pie packet: served whole
+   or refused whole, and a byte too many at the end leaves the
+   client the rings it ships with. */
+static void td_send_pie_menu(int seat) {
+	unsigned char buf[8192];
+	const size_t rings = sizeof(td_pie_rings) / sizeof(td_pie_rings[0]);
+	size_t pos = 0;
+	size_t k, i;
+	buf[pos++] = TD_PACKET_PIEMENU_ID;
+	buf[pos++] = 0; /* the Menu sub packet */
+	buf[pos++] = (unsigned char)rings;
+	for(k = 0; k < rings; ++k) {
+		const td_pie_ring_def* ring = &td_pie_rings[k];
+		buf[pos++] = ring->contexts;
+		buf[pos++] = 0; /* the theme own message id: none */
+		td_pie_string(buf, sizeof(buf), &pos, ring->theme);
+		for(i = 0; i < 6; ++i) {
+			buf[pos++] = 0; /* the slice own message id: none */
+			buf[pos++] = (unsigned char)(ring->slices[i].global ? 1 : 0);
+			td_pie_string(buf, sizeof(buf), &pos, ring->slices[i].text);
+			td_pie_string(buf, sizeof(buf), &pos, ring->slices[i].label);
+			td_pie_string(buf, sizeof(buf), &pos, ring->slices[i].tooltip);
+		}
+	}
+	td_send_seat(seat, buf, pos);
+}
+
+/* The teamplay word's own setting: the features the table serves,
+   the whole of them, and the north the compass reads. */
+static void td_send_teamplay_config(int seat) {
+	unsigned char cfg[11];
+	cfg[0] = TD_PACKET_TEAMPLAY_ID;
+	cfg[1] = 0; /* Config */
+	cfg[2] = 1 | 2 | 4; /* team ESP, pings, compass */
+	td_put_f32le(cfg + 3, 0.0F); /* north: toward y = 0 */
+	td_put_f32le(cfg + 7, -1.0F);
+	td_send_seat(seat, cfg, sizeof(cfg));
+}
+
+/* The host's seat is the word's own holder here: the claims, the
+   team and the ping clock the teamplay word keeps, one place a
+   seat. */
+static int td_seat_ext_pie_of(int seat) {
+	return seat ? td_seat_ext_pie[seat] : td_ext_pie;
+}
+
+static int td_seat_ext_teamplay_of(int seat) {
+	return seat ? td_seat_ext_teamplay[seat] : td_ext_teamplay;
+}
+
+static unsigned char td_seat_team_of(int seat) {
+	return seat ? td_seat_team[seat] : td_player.team;
+}
+
+/* Named and standing: the fellow a telling can reach. */
+static int td_seat_named(int seat) {
+	if(seat == 0)
+		return td_player.name[0] != 0;
+	return td_seats[seat] != NULL && td_seat_name[seat][0] != 0;
+}
+
+static int td_seat_playing(int seat) {
+	const unsigned char team = td_seat_team_of(seat);
+	if(team == TD_TEAM_SPECTATOR)
+		return 0;
+	return seat == 0 ? td_player.alive : td_seat_alive[seat];
+}
+
+/* NaN by its bits: the build's own maths may fold the library's
+   word away, the bits never lie. */
+static int td_is_nan_double(double v) {
+	unsigned long long bits;
+	memcpy(&bits, &v, sizeof(bits));
+	return (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL;
+}
+
+/* The chat's own text as it was sent, case and all: the wheel's
+   slices send words the commands read, and the words of the reason
+   are the words the wheel drew. */
+static size_t td_chat_text(const unsigned char* data, size_t len, char* out,
+                           size_t size) {
+	size_t off = 3; /* past the id, the player and the team */
+	size_t n = 0;
+	if(!out || size < 1 || len < 4)
+		return 0;
+	if((unsigned char)data[3] == 0xFFu)
+		off = 4; /* the UTF-8 chat's own prefix */
+	while(off + n < len && n + 1 < size) {
+		char c = (char)data[off + n];
+		if(!c)
+			break;
+		if(c == '\r' || c == '\n')
+			c = ' ';
+		out[n++] = c;
+	}
+	out[n] = '\0';
+	return n;
+}
+
+/* The word sent to the one player alone: "/pm #N words", the aimed
+   player the client names for the %p of its own. The words are sent
+   as the sender team read, to the named player only - the same
+   line the team reads, word for word, minus everybody else. */
+static void td_pm_command(int seat, const unsigned char* data, size_t len) {
+	char text[128];
+	char message[128];
+	unsigned char buf[3 + sizeof(message)];
+	const char* rest;
+	const char* from;
+	const char* to;
+	const char* p;
+	int dest = 0;
+	size_t pos = 0;
+	size_t mlen;
+	if(td_chat_text(data, len, text, sizeof(text)) < 3)
+		return;
+	rest = text + 3;
+	while(*rest == ' ' || *rest == '\t')
+		++rest;
+	from = rest;
+	if(*from == '#')
+		++from;
+	to = from;
+	while(*to >= '0' && *to <= '9')
+		++to;
+	if(to == from || *to != ' ') {
+		td_send_seat_chat(seat, "usage: /pm <player> <message>");
+		return;
+	}
+	for(p = from; p < to; ++p)
+		dest = dest * 10 + (*p - '0');
+	if(dest < 0 || dest >= TD_COOP_MAX || !td_seat_named(dest)) {
+		td_send_seat_chat(seat, "No such player to tell.");
+		return;
+	}
+	from = to + 1;
+	while(*from == ' ' || *from == '\t')
+		++from;
+	mlen = strlen(from);
+	while(mlen && (from[mlen - 1] == ' ' || from[mlen - 1] == '\t'))
+		--mlen;
+	if(!mlen) {
+		td_send_seat_chat(seat, "usage: /pm <player> <message>");
+		return;
+	}
+	if(mlen > sizeof(message) - 1)
+		mlen = sizeof(message) - 1;
+	memcpy(message, from, mlen);
+	message[mlen] = '\0';
+	buf[pos++] = PACKET_CHATMESSAGE_ID;
+	buf[pos++] = (unsigned char)seat; /* the sender's own name */
+	buf[pos++] = 1; /* the team read, to the one alone */
+	memcpy(buf + pos, message, mlen);
+	pos += mlen;
+	buf[pos++] = 0;
+	td_send_seat(dest, buf, pos);
+	td_flush();
+}
+
+/* The pointing slices land as this: the aimed place in three numbers
+   the client filled in for the %h of its own, then the words. The
+   word is parsed back into a ping, in the colour of the team that
+   said it, in the world and on the minimap alike, at the pace the
+   ping button keeps: a second between the marks, whatever said
+   them. */
+static void td_pingmark_command(int seat, const unsigned char* data, size_t len) {
+	char text[128];
+	char cut[128];
+	char one[64];
+	double ns[3];
+	const unsigned char team = td_seat_team_of(seat);
+	const unsigned char* reason = (const unsigned char*)"";
+	const char* from;
+	const char* sp;
+	size_t rlen;
+	size_t n;
+	int nns = 0;
+	int bad;
+	int k;
+	unsigned char buf[2 + 1 + 12 + 4 + 1 + 3 + 1 + TD_TEAMPLAY_REASON_MAX];
+	size_t pos = 0;
+	if(!td_seat_playing(seat))
+		return;
+	if(td_world_time - td_seat_last_ping[seat] < TD_PING_INTERVAL)
+		return;
+	n = td_chat_text(data, len, text, sizeof(text));
+	if(n < 9)
+		return;
+	/* the word is kept as it was sent, case and all: the numbers
+	   parse the same whatever their case, and the words of the
+	   reason are the words the wheel drew */
+	from = text + 9;
+	while(td_is_blank((unsigned char)*from))
+		++from;
+	rlen = strlen(from);
+	while(rlen && td_is_blank((unsigned char)from[rlen - 1]))
+		--rlen;
+	if(rlen > sizeof(cut) - 1)
+		rlen = sizeof(cut) - 1;
+	memcpy(cut, from, rlen);
+	cut[rlen] = '\0';
+	from = cut;
+	for(;;) {
+		size_t one_len;
+		sp = strchr(from, ' ');
+		one_len = sp ? (size_t)(sp - from) : strlen(from);
+		if(one_len) {
+			if(one_len > sizeof(one) - 1)
+				one_len = sizeof(one) - 1;
+			memcpy(one, from, one_len);
+			one[one_len] = '\0';
+			ns[nns++] = strtod(one, NULL);
+		}
+		if(nns == 3)
+			break;
+		if(!sp)
+			break;
+		from = sp + 1;
+	}
+	if(nns == 3) {
+		sp = strchr(from, ' ');
+		reason = sp ? (const unsigned char*)(sp + 1) : (const unsigned char*)"";
+	}
+	bad = nns < 3 || td_is_nan_double(ns[0]) || td_is_nan_double(ns[1])
+	      || td_is_nan_double(ns[2])
+	      || ns[0] < 0.0 || ns[0] > 512.0
+	      || ns[1] < 0.0 || ns[1] > 512.0
+	      || ns[2] < 0.0 || ns[2] > 64.0;
+	if(bad) {
+		td_send_seat_chat(seat, "usage: /pingmark x y z <what to say>");
+		return;
+	}
+	td_seat_last_ping[seat] = td_world_time;
+	rlen = strlen((const char*)reason);
+	if(rlen > TD_TEAMPLAY_REASON_MAX)
+		rlen = TD_TEAMPLAY_REASON_MAX;
+	buf[pos++] = TD_PACKET_TEAMPLAY_ID;
+	buf[pos++] = 1; /* Ping */
+	buf[pos++] = (unsigned char)seat;
+	td_put_f32le(buf + pos, (float)ns[0]);
+	pos += 4;
+	td_put_f32le(buf + pos, (float)ns[1]);
+	pos += 4;
+	td_put_f32le(buf + pos, (float)ns[2]);
+	pos += 4;
+	td_put_f32le(buf + pos, TD_PING_DURATION);
+	pos += 4;
+	buf[pos++] = 1 | 2; /* in the world and on the minimap */
+	buf[pos++] = 0x30; /* blue, green, red: the team's own colour */
+	buf[pos++] = team == 0 ? 0x70 : 0xE0;
+	buf[pos++] = team == 0 ? 0xFF : 0x40;
+	buf[pos++] = 0;
+	memcpy(buf + pos, reason, rlen);
+	pos += rlen;
+	for(k = 0; k < TD_COOP_MAX; ++k) {
+		if(!td_seat_ext_teamplay_of(k) || !td_seats[k])
+			continue;
+		if(td_seat_team_of(k) != team)
+			continue;
+		td_send_seat(k, buf, pos);
+	}
+	td_flush();
+}
+
+/* The ping a client sends itself, the teamplay word's own button:
+   relayed to every teammate that claimed the word, the sender
+   filled in by us. The duration and the colour the client sent are
+   its own to draw with; the word the table hands back is the
+   table's. */
+static void td_teamplay_relay(int seat, const unsigned char* data, size_t len) {
+	float v[3];
+	const unsigned char team = td_seat_team_of(seat);
+	const unsigned char* reason;
+	size_t rlen;
+	int k;
+	unsigned char buf[2 + 1 + 12 + 4 + 1 + 3 + 1 + TD_TEAMPLAY_REASON_MAX];
+	size_t pos = 0;
+	if(len < 2 || data[1] != 1)
+		return;
+	if(!td_seat_playing(seat))
+		return;
+	if(len < 2 + 22)
+		return;
+	memcpy(v, data + 3, sizeof(v));
+	if(!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2])
+	   || v[0] < 0.0F || v[0] > 512.0F
+	   || v[1] < 0.0F || v[1] > 512.0F
+	   || v[2] < 0.0F || v[2] > 64.0F)
+		return;
+	if(td_world_time - td_seat_last_ping[seat] < TD_PING_INTERVAL)
+		return;
+	td_seat_last_ping[seat] = td_world_time;
+	reason = data + 24;
+	rlen = len - 24;
+	if(rlen > TD_TEAMPLAY_REASON_MAX)
+		rlen = TD_TEAMPLAY_REASON_MAX;
+	buf[pos++] = TD_PACKET_TEAMPLAY_ID;
+	buf[pos++] = 1; /* Ping */
+	buf[pos++] = (unsigned char)seat;
+	td_put_f32le(buf + pos, v[0]);
+	pos += 4;
+	td_put_f32le(buf + pos, v[1]);
+	pos += 4;
+	td_put_f32le(buf + pos, v[2]);
+	pos += 4;
+	td_put_f32le(buf + pos, TD_PING_DURATION);
+	pos += 4;
+	buf[pos++] = 0;
+	buf[pos++] = 0x30; /* blue, green, red: the team's own colour */
+	buf[pos++] = team == 0 ? 0x70 : 0xE0;
+	buf[pos++] = team == 0 ? 0xFF : 0x40;
+	buf[pos++] = 0;
+	memcpy(buf + pos, reason, rlen);
+	pos += rlen;
+	for(k = 0; k < TD_COOP_MAX; ++k) {
+		if(!td_seat_ext_teamplay_of(k) || !td_seats[k])
+			continue;
+		if(td_seat_team_of(k) != team)
+			continue;
+		td_send_seat(k, buf, pos);
+	}
+	td_flush();
+}
+
 /* The fellows' own words: a guest's word already carries its own
    name - the StateData seated it - so the table's answer is the
    wire's own word, relayed whole. The gameplay still answers the
@@ -3985,6 +4457,26 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
    sentries give each defender their own with the next one. */
 static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 	switch(data[0]) {
+		case PACKET_VERSIONSEND_ID: {
+			/* the version's answer: the moment to offer a
+			   fellow the extensions the table serves, the
+			   pie menu first of them, the page the wheel
+			   opens on */
+			unsigned char offer[10];
+			offer[0] = PACKET_EXTINFO_ID;
+			offer[1] = 4;
+			offer[2] = TD_EXT_PIEMENU_ID;
+			offer[3] = 1;
+			offer[4] = TD_EXT_TEAMPLAY_ID;
+			offer[5] = 1;
+			offer[6] = TD_EXT_OUTFIT_ID;
+			offer[7] = 1;
+			offer[8] = SMOKE_EXT_ID;
+			offer[9] = SMOKE_IMPLEMENTED_VERSION;
+			td_send_seat(seat, offer, sizeof(offer));
+			td_flush();
+			break;
+		}
 		case PACKET_CHATMESSAGE_ID: {
 			/* the talk rides on, to every seat but the speaker's;
 			   a fellow's own commands are answered here the same
@@ -4011,10 +4503,20 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_store_command(line, seat);
 			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
 				td_dosh_command(line, seat);
+			else if(strcmp(line, "/clearwave") == 0)
+				/* the cheat word: the wave swept out. The
+				   score book the word fouls in the source
+				   has no page here: nothing stands to
+				   deactivate */
+				td_clear_wave_host();
 			else if(n >= 7 && (memcmp(line, "/turret", 7) == 0
 			        || memcmp(line, "/sentry", 7) == 0))
 				td_send_seat_chat(seat,
 					"The sentries answer the host's hand only for now.");
+			else if(n >= 9 && memcmp(line, "/pingmark", 9) == 0)
+				td_pingmark_command(seat, data, len);
+			else if(n >= 3 && memcmp(line, "/pm", 3) == 0)
+				td_pm_command(seat, data, len);
 			else if(strcmp(line, "/money") == 0
 			        || strcmp(line, "/credits") == 0) {
 				char text[64];
@@ -4023,7 +4525,7 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_send_seat_chat(seat, text);
 			} else if(line[0] == '/')
 				td_send_seat_chat(seat,
-					"Commands here: /dosh, /money, /buy");
+					"Commands here: /clearwave, /dosh, /money, /buy");
 			else
 				td_relay_others(seat, data, len);
 			td_flush();
@@ -4075,27 +4577,62 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			break;
 		case PACKET_EXTINFO_ID: {
 			/* a fellow's claims: the smoke word this seat speaks
-			   is its own, not the host's */
+			   is its own, not the host's, and the wheel, the
+			   pings and the faces are owed at the claim */
 			if(len < 2)
 				break;
 			{
 				unsigned count = data[1];
+				int outfit_had = td_seat_ext_outfit[seat];
 				if((size_t)len < 1 + 1 + (size_t)count * 2u)
 					break;
 				for(unsigned k = 0; k < count; ++k) {
 					if(data[2 + k * 2u] == SMOKE_EXT_ID
 					   && data[3 + k * 2u] >= 3)
 						td_seat_ext_smoke[seat] = 1;
+					if(data[2 + k * 2u] == TD_EXT_OUTFIT_ID
+					   && data[3 + k * 2u] >= 1)
+						td_seat_ext_outfit[seat] = 1;
+					if(data[2 + k * 2u] == TD_EXT_TEAMPLAY_ID
+					   && data[3 + k * 2u] >= 1)
+						td_seat_ext_teamplay[seat] = 1;
+					if(data[2 + k * 2u] == TD_EXT_PIEMENU_ID
+					   && data[3 + k * 2u] >= 1)
+						td_seat_ext_pie[seat] = 1;
 				}
 				if(td_seat_ext_smoke[seat]) {
 					td_store_seat_resend[seat] = 0.0;
 					td_send_seat_chat(seat,
 						"The store answers /buy: say it, and the purse is charged.");
-					td_flush();
 				}
+				if(td_seat_ext_outfit[seat] && !outfit_had) {
+					/* the specials already standing are sent
+					   again, so a latecomer sees the true
+					   faces of the wave in progress */
+					td_ext_outfit = 1;
+					for(int k = 0; k < TD_ZOMBIE_MAX; ++k)
+						if(td_zombies[k].used) {
+							unsigned char outfit[4];
+							outfit[0] = TD_PACKET_SETOUTFIT_ID;
+							outfit[1] = 0; /* Set Outfit */
+							outfit[2] = (unsigned char)td_zombies[k].id;
+							outfit[3] = TD_OUTFIT_ZOMBIE;
+							td_send_seat(seat, outfit, sizeof(outfit));
+						}
+				}
+				if(td_seat_ext_teamplay[seat])
+					td_send_teamplay_config(seat);
+				if(td_seat_ext_pie[seat])
+					td_send_pie_menu(seat);
+				td_flush();
 			}
 			break;
 		}
+		case TD_PACKET_TEAMPLAY_ID:
+			/* the ping word a fellow sends itself: the table's
+			   own relay takes it */
+			td_teamplay_relay(seat, data, len);
+			break;
 		case PACKET_EXISTINGPLAYER_ID:
 			td_spawn_guest(seat, data, len);
 			break;
@@ -4219,24 +4756,32 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			break;
 		case PACKET_VERSIONSEND_ID: {
 			/* the version's answer: the moment to offer extensions.
-			   The smoke alone at first - every extension offered is
-			   an obligation served - with the outfits beside it, the
-			   faces the horde wears */
-			unsigned char offer[6];
+			   Every extension offered is an obligation served: the
+			   pie menu on top - the wheel the middle button opens,
+			   served whole, its Tower Defense page first - then the
+			   teamplay word the pings speak, the outfits, the faces
+			   the horde wears, and the smoke at its third version */
+			unsigned char offer[10];
 			offer[0] = PACKET_EXTINFO_ID;
-			offer[1] = 2;
-			offer[2] = SMOKE_EXT_ID;
-			offer[3] = SMOKE_IMPLEMENTED_VERSION;
-			offer[4] = TD_EXT_OUTFIT_ID;
+			offer[1] = 4;
+			offer[2] = TD_EXT_PIEMENU_ID;
+			offer[3] = 1;
+			offer[4] = TD_EXT_TEAMPLAY_ID;
 			offer[5] = 1;
-			td_send_raw(offer, sizeof(offer));
+			offer[6] = TD_EXT_OUTFIT_ID;
+			offer[7] = 1;
+			offer[8] = SMOKE_EXT_ID;
+			offer[9] = SMOKE_IMPLEMENTED_VERSION;
+			td_send_seat(0, offer, sizeof(offer));
 			td_flush();
 			break;
 		}
 		case PACKET_EXTINFO_ID: {
 			/* the client's claims: the smoke's own says the core's
 			   packets will be read, the outfits' says the faces
-			   will be worn */
+			   will be worn, and the wheel, the pings and the
+			   faces are owed at once - a client that claimed the
+			   wheel opens the server word or none at all */
 			if(len < 2)
 				break;
 			{
@@ -4248,6 +4793,10 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 						td_ext_smoke = 1;
 					if(data[2 + k * 2u] == TD_EXT_OUTFIT_ID && data[3 + k * 2u] >= 1)
 						td_ext_outfit = 1;
+					if(data[2 + k * 2u] == TD_EXT_TEAMPLAY_ID && data[3 + k * 2u] >= 1)
+						td_ext_teamplay = 1;
+					if(data[2 + k * 2u] == TD_EXT_PIEMENU_ID && data[3 + k * 2u] >= 1)
+						td_ext_pie = 1;
 				}
 				if(td_ext_smoke) {
 					td_core_last_sent = time(NULL);
@@ -4256,11 +4805,20 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 					   client that claims the smoke speaks the store */
 					td_store_seat_resend[0] = 0.0;
 					td_send_chat("The store answers /buy: say it, and the purse is charged.");
-					td_flush();
 				}
+				if(td_ext_teamplay)
+					td_send_teamplay_config(0);
+				if(td_ext_pie)
+					td_send_pie_menu(0);
+				td_flush();
 			}
 			break;
 		}
+		case TD_PACKET_TEAMPLAY_ID:
+			/* the ping word the client sends itself: the table's
+			   own relay takes it */
+			td_teamplay_relay(0, data, len);
+			break;
 		case PACKET_CHATMESSAGE_ID: {
 			/* the client's own words: a /buy the store answers here,
 			   the rest of the talk is nobody's to answer */
@@ -4291,15 +4849,24 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 				td_store_command(line, 0);
 			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
 				td_dosh_command(line, 0);
+			else if(strcmp(line, "/clearwave") == 0)
+				/* the cheat word: the wave swept out. The score
+				   book the word fouls in the source has no
+				   page here: nothing stands to deactivate */
+				td_clear_wave_host();
 			else if(n >= 7 && (memcmp(line, "/turret", 7) == 0
 			        || memcmp(line, "/sentry", 7) == 0))
 				td_turret_command(line);
+			else if(n >= 9 && memcmp(line, "/pingmark", 9) == 0)
+				td_pingmark_command(0, data, len);
+			else if(n >= 3 && memcmp(line, "/pm", 3) == 0)
+				td_pm_command(0, data, len);
 			else if(strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0) {
 				char text[64];
 				snprintf(text, sizeof(text), "%d Zedcreds in hand.", td_zc);
 				td_send_chat(text);
 			} else if(line[0] == '/')
-				td_send_chat("Commands here: /dosh, /money, /buy, /turret");
+				td_send_chat("Commands here: /clearwave, /dosh, /turret, /money, /buy");
 			else
 				/* plain talk rides on to the rest of the table */
 				td_relay_others(seat, data, len);
@@ -4609,6 +5176,9 @@ static void* td_server_thread(void* arg) {
 						td_respawn_at = -1.0;
 						td_ext_smoke = 0;
 						td_ext_outfit = 0;
+						td_ext_pie = 0;
+						td_ext_teamplay = 0;
+						td_seat_last_ping[0] = 0.0;
 						td_core_last_sent = 0;
 					}
 					td_send_map_and_state(taken);
@@ -4639,6 +5209,11 @@ static void* td_server_thread(void* arg) {
 							memset(td_seat_store_level[seat], 0, sizeof(td_seat_store_level[seat]));
 							td_seat_weapon[seat] = 0;
 							td_seat_ext_smoke[seat] = 0;
+							td_seat_ext_pie[seat] = 0;
+							td_seat_ext_teamplay[seat] = 0;
+							td_seat_ext_outfit[seat] = 0;
+							td_seat_team[seat] = 0;
+							td_seat_last_ping[seat] = 0.0;
 							td_store_seat_sent_any[seat] = 0;
 							td_store_seat_resend[seat] = 0.0;
 							td_seat_hp[seat] = 0;
@@ -4698,6 +5273,8 @@ static void td_release_map(void) {
 	td_core_valid = 0;
 	td_ext_smoke = 0;
 	td_ext_outfit = 0;
+	td_ext_pie = 0;
+	td_ext_teamplay = 0;
 	td_horde_armed = 0;
 	free(td_map_zlib);
 	td_map_zlib = NULL;
@@ -4736,6 +5313,11 @@ void td_server_stop(void) {
 		memset(td_seat_store_level, 0, sizeof(td_seat_store_level));
 		memset(td_seat_weapon, 0, sizeof(td_seat_weapon));
 		memset(td_seat_ext_smoke, 0, sizeof(td_seat_ext_smoke));
+		memset(td_seat_ext_pie, 0, sizeof(td_seat_ext_pie));
+		memset(td_seat_ext_teamplay, 0, sizeof(td_seat_ext_teamplay));
+		memset(td_seat_ext_outfit, 0, sizeof(td_seat_ext_outfit));
+		memset(td_seat_team, 0, sizeof(td_seat_team));
+		memset(td_seat_last_ping, 0, sizeof(td_seat_last_ping));
 		memset(td_store_seat_sent_any, 0, sizeof(td_store_seat_sent_any));
 		memset(td_store_seat_sent_level, 0, sizeof(td_store_seat_sent_level));
 		memset(td_seat_hp, 0, sizeof(td_seat_hp));

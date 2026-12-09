@@ -2931,8 +2931,10 @@ assert td_c16.count('libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k,
 assert 'libvxl_map_setair(&td_world' in td_c16
 assert 'libvxl_free(&td_world)' in td_c16
 assert 'td_build_core();' in td_c16
-assert 'offer[2] = SMOKE_EXT_ID;' in td_c16
-assert 'offer[3] = SMOKE_IMPLEMENTED_VERSION;' in td_c16
+assert 'offer[1] = 4;' in td_c16
+assert 'offer[2] = TD_EXT_PIEMENU_ID;' in td_c16
+assert 'offer[8] = SMOKE_EXT_ID;' in td_c16
+assert 'offer[9] = SMOKE_IMPLEMENTED_VERSION;' in td_c16
 assert td_c16.count('case PACKET_EXTINFO_ID:') == 2  # host and guest: each seat claims its own
 assert 'data[2 + k * 2u] == SMOKE_EXT_ID' in td_c16
 assert 'td_ext_smoke = 1;' in td_c16
@@ -3026,7 +3028,7 @@ assert 'buf[pos++] = SMOKE_SUB_PATH;' in td_c19
 assert '#define TD_PACKET_SETOUTFIT_ID 117' in td_c19
 assert '#define TD_EXT_OUTFIT_ID 0x35' in td_c19
 assert '#define TD_OUTFIT_ZOMBIE 64' in td_c19
-assert 'offer[4] = TD_EXT_OUTFIT_ID;' in td_c19
+assert 'offer[6] = TD_EXT_OUTFIT_ID;' in td_c19
 assert 'outfit[3] = TD_OUTFIT_ZOMBIE;' in td_c19
 assert 'buf[pos++] = PACKET_WORLDUPDATE_ID;' in td_c19
 assert 'td_horde_start(&cfg, td_column_loader, NULL)' in td_c19
@@ -3125,7 +3127,7 @@ assert '%d more Zedcreds in hand.' in td_c22
 assert 'td_dosh_command(line, 0);' in td_c22
 assert 'memcmp(line, "/dosh", 5)' in td_c22
 assert 'strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0' in td_c22
-assert 'Commands here: /dosh, /money, /buy' in td_c22
+assert 'Commands here: /clearwave, /dosh, /money, /buy' in td_c22
 
 # td_c23: the fallen rise again on the host's own clock. The first
 # resurrection waited for an EXISTINGPLAYER the client never sends - a
@@ -3199,7 +3201,7 @@ assert 'if(item->effect == TD_STORE_TURRET) {' in td_c24
 # the price is one however the word arrives: base and step by guns owned
 assert 'price = TD_TURRET_PRICE_BASE + TD_TURRET_PRICE_STEP * owned;' in td_c24
 # the seat's own words now name the builder's own gun
-assert 'Commands here: /dosh, /money, /buy, /turret' in td_c24
+assert 'Commands here: /clearwave, /dosh, /turret, /money, /buy' in td_c24
 # a stopped world stands the sentries down with it
 assert 'memset(td_turrets, 0, sizeof(td_turrets));' in td_c24
 
@@ -3987,3 +3989,106 @@ with tempfile.TemporaryDirectory() as d:
                     str(root / 'src/td_horde.c'), str(root / 'src/td_physics.c'),
                     '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+# td_c33: the wheel, served whole. The pie menu (extension 0x31) rides the
+# offer first - the page the wheel opens on every time it is opened - with
+# the teamplay word (48) beside it, and a fellow's VersionSend is answered
+# with the offer now, not silence: the guest seats are served their own.
+# The nine rings are the source's own, ring for ring and word for word:
+# the Tower Defense ring in every context, the pointing rings that carry
+# the aimed place for the %h of the client's own, the words sent to
+# no-one in particular, the warnings and the asking sent to the player
+# under the crosshair alone (%p), and the taunt sent to the whole server.
+# The slices land as chat lines the client sends: /pm answers to the one
+# player alone, /pingmark is parsed back into a ping the colour of the
+# team that said it - a second between the marks whatever said them - and
+# the client's own ping word is relayed the same way. /clearwave sweeps
+# the standing wave out; the score book the word fouls in the source has
+# no page here yet, the divergence taken on purpose.
+td_c33 = (root / 'src/td_server.c').read_text()
+assert '#define TD_EXT_PIEMENU_ID 0x31' in td_c33
+assert '#define TD_EXT_TEAMPLAY_ID 48' in td_c33
+assert '#define TD_PACKET_PIEMENU_ID 0x71' in td_c33
+assert '#define TD_PACKET_TEAMPLAY_ID 112' in td_c33
+assert 'TD_PIE_WORLD (TD_PIE_BLOCK | TD_PIE_SKY)' in td_c33
+assert 'TD_PIE_PLAYER (TD_PIE_TEAMMATE | TD_PIE_ENEMY)' in td_c33
+assert 'static const td_pie_ring_def td_pie_rings[] = {' in td_c33
+assert td_c33.count('td_pie_ring_def') == 4  # the type's opening and close, the rings themselves, the pointer walk
+assert td_c33.count('td_pie_slice_def') == 3  # the slice's type, its field and its array
+assert '{"/turret1", "Turret 1", "buys a tier 1 sentry", 0}' in td_c33
+assert '{"/turretremove", "Take down", "takes down your sentries", 0}' in td_c33
+assert '{"/clearwave", "Clear wave",' in td_c33
+assert '"Deactivates score tracking for this run", 0}' in td_c33
+assert '{"/tips", "Tips", "raises the mode\'s own page", 0}' in td_c33
+assert td_c33.count('"/pingmark %h Enemy Here!", "Enemy Here!", "", 0}') == 2  # the ground and the player rings
+assert '{"/pm %p Above You!", "Above You!", "", 0}' in td_c33
+assert '{"/pm %p Help Me Build", "Help Me Build", "", 0}' in td_c33
+assert td_c33.count('{"Affirmative", "", "", 0}') == 1  # the words sent to no-one: plain chat
+assert '{"I See You", "", "", 1}' in td_c33  # the taunt rides the whole server
+assert '{"Say Goodbye", "", "", 1}' in td_c33
+# the wire: a 0xFF says UTF-8, the bytes and the NUL end them; the client
+# takes the menu whole or refuses it whole
+assert 'buf[(*pos)++] = 0xFF;' in td_c33
+assert 'buf[pos++] = TD_PACKET_PIEMENU_ID;' in td_c33
+assert 'buf[pos++] = 0; /* the Menu sub packet */' in td_c33
+assert 'buf[pos++] = ring->contexts;' in td_c33
+assert 'buf[pos++] = (unsigned char)(ring->slices[i].global ? 1 : 0);' in td_c33
+assert 'td_send_seat(seat, buf, pos);' in td_c33
+# the teamplay word's own setting: the whole of the features, the north
+# toward y = 0
+assert 'cfg[2] = 1 | 2 | 4; /* team ESP, pings, compass */' in td_c33
+assert 'td_put_f32le(cfg + 7, -1.0F);' in td_c33
+# the offer and the claims, host and guest alike
+assert td_c33.count('case PACKET_VERSIONSEND_ID:') == 2  # host and guest: each seat is offered its own
+assert 'offer[1] = 4;' in td_c33
+assert 'offer[2] = TD_EXT_PIEMENU_ID;' in td_c33
+assert 'offer[4] = TD_EXT_TEAMPLAY_ID;' in td_c33
+assert td_c33.count('case TD_PACKET_TEAMPLAY_ID:') == 2  # the relay word, both roads
+assert 'td_seat_ext_pie[seat] = 1;' in td_c33
+assert 'td_seat_ext_teamplay[seat] = 1;' in td_c33
+assert 'td_seat_ext_outfit[seat] = 1;' in td_c33
+assert 'td_ext_pie = 1;' in td_c33
+assert 'td_ext_teamplay = 1;' in td_c33
+assert td_c33.count('td_ext_outfit = 1;') == 2  # the host's claim and the latecomer's catch-up
+assert 'td_send_teamplay_config(0);' in td_c33
+assert 'td_send_teamplay_config(seat);' in td_c33
+assert 'td_send_pie_menu(0);' in td_c33
+assert 'td_send_pie_menu(seat);' in td_c33
+# the latecomer sees the true faces of the wave in progress
+assert 'outfit[2] = (unsigned char)td_zombies[k].id;' in td_c33
+assert 'outfit[3] = TD_OUTFIT_ZOMBIE;' in td_c33
+# the team the fellow sits on, kept for the ping's colour and the relay's ear
+assert 'td_seat_team[seat] = data[2] > 1 ? TD_TEAM_SPECTATOR : data[2];' in td_c33
+# /pm: the words to the one player alone, the sender's own name on them
+assert 'static void td_pm_command(int seat, const unsigned char* data, size_t len) {' in td_c33
+assert 'td_send_seat_chat(seat, "No such player to tell.");' in td_c33
+assert 'buf[pos++] = 1; /* the team read, to the one alone */' in td_c33
+assert 'td_send_seat(dest, buf, pos);' in td_c33
+assert 'td_pm_command(seat, data, len);' in td_c33
+assert 'td_pm_command(0, data, len);' in td_c33
+# /pingmark: the numbers the client filled in, the words the wheel drew
+assert 'static void td_pingmark_command(int seat, const unsigned char* data, size_t len) {' in td_c33
+assert 'td_send_seat_chat(seat, "usage: /pingmark x y z <what to say>");' in td_c33
+assert 'buf[pos++] = 1 | 2; /* in the world and on the minimap */' in td_c33
+assert td_c33.count('buf[pos++] = team == 0 ? 0x70 : 0xE0;') == 2  # the word and the relay, one colour a team
+assert td_c33.count('td_seat_last_ping[seat] = td_world_time;') == 2  # the pace whatever said them
+assert 'td_pingmark_command(seat, data, len);' in td_c33
+assert 'td_pingmark_command(0, data, len);' in td_c33
+# the client's own ping word: relayed, the sender filled in by the table
+assert 'static void td_teamplay_relay(int seat, const unsigned char* data, size_t len) {' in td_c33
+assert 'memcpy(v, data + 3, sizeof(v));' in td_c33
+assert 'reason = data + 24;' in td_c33
+# /clearwave: the cheat word, both roads
+assert td_c33.count('td_clear_wave_host();') == 3  # the safety net and the two command roads
+assert 'strcmp(line, "/clearwave") == 0' in td_c33
+assert 'Commands here: /clearwave, /dosh, /turret, /money, /buy' in td_c33
+assert 'Commands here: /clearwave, /dosh, /money, /buy' in td_c33
+# the wheel's word and the ping's clock stand down with the seats they rode in on
+assert 'memset(td_seat_ext_pie, 0, sizeof(td_seat_ext_pie));' in td_c33
+assert 'memset(td_seat_ext_teamplay, 0, sizeof(td_seat_ext_teamplay));' in td_c33
+assert 'memset(td_seat_team, 0, sizeof(td_seat_team));' in td_c33
+assert 'memset(td_seat_last_ping, 0, sizeof(td_seat_last_ping));' in td_c33
+assert 'td_seat_ext_pie[seat] = 0;' in td_c33
+assert 'td_seat_last_ping[0] = 0.0;' in td_c33
+
+print('Pie menu and teamplay pins passed')
