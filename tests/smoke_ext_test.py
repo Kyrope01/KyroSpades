@@ -1903,7 +1903,9 @@ assert 'smoke_ext_intro_intercept_chat(text)) return;' in network_c2
 cmake5 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_intro.c' in cmake5
 dev3 = (root / 'dev.sh').read_text()
-assert 'STORE_ASSETS' in dev3 and 'resources/TowerDefense/store' in dev3 and 'intro.txt' in dev3
+assert 'STORE_ASSETS' not in dev3 and 'store_src' not in dev3
+assert (root / 'resources/TowerDefense/store/intro.txt').exists()
+assert (root / 'resources/TowerDefense/store/items.txt').exists()
 gitignore2 = (root / '.gitignore').read_text()
 assert 'resources/TowerDefense/' not in gitignore2
 
@@ -2542,7 +2544,9 @@ assert 'TURRET_ASSETS' not in dev4 and 'SKIN_ASSETS' not in dev4 and 'MODS_ASSET
 assert 'sounds_dir="resources/TowerDefense/wav"' in dev4 and 'FireTurretMG*.wav' in dev4
 assert 'resources/TowerDefense/wav/Turrets/*.wav' in dev4
 assert 'rm -rf resources/TowerDefense/wav/Turrets' in dev4
-assert 'resources/TowerDefense/store' in dev4
+assert 'resources/TowerDefense/store' not in dev4
+assert (root / 'resources/TowerDefense/store/intro.txt').exists()
+assert (root / 'resources/TowerDefense/store/items.txt').exists()
 assert 'cp -rf "resources/TowerDefense" "build/KyroSpades/"' in dev4
 assert (root / 'resources/TowerDefense/kv6/Turrets/TurretBaseMG.kv6').exists()
 assert (root / 'resources/TowerDefense/kv6/Player/ZombieGrunt1/Head.kv6').exists()

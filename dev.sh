@@ -27,26 +27,9 @@ rm -rf "resources/kv6/turrets" "resources/kv6/player_custom" "resources/store" \
        "build/KyroSpades/TowerDefense/Models"
 
 # The mode's whole asset tree rides the repo: the turret models, the
-# outfit models, the weapon mods and the sounds all stand in
-# resources/TowerDefense, kept there directly - nothing is copied in
-# from a checkout any more. The store's texts are the one word still
-# borrowed from the local XRSpades checkout; STORE_ASSETS overrides
-# the default path.
-echo "==> store texts"
-store_src="${STORE_ASSETS:-/c/Ace_of_Spades/ZEROSPADES/Seriuspadesx/Resources/TowerDefense/Store}"
-store_dir="resources/TowerDefense/store"
-if [ -f "$store_src/intro.txt" ]; then
-        mkdir -p "$store_dir"
-        for f in intro.txt items.txt; do
-                if [ -f "$store_src/$f" ]; then
-                        cp -f "$store_src/$f" "$store_dir/$f"
-                fi
-        done
-        echo "store texts copied from $store_src"
-else
-        echo "!! no store texts under $store_src" >&2
-        echo "!! set STORE_ASSETS or the mode intro stays hidden" >&2
-fi
+# outfit models, the weapon mods, the sounds and the store's texts
+# all stand in resources/TowerDefense, kept there directly - nothing
+# is copied in from a checkout any more.
 
 # The mode's own sounds: every wav the mode ships lives in the one
 # common folder, boss samples and turret voices alike; the stock

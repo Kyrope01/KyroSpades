@@ -1,0 +1,50 @@
+# The Tower Defense mode presentation: the mechanics and the
+# special zombies, as the page shows them. Plain lines, a blank line
+# between blocks, '#' comment lines passed over. The boss keeps its
+# surprise: the page shows it as a black card.
+
+TOWER DEFENSE
+
+Defend the core against escalating waves of zombies.
+Preview their path, build a maze, beware of enclosing them as they will dig to progress when needed.
+20 seconds build time before each wave, make the most out of it.
+
+Blocks and ammo are unlimited. Visit the core for a health and grenade refill.
+Earn Zedcreds by defeating zombies, and spend them in the store: press middle-mouse button when looking at the core (short range).
+Place down turrets and upgrade them by aiming at a block and pressing middle-mouse button.
+
+
+THE HORDE
+
+Grunt (white) - The horde's main zombies. Weak and dumb, but don't get in their path.
+
+Tank (blue) - An armored grunt that walks in front of the base grunts and shields them from damage.
+
+Spitter (green) - Hunts the player and attacks from range using acid projectiles. These can destroy the maze walls and turrets if they land on them.
+
+Leaper (red) - Hunts for the player and pounces at them. Leaps around a few times before going for the attack, so watch the rooftops and your back.
+
+Breaker (yellow) - This one will walk among the horde until it goes directly for the core, digging towards it in a straight line. Beware as the horde will also take the shortcut.
+
+Healer (purple) - It follows the horde from behind, and heals the most damaged zombie in range. Don't let it get close to a Tank.
+
+Boomer (orange) - This one will follow the horde path unless a player is at close range, in which case they will hunt them. They explode after a few seconds of blinking, destroying blocks around them.
+
+[REDACTED] - [REDACTED] by holding until wave 20 [REDACTED]. [REDACTED] powers from the horde [REDACTED] highly aggressive [REDACTED].
+
+HELP
+
+List of commands:
+
+/help: displays the list of available commands
+/va: map advance
+/money: displays the current Zedcred count
+/turret1-3: place down or upgrade a turret on the block in range
+/difficulty: 3 settings: easy, normal, hard
+/boss: spawns a boss (debug)
+/dosh ###: gives ### Zedcreds. Prevents tracking of the score for this run.
+/clearwave (prevents score logging): Clears the remaining zombies, cancels defeat and starts the next wave. Prevents tracking of the score for this run.
+/core x,y: Repositions the core (debug).
+/buy: displays the store content (debug).
+
+Good luck, have fun, and feedback is welcome!
