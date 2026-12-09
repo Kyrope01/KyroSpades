@@ -3237,7 +3237,8 @@ assert ('const unsigned char asked =\n'
         '\t\t\t\t\tdata[2] > 1 ? TD_TEAM_SPECTATOR : data[2];') in td_c26
 assert 'if(asked == td_player.team)' in td_c26
 assert 'const int bench = td_player.team == TD_TEAM_SPECTATOR;' in td_c26
-assert 'if(!bench && td_core_valid) {' in td_c26
+assert ('if(!bench && td_core_valid)\n'
+        '\t\ttd_defender_spawn(&x, &y, &z);') in td_c26
 assert ('if(bench) {\n'
         '\t\ttd_player.alive = 0;') in td_c26
 assert ('td_player.alive = 0;\n'
