@@ -1067,15 +1067,6 @@ static void td_spawn_player(void) {
 		z = (float)td_core_top_z - 1.0F;
 	}
 
-	/* the seat's own standing word starts where the table sees it
-	   sit down, so the teeth read the seat from its first breath,
-	   and the fall starts whole */
-	td_seat_pos[seat][0] = x;
-	td_seat_pos[seat][1] = y;
-	td_seat_pos[seat][2] = z;
-	td_seat_pos_known[seat] = 1;
-	td_seat_hp[seat] = 100;
-
 	color[0] = PACKET_SETCOLOR_ID;
 	color[1] = 0;
 	color[2] = td_player.blue;
@@ -3852,6 +3843,16 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 		y = (float)by + 0.5F;
 		z = (float)td_core_top_z - 1.0F;
 	}
+
+	/* the seat's own standing word starts where the table sees it
+	   sit down, so the teeth read the seat from its first breath,
+	   and the fall starts whole */
+	td_seat_pos[seat][0] = x;
+	td_seat_pos[seat][1] = y;
+	td_seat_pos[seat][2] = z;
+	td_seat_pos_known[seat] = 1;
+	td_seat_hp[seat] = 100;
+
 	color[0] = PACKET_SETCOLOR_ID;
 	color[1] = (unsigned char)seat;
 	color[2] = td_seat_blue[seat];

@@ -3368,7 +3368,11 @@ assert 'static void td_seat_bite(int seat, td_zombie* z)' in td_c30
 assert 'td_seat_hp[seat] -= 34;' in td_c30
 assert 'td_seat_bite(seat, p);' in td_c30
 assert 'kill[1] = (unsigned char)seat;' in td_c30
-assert 'td_seat_hp[seat] = 100;' in td_c30  # the fall starts whole at the spawn
+assert td_c30.count('td_seat_hp[seat] = 100;') == 1  # the fall starts whole, once
+# the seed sits in td_spawn_guest, not the host's own spawn: the
+# guest's colour line names the seat, the host's names zero, and the
+# CI broke the day the seed landed on the wrong one
+assert 'td_seat_hp[seat] = 100;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
 assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 2  # the host's and the seat's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept
