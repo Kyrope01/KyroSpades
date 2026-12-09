@@ -3617,3 +3617,298 @@ with tempfile.TemporaryDirectory() as d:
                     str(root / 'src/td_horde.c'), str(root / 'src/td_physics.c'),
                     '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+# td_c32: the reading walks the fronts the wave itself opens. The source's
+# ranked_corner hands the named pool's own lot out first, the drawn order
+# kept between the drawn - the scout's rank alone paints the ways in from
+# fronts the wave never opens, the shortest sites camped on every wave
+# while the drawn take their turn.
+td_c32 = (root / 'src/td_horde.c').read_text()
+assert td_c32.count('int td_horde_ranked_corner(int rank) {') == 1
+assert td_c32.count('if(h_cfg.spawn_named && rank < h_lot_n)') == 1
+assert td_c32.count('return h_lot[rank];') == 1
+assert td_c32.index('if(h_cfg.spawn_named && rank < h_lot_n)') > td_c32.index('int td_horde_ranked_corner(int rank) {')
+assert td_c32.index('return h_lot[rank];') > td_c32.index('if(h_cfg.spawn_named && rank < h_lot_n)')
+assert td_c32.index('return h_lot[rank];') < td_c32.index('int td_horde_spawn_pool(void) {')
+
+# harness_c20: the trail's own chain, run headless. The server's real route
+# reading - the very functions the wire speaks - is lifted verbatim out of
+# td_server.c at run time and set against the real horde module on the
+# harness c19 plain. The reading is driven the way the host drives it: the
+# prep's ways in said whole, a reading that has not changed not said again
+# until the set's refresh comes due, the wave's read from the pack's own
+# head, the intermission's from the anchors, the clear owed its empty
+# paths, and a named map's ways in painted on the very fronts the wave
+# walks.
+td_c20_server = (root / 'src/td_server.c').read_text()
+assert td_c20_server.count('/* the ways in: trails as paths') == 1
+assert td_c20_server.count("/* the horde's own tick: the phases said") == 1
+trail_block = td_c20_server[
+    td_c20_server.rindex('/*', 0, td_c20_server.index('/* the ways in: trails as paths')):
+    td_c20_server.rindex('/*', 0, td_c20_server.index("/* the horde's own tick: the phases said"))]
+assert 'static int td_compress_waypoints(' in trail_block
+assert 'static void td_write_path(' in trail_block
+assert 'static void td_route_reading(' in trail_block
+assert 'static void td_clear_trails(' in trail_block
+
+harness_c20_head = r'''
+/* The trail's own chain, run headless: the server's real route reading,
+   lifted verbatim out of td_server.c, against the real horde module on
+   the harness c19 plain. The wire is captured whole, the phases driven
+   the way the host drives them. */
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "td_horde.h"
+
+#define SMOKE_PACKET_ID 0x7F
+#define SMOKE_SUB_PATH 2
+#define TD_TRAIL_MAX 255
+#define TD_ZOMBIE_MAX 250
+
+typedef struct {
+    int x, y, z;
+} td_trail_point;
+
+/* the server's own state the reading reads */
+static int td_core_x = 256, td_core_y = 256;
+static double td_world_time = 0.1;
+static double td_trail_resend_next = 0.0;
+static int td_trail_sent_any[TD_H_SITES];
+static td_trail_point td_trail_sent[TD_H_SITES][TD_TRAIL_MAX];
+static int td_trail_sent_n[TD_H_SITES];
+static const uint32_t td_front_colour[TD_H_SITES] = {
+    0xFF8000, 0xFF38B8, 0x3098FF, 0xFFE530, 0xFF2828,
+    0x40FF40, 0x00F0E8, 0xB050FF, 0xC8FF40, 0x20D0A0
+};
+
+/* the roster the walking reading scans */
+typedef struct {
+    float x, y, z;
+} td_vec3;
+typedef struct {
+    td_vec3 pos;
+    int airborne;
+} td_body;
+typedef struct {
+    int used, alive, ahead_id, spawn_corner;
+    td_body body;
+} td_zombie;
+static td_zombie td_zombies[TD_ZOMBIE_MAX];
+
+/* the wire, captured whole */
+#define CAP_MAX 64
+#define CAP_LEN 1024
+static unsigned char cap[CAP_MAX][CAP_LEN];
+static size_t cap_len[CAP_MAX];
+static int cap_n = 0;
+
+static void td_send_raw(const unsigned char* data, size_t len) {
+    if(!data || len < 7 || len > CAP_LEN || cap_n >= CAP_MAX)
+        return;
+    if(data[0] != SMOKE_PACKET_ID || data[1] != SMOKE_SUB_PATH)
+        return;
+    memcpy(cap[cap_n], data, len);
+    cap_len[cap_n] = len;
+    ++cap_n;
+}
+
+static void td_put_u16le(unsigned char* out, unsigned v) {
+    out[0] = (unsigned char)(v & 0xFFu);
+    out[1] = (unsigned char)((v >> 8) & 0xFFu);
+}
+
+static int cap_full(void) {
+    int n = 0;
+    for(int k = 0; k < cap_n; ++k)
+        if(cap_len[k] >= 7 && cap[k][6] > 0)
+            ++n;
+    return n;
+}
+
+static int cap_empty(void) {
+    int n = 0;
+    for(int k = 0; k < cap_n; ++k)
+        if(cap_len[k] == 7 && cap[k][6] == 0)
+            ++n;
+    return n;
+}
+
+static int cap_corner(int k) {
+    return (k >= 0 && k < cap_n && cap_len[k] >= 7) ? cap[k][2] : -1;
+}
+
+static int cap_first_x(int k) {
+    return cap[k][7] | (cap[k][8] << 8);
+}
+
+static int cap_first_y(int k) {
+    return cap[k][9] | (cap[k][10] << 8);
+}
+
+/* the plain the harness c19 stands on */
+static int load_column(void* ctx, int x, int y, uint64_t* out) {
+    uint64_t col = 0xFULL << 60;
+    (void)ctx;
+    if(x == 256 && y == 256)
+        col |= 0x3ULL << 58;
+    if(x == 257 && y == 256)
+        col |= 1ULL << 59;
+    *out = col;
+    return 1;
+}
+'''
+
+harness_c20_main = r'''
+int main(void) {
+    td_horde_config cfg;
+    td_horde_spawn_at due[TD_H_MAX_ZOMBIES];
+    int got = 0, guard = 0, i;
+    double at;
+
+    /* the unnamed plain: the prep's ways in said whole */
+    td_horde_config_default(&cfg);
+    cfg.core_x = 256;
+    cfg.core_y = 256;
+    cfg.core_top_z = 58;
+    assert(td_horde_start(&cfg, load_column, NULL) == 1);
+    td_horde_restart(0.0);
+    td_horde_tick(0.1);
+    assert(td_horde_phase() == TD_HORDE_PREP);
+    assert(td_horde_fronts(td_horde_wave() + 1) == 1);
+    cap_n = 0;
+    td_route_reading(td_horde_wave() + 1, 0);
+    assert(cap_n == 1);
+    assert(cap_full() == 1 && cap_empty() == 0);
+    assert(cap_corner(0) == td_horde_ranked_corner(0));
+    {
+        int ax, ay;
+        assert(td_horde_corner_anchor(cap_corner(0), &ax, &ay) == 1);
+    }
+
+    /* a reading that has not changed is not said again until the
+       set's refresh comes due */
+    {
+        int sent = cap_n;
+        td_route_reading(td_horde_wave() + 1, 0);
+        assert(cap_n == sent);
+        td_world_time = 10.0;
+        td_route_reading(td_horde_wave() + 1, 0);
+        assert(cap_n == sent + 1 && cap_full() == sent + 1);
+    }
+
+    /* the wave walks: read from the pack's own head */
+    at = cfg.prep_seconds + 0.05;
+    td_horde_tick(at);
+    assert(td_horde_phase() == TD_HORDE_WAVE);
+    assert(td_horde_wave() == 1);
+    while(got < 5 && guard < 200) {
+        ++guard;
+        at += 0.25;
+        td_horde_tick(at);
+        got += td_horde_take_due(due + got, TD_H_MAX_ZOMBIES - got, at);
+    }
+    assert(guard <= 200);
+    assert(got == 5);
+    assert(td_horde_up() == 5);
+    for(i = 0; i < got; ++i)
+        assert(due[i].corner == td_horde_ranked_corner(0));
+    td_zombies[0].used = 1;
+    td_zombies[0].alive = 1;
+    td_zombies[0].ahead_id = -1;
+    td_zombies[0].spawn_corner = due[0].corner;
+    td_zombies[0].body.airborne = 0;
+    td_zombies[0].body.pos.x = (float)due[0].x + 0.5f;
+    td_zombies[0].body.pos.y = (float)due[0].y + 0.5f;
+    td_zombies[0].body.pos.z = 57.75f; /* the plain's floor: 60 less 2.25 */
+    cap_n = 0;
+    td_route_reading(td_horde_wave(), 1);
+    assert(cap_n == 1 && cap_full() == 1);
+    assert(cap_corner(0) == due[0].corner);
+    /* the way read from where the pack stands, the head's own print */
+    assert(cap_first_x(0) == due[0].x && cap_first_y(0) == due[0].y);
+
+    /* the intermission's ways in, read from the anchors again */
+    for(i = 0; i < got; ++i)
+        td_horde_on_zombie_killed();
+    assert(td_horde_up() == 0);
+    assert(td_horde_wave_cleared() == 1);
+    td_horde_tick(at + 0.1);
+    assert(td_horde_phase() == TD_HORDE_INTERMISSION);
+    assert(td_horde_fronts(td_horde_wave() + 1) == 2);
+    cap_n = 0;
+    td_route_reading(td_horde_wave() + 1, 0);
+    assert(cap_full() == 2 && cap_empty() == 0);
+    assert(cap_corner(0) == td_horde_ranked_corner(0));
+    assert(cap_corner(1) == td_horde_ranked_corner(1));
+
+    /* the clear owed its empty paths, and a cleared way re-said whole */
+    cap_n = 0;
+    td_clear_trails();
+    assert(cap_empty() == 2 && cap_full() == 0);
+    cap_n = 0;
+    td_route_reading(td_horde_wave() + 1, 0);
+    assert(cap_full() == 2);
+    td_horde_stop();
+
+    /* the named map: the ways in painted on the fronts the wave walks.
+       The slice's own slate is wiped first - the second world's ways
+       are owed nothing of the first. */
+    memset(td_trail_sent_any, 0, sizeof td_trail_sent_any);
+    memset(td_trail_sent_n, 0, sizeof td_trail_sent_n);
+    memset(td_trail_sent, 0, sizeof td_trail_sent);
+    td_trail_resend_next = 0.0;
+    td_world_time = 0.1;
+    td_horde_config_default(&cfg);
+    cfg.core_x = 256;
+    cfg.core_y = 256;
+    cfg.core_top_z = 58;
+    cfg.spawn_x[0] = 60;  cfg.spawn_y[0] = 60;  cfg.spawn_z[0] = 60;
+    cfg.spawn_x[1] = 452; cfg.spawn_y[1] = 452; cfg.spawn_z[1] = 60;
+    cfg.spawn_named = 1;
+    cfg.spawn_count = 2;
+    cfg.spawn_point_cap = 2;
+    assert(td_horde_start(&cfg, load_column, NULL) == 1);
+    td_horde_restart(0.0);
+    td_horde_tick(0.1);
+    assert(td_horde_phase() == TD_HORDE_PREP);
+    assert(td_horde_fronts(td_horde_wave() + 1) == 1);
+    cap_n = 0;
+    td_route_reading(td_horde_wave() + 1, 0);
+    assert(cap_n == 1 && cap_full() == 1 && cap_empty() == 0);
+    assert(cap_corner(0) == td_horde_ranked_corner(0));
+    at = cfg.prep_seconds + 0.05;
+    td_horde_tick(at);
+    assert(td_horde_phase() == TD_HORDE_WAVE);
+    got = 0;
+    guard = 0;
+    while(got < 5 && guard < 200) {
+        ++guard;
+        at += 0.25;
+        td_horde_tick(at);
+        got += td_horde_take_due(due + got, TD_H_MAX_ZOMBIES - got, at);
+    }
+    assert(guard <= 200);
+    assert(got == 5);
+    for(i = 0; i < got; ++i)
+        assert(due[i].corner == cap_corner(0));
+    td_horde_stop();
+
+    puts("Trail route reading tests passed");
+    return 0;
+}
+'''
+
+harness_c20 = harness_c20_head + trail_block + harness_c20_main
+
+with tempfile.TemporaryDirectory() as d:
+    c = Path(d) / 'trail_test.c'
+    exe = Path(d) / 'trail_test'
+    c.write_text(harness_c20)
+    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(root / 'src'), str(c),
+                    str(root / 'src/td_horde.c'), str(root / 'src/td_physics.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

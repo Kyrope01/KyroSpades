@@ -1604,6 +1604,12 @@ int td_horde_fronts(int wave) {
 int td_horde_ranked_corner(int rank) {
 	if(rank < 0 || rank >= TD_H_SITES)
 		return -1;
+	/* a named pool's fronts are drawn by lot: the reading walks the
+	   fronts the wave itself opens, the drawn in their drawn order -
+	   the scout's rank alone would paint the ways in from fronts the
+	   wave never opens */
+	if(h_cfg.spawn_named && rank < h_lot_n)
+		return h_lot[rank];
 	return h_rank[rank];
 }
 
