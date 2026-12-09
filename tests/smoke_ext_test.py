@@ -3294,7 +3294,7 @@ assert 'td_handle_packet(seat, event.packet->data,' in td_c28
 assert 'static void td_handle_guest(int seat, const unsigned char* data, size_t len) {' in td_c28
 assert 'static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {' in td_c28
 assert 'enet_peer_reset(event.peer);' in td_c28
-assert 'if(td_seat_others())' in td_c28
+assert 'if(len >= 2 && td_seat_others())' in td_c28  # the grenade relay; the raw step relays are gone, the world update says the steps
 assert 'plain talk rides on to the rest of the table' in td_c28
 assert 'td_relay_others_unreliable(seat, data, len);' in td_c28
 assert "the rest of a fellow's word waits for its own stone" in td_c28
@@ -3340,6 +3340,46 @@ assert 'int* purse = seat ? &td_seat_zc[seat] : &td_zc;' in td_c29
 # the old host-wide sent state is gone
 assert 'td_store_resend_next' not in td_c29
 assert 'td_store_sent_' not in td_c29
+
+# td_c30: the teeth know the guests, coop stone B2. A seat's own step
+# reports are the server's only map of where a fellow stands, the bite
+# that empties one is told to the whole table, the world update says
+# every seat at its own id, and a seat that stands up leaves the field
+# instead of lingering at its last step.
+td_c30 = (root / 'src/td_server.c').read_text()
+# the seat's own body, as far as the server ever knows it
+assert 'static int td_seat_hp[TD_COOP_MAX];' in td_c30
+assert 'static float td_seat_pos[TD_COOP_MAX][3];' in td_c30
+assert 'static float td_seat_ori[TD_COOP_MAX][3];' in td_c30
+assert 'static int td_seat_pos_known[TD_COOP_MAX];' in td_c30
+# the seats hold the ids under the walkers' own first, or the build breaks
+assert 'td_seat_ids_below_zombies[TD_COOP_MAX <= TD_ZOMBIE_ID_FIRST ? 1 : -1]' in td_c30
+# the step and the view are read for the seat, never relayed raw:
+# this fork's raw step carries no seat id, and another's client
+# would take it for its own correction
+assert 'memcpy(v, data + 1, sizeof(v));' in td_c30
+assert td_c30.count('td_seat_pos_known[seat] = 1;') == 2  # the spawn seed and the step
+assert td_c30.count('td_seat_pos_known[seat] = 0;') == 1  # the seat's close
+assert "the step itself, unreliable as the walkers' own" not in td_c30
+assert "the host's own step, told to the rest of the table" not in td_c30
+assert 'td_relay_others_unreliable(seat, data, len);' in td_c30  # the trigger word stays
+# the teeth try every seated fellow
+assert 'static void td_seat_bite(int seat, td_zombie* z)' in td_c30
+assert 'td_seat_hp[seat] -= 34;' in td_c30
+assert 'td_seat_bite(seat, p);' in td_c30
+assert 'kill[1] = (unsigned char)seat;' in td_c30
+assert 'td_seat_hp[seat] = 100;' in td_c30  # the fall starts whole at the spawn
+assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 2  # the host's and the seat's
+# the world update says every seat at its own id: the walkers' first
+# id stays four, the seats below it, the wire's own order kept
+assert 'static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];' in td_c30
+assert 'const int here = seat == 0' in td_c30
+assert 'td_put_vec3(buf + pos, td_seat_pos[seat][0],' in td_c30
+# the seat that stands up leaves the field
+assert 'left[0] = PACKET_PLAYERLEFT_ID;' in td_c30
+# the world's end clears the seats' bodies too
+assert 'memset(td_seat_hp, 0, sizeof(td_seat_hp));' in td_c30
+assert 'memset(td_seat_pos, 0, sizeof(td_seat_pos));' in td_c30
 
 # hud_c17: the Join spends its word. The field takes a host's own
 # address - dotted, packed into the integer the aos:// link speaks, or

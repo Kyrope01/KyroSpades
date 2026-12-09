@@ -385,6 +385,17 @@ static int td_store_seat_sent_zc[TD_COOP_MAX],
            td_store_seat_sent_grenades[TD_COOP_MAX],
            td_store_seat_sent_blocks[TD_COOP_MAX];
 static unsigned char td_store_seat_sent_level[TD_COOP_MAX][TD_STORE_ITEMS];
+
+/* A fellow's own standing word: the step reports the teeth read and
+   the world update says, the view it looks with, the hurt the teeth
+   leave. The seats hold the ids under the walkers' own first, the
+   wire's own promise, and the build breaks the day it stops
+   holding. */
+typedef char td_seat_ids_below_zombies[TD_COOP_MAX <= TD_ZOMBIE_ID_FIRST ? 1 : -1];
+static int td_seat_hp[TD_COOP_MAX];
+static float td_seat_pos[TD_COOP_MAX][3];
+static float td_seat_ori[TD_COOP_MAX][3];
+static int td_seat_pos_known[TD_COOP_MAX];
 static pthread_t td_thread;
 static volatile int td_running = 0;
 
@@ -1056,6 +1067,15 @@ static void td_spawn_player(void) {
 		z = (float)td_core_top_z - 1.0F;
 	}
 
+	/* the seat's own standing word starts where the table sees it
+	   sit down, so the teeth read the seat from its first breath,
+	   and the fall starts whole */
+	td_seat_pos[seat][0] = x;
+	td_seat_pos[seat][1] = y;
+	td_seat_pos[seat][2] = z;
+	td_seat_pos_known[seat] = 1;
+	td_seat_hp[seat] = 100;
+
 	color[0] = PACKET_SETCOLOR_ID;
 	color[1] = 0;
 	color[2] = td_player.blue;
@@ -1326,6 +1346,33 @@ static void td_kill_player(int killer_id, int kill_type) {
 	/* the seat rises again on the host's own clock, the reference's
 	   own way: the client counts the coin, the server keeps the word */
 	td_respawn_at = td_world_time + TD_RESPAWN_SECONDS;
+}
+
+/* A fellow's own hurts: the same teeth the host feels, told to that
+   seat's HUD alone; the bite that empties it is told to the whole
+   table, and the seat's own client counts its coin and sits back
+   down with its own EXISTINGPLAYER. */
+static void td_seat_bite(int seat, td_zombie* z) {
+	unsigned char buf[1 + 1 + 1 + 12];
+	td_seat_hp[seat] -= 34;
+	if(td_seat_hp[seat] <= 0) {
+		unsigned char kill[5];
+		td_seat_alive[seat] = 0;
+		td_seat_hp[seat] = 0;
+		kill[0] = PACKET_KILLACTION_ID;
+		kill[1] = (unsigned char)seat;
+		kill[2] = (unsigned char)z->id;
+		kill[3] = TD_KILL_MELEE;
+		kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+		td_send_raw(kill, sizeof(kill));
+		td_flush();
+		return;
+	}
+	buf[0] = PACKET_SETHP_ID;
+	buf[1] = (unsigned char)td_seat_hp[seat];
+	buf[2] = 1;
+	td_put_vec3(buf + 3, z->body.pos.x, z->body.pos.y, z->body.pos.z);
+	td_send_seat(seat, buf, sizeof(buf));
 }
 
 /* The fallen keep their slot a moment so their fall is seen, then
@@ -1917,6 +1964,25 @@ static void td_zombie_bite(td_zombie* p) {
 		if(dx * dx + dy * dy + dz * dz <= 3.0F * 3.0F) {
 			td_set_player_hp(td_player.hp - 34, TD_KILL_MELEE,
 			                 p->body.pos.x, p->body.pos.y, p->body.pos.z);
+			bit = 1;
+		}
+	}
+	if(!bit) {
+		/* the teeth try every seated fellow too: their own step
+		   reports are the only word of where they stand, and
+		   that word is enough for the teeth */
+		int seat;
+		for(seat = 1; seat < TD_COOP_MAX; ++seat) {
+			float dx, dy, dz;
+			if(!td_seats[seat] || !td_seat_alive[seat]
+			   || !td_seat_pos_known[seat])
+				continue;
+			dx = td_seat_pos[seat][0] - p->body.pos.x;
+			dy = td_seat_pos[seat][1] - p->body.pos.y;
+			dz = td_seat_pos[seat][2] - p->body.pos.z;
+			if(dx * dx + dy * dy + dz * dz > 3.0F * 3.0F)
+				continue;
+			td_seat_bite(seat, p);
 			bit = 1;
 		}
 	}
@@ -3586,19 +3652,38 @@ static void td_horde_host_tick(void) {
    0 through 250, a slot a 24 bytes, the person's own seat zeroed for
    the client steps its own self. */
 static void td_world_update(void) {
-	static unsigned char buf[1 + 24 * (TD_ZOMBIE_MAX + 1)];
+	static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];
 	size_t pos = 0;
 	buf[pos++] = PACKET_WORLDUPDATE_ID;
-	/* the person: its own body between the reports, the slot the
-	   client steps itself with anyway */
-	if(td_player.spawned && td_player.alive) {
-		td_put_vec3(buf + pos, td_player.body.pos.x, td_player.body.pos.y, td_player.body.pos.z);
-		td_put_vec3(buf + pos + 12, td_player.body.ori.x, td_player.body.ori.y, td_player.body.ori.z);
-	} else {
-		td_put_vec3(buf + pos, 0.0F, 0.0F, 0.0F);
-		td_put_vec3(buf + pos + 12, 0.0F, 0.0F, 0.0F);
+	/* the table first, each seat at its own id: the wire's own
+	   order puts no seat's word on a walker and no walker's word
+	   on a seat. The host between its reports, a fellow at its
+	   own last said step */
+	{
+		int seat;
+		for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+			const int here = seat == 0
+				? (td_player.spawned && td_player.alive)
+				: (td_seats[seat] != NULL && td_seat_alive[seat]
+				   && td_seat_pos_known[seat]);
+			if(here) {
+				if(seat == 0) {
+					td_put_vec3(buf + pos, td_player.body.pos.x,
+					            td_player.body.pos.y, td_player.body.pos.z);
+					td_put_vec3(buf + pos + 12, td_player.body.ori.x,
+					            td_player.body.ori.y, td_player.body.ori.z);
+				} else {
+					td_put_vec3(buf + pos, td_seat_pos[seat][0],
+					            td_seat_pos[seat][1], td_seat_pos[seat][2]);
+					td_put_vec3(buf + pos + 12, td_seat_ori[seat][0],
+					            td_seat_ori[seat][1], td_seat_ori[seat][2]);
+				}
+			} else {
+				memset(buf + pos, 0, 24);
+			}
+			pos += 24;
+		}
 	}
-	pos += 24;
 	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
 		const td_zombie* z = &td_zombies[k];
 		if(z->used && z->alive) {
@@ -3875,9 +3960,37 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_relay_others_unreliable(seat, data, len);
 			break;
 		case PACKET_POSITIONDATA_ID:
+			/* the seat's own word of where it stands: the teeth's
+			   map and the world update's source. A raw step
+			   carries no seat in it, and told to another's
+			   client it would pass for that client's own
+			   correction - the world's word says the step, never
+			   a relay */
+			if(len >= 1 + 12) {
+				float v[3];
+				memcpy(v, data + 1, sizeof(v));
+				if(isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2])) {
+					td_seat_pos[seat][0] = v[0];
+					td_seat_pos[seat][1] = v[1];
+					td_seat_pos[seat][2] = v[2];
+					td_seat_pos_known[seat] = 1;
+				}
+			}
+			break;
 		case PACKET_ORIENTATIONDATA_ID:
-			/* the step itself, unreliable as the walkers' own */
-			td_relay_others_unreliable(seat, data, len);
+			/* the view the seat looks with, kept for the
+			   world's own word the same way */
+			if(len >= 1 + 12) {
+				float v[3];
+				float l;
+				memcpy(v, data + 1, sizeof(v));
+				l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+				if(isfinite(l) && l >= 1e-4f) {
+					td_seat_ori[seat][0] = v[0] / l;
+					td_seat_ori[seat][1] = v[1] / l;
+					td_seat_ori[seat][2] = v[2] / l;
+				}
+			}
 			break;
 		case PACKET_EXTINFO_ID: {
 			/* a fellow's claims: the smoke word this seat speaks
@@ -4112,17 +4225,14 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			break;
 		}
 		case PACKET_POSITIONDATA_ID:
+			/* the host's own step, the body the horde aims with:
+			   the fellows see it in the world's own word, not
+			   a raw relay their client would take for its
+			   own correction */
 			td_on_position(data + 1, len - 1);
-			/* the host's own step, told to the rest of the table:
-			   the body the horde aims with is the word the
-			   fellows see */
-			if(td_seat_others())
-				td_relay_others_unreliable(seat, data, len);
 			break;
 		case PACKET_ORIENTATIONDATA_ID:
 			td_on_orientation(data + 1, len - 1);
-			if(td_seat_others())
-				td_relay_others_unreliable(seat, data, len);
 			break;
 		case PACKET_INPUTDATA_ID: {
 			/* the person's own keys, the physics' own words */
@@ -4434,6 +4544,7 @@ static void* td_server_thread(void* arg) {
 				case ENET_EVENT_TYPE_DISCONNECT: {
 					int seat = td_seat_of(event.peer);
 					if(seat >= 0) {
+						unsigned char left[2];
 						td_seats[seat] = NULL;
 						td_seat_alive[seat] = 0;
 						if(seat == 0) {
@@ -4449,7 +4560,16 @@ static void* td_server_thread(void* arg) {
 							td_seat_ext_smoke[seat] = 0;
 							td_store_seat_sent_any[seat] = 0;
 							td_store_seat_resend[seat] = 0.0;
+							td_seat_hp[seat] = 0;
+							td_seat_pos_known[seat] = 0;
 						}
+						/* the table is told the seat stood up: the
+						   avatar leaves the field, it does not
+						   linger at its last step */
+						left[0] = PACKET_PLAYERLEFT_ID;
+						left[1] = (unsigned char)seat;
+						td_send_raw(left, sizeof(left));
+						td_flush();
 					}
 					break;
 				}
@@ -4537,6 +4657,10 @@ void td_server_stop(void) {
 		memset(td_seat_ext_smoke, 0, sizeof(td_seat_ext_smoke));
 		memset(td_store_seat_sent_any, 0, sizeof(td_store_seat_sent_any));
 		memset(td_store_seat_sent_level, 0, sizeof(td_store_seat_sent_level));
+		memset(td_seat_hp, 0, sizeof(td_seat_hp));
+		memset(td_seat_pos, 0, sizeof(td_seat_pos));
+		memset(td_seat_ori, 0, sizeof(td_seat_ori));
+		memset(td_seat_pos_known, 0, sizeof(td_seat_pos_known));
 		for(s = 0; s < TD_COOP_MAX; ++s) {
 			td_store_seat_resend[s] = 0.0;
 			td_store_seat_sent_zc[s] = td_store_seat_sent_wave[s] = td_store_seat_sent_phase[s] = -1;
