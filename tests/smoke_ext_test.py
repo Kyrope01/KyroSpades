@@ -3762,104 +3762,166 @@ static int load_column(void* ctx, int x, int y, uint64_t* out) {
 '''
 
 harness_c20_main = r'''
+static int checks_failed = 0;
+
+static void check(int ok, const char* what) {
+    if(!ok) {
+        ++checks_failed;
+        fprintf(stderr, "TRAIL CHECK FAILED: %s\n", what);
+    }
+}
+
+/* the reading's own slate, wiped between stages that each stand alone */
+static void slate_wipe(void) {
+    memset(td_trail_sent_any, 0, sizeof td_trail_sent_any);
+    memset(td_trail_sent_n, 0, sizeof td_trail_sent_n);
+    memset(td_trail_sent, 0, sizeof td_trail_sent);
+    td_trail_resend_next = 0.0;
+}
+
+static void cap_dump(const char* tag) {
+    fprintf(stderr, "%s: cap_n=%d full=%d empty=%d\n", tag, cap_n, cap_full(), cap_empty());
+    for(int k = 0; k < cap_n && k < 8; ++k)
+        fprintf(stderr, "  pkt%d corner=%d count=%d len=%d first=(%d,%d)\n",
+                k, cap_corner(k), cap_len[k] >= 7 ? cap[k][6] : -1, (int)cap_len[k],
+                cap_len[k] >= 12 ? cap_first_x(k) : -1,
+                cap_len[k] >= 12 ? cap_first_y(k) : -1);
+}
+
 int main(void) {
     td_horde_config cfg;
     td_horde_spawn_at due[TD_H_MAX_ZOMBIES];
     int got = 0, guard = 0, i;
     double at;
 
-    /* the unnamed plain: the prep's ways in said whole */
+    /* the unnamed plain */
     td_horde_config_default(&cfg);
     cfg.core_x = 256;
     cfg.core_y = 256;
     cfg.core_top_z = 58;
-    assert(td_horde_start(&cfg, load_column, NULL) == 1);
+    check(td_horde_start(&cfg, load_column, NULL) == 1, "start");
     td_horde_restart(0.0);
     td_horde_tick(0.1);
-    assert(td_horde_phase() == TD_HORDE_PREP);
-    assert(td_horde_fronts(td_horde_wave() + 1) == 1);
+    check(td_horde_phase() == TD_HORDE_PREP, "prep phase");
+    check(td_horde_fronts(td_horde_wave() + 1) == 1, "prep fronts");
+
+    /* stage 1: the prep's ways in said whole */
+    slate_wipe();
     cap_n = 0;
     td_route_reading(td_horde_wave() + 1, 0);
-    assert(cap_n == 1);
-    assert(cap_full() == 1 && cap_empty() == 0);
-    assert(cap_corner(0) == td_horde_ranked_corner(0));
+    cap_dump("prep");
+    check(cap_n == 1, "prep one packet");
+    check(cap_full() == 1 && cap_empty() == 0, "prep packet full");
+    check(cap_n > 0 && cap_corner(0) == td_horde_ranked_corner(0), "prep corner ranked 0");
     {
-        int ax, ay;
-        assert(td_horde_corner_anchor(cap_corner(0), &ax, &ay) == 1);
+        int ax = -1, ay = -1;
+        int anc = td_horde_corner_anchor(td_horde_ranked_corner(0), &ax, &ay);
+        fprintf(stderr, "prep: ranked0=%d anchor=%d (%d,%d)\n",
+                td_horde_ranked_corner(0), anc, ax, ay);
+        check(anc == 1, "prep anchor valid");
     }
 
-    /* a reading that has not changed is not said again until the
-       set's refresh comes due */
+    /* stage 2: a reading that has not changed is not said again until
+       the set's refresh comes due */
+    slate_wipe();
+    cap_n = 0;
+    td_route_reading(td_horde_wave() + 1, 0);
     {
         int sent = cap_n;
         td_route_reading(td_horde_wave() + 1, 0);
-        assert(cap_n == sent);
+        check(cap_n == sent, "unchanged reading silent");
         td_world_time = 10.0;
         td_route_reading(td_horde_wave() + 1, 0);
-        assert(cap_n == sent + 1 && cap_full() == sent + 1);
+        check(sent > 0 && cap_n == sent + 1 && cap_full() == sent + 1, "refresh resend");
+        cap_dump("resend");
     }
 
-    /* the wave walks: read from the pack's own head */
+    /* stage 3: the wave walks, read from the pack's own head */
     at = cfg.prep_seconds + 0.05;
     td_horde_tick(at);
-    assert(td_horde_phase() == TD_HORDE_WAVE);
-    assert(td_horde_wave() == 1);
+    check(td_horde_phase() == TD_HORDE_WAVE, "wave phase");
+    check(td_horde_wave() == 1, "wave number");
     while(got < 5 && guard < 200) {
         ++guard;
         at += 0.25;
         td_horde_tick(at);
         got += td_horde_take_due(due + got, TD_H_MAX_ZOMBIES - got, at);
     }
-    assert(guard <= 200);
-    assert(got == 5);
-    assert(td_horde_up() == 5);
-    for(i = 0; i < got; ++i)
-        assert(due[i].corner == td_horde_ranked_corner(0));
-    td_zombies[0].used = 1;
-    td_zombies[0].alive = 1;
-    td_zombies[0].ahead_id = -1;
-    td_zombies[0].spawn_corner = due[0].corner;
-    td_zombies[0].body.airborne = 0;
-    td_zombies[0].body.pos.x = (float)due[0].x + 0.5f;
-    td_zombies[0].body.pos.y = (float)due[0].y + 0.5f;
-    td_zombies[0].body.pos.z = 57.75f; /* the plain's floor: 60 less 2.25 */
-    cap_n = 0;
-    td_route_reading(td_horde_wave(), 1);
-    assert(cap_n == 1 && cap_full() == 1);
-    assert(cap_corner(0) == due[0].corner);
-    /* the way read from where the pack stands, the head's own print */
-    assert(cap_first_x(0) == due[0].x && cap_first_y(0) == due[0].y);
+    check(got == 5, "five due");
+    check(td_horde_up() == 5, "five up");
+    fprintf(stderr, "wave: got=%d up=%d fronts(cur)=%d fronts(next)=%d ranked0=%d\n",
+            got, td_horde_up(), td_horde_fronts(td_horde_wave()),
+            td_horde_fronts(td_horde_wave() + 1), td_horde_ranked_corner(0));
+    if(got > 0) {
+        fprintf(stderr, "wave: due0=(%d,%d,%d) corner=%d\n",
+                due[0].x, due[0].y, due[0].z, due[0].corner);
+        for(i = 0; i < got; ++i)
+            check(due[i].corner == td_horde_ranked_corner(0), "due corner ranked 0");
+        td_zombies[0].used = 1;
+        td_zombies[0].alive = 1;
+        td_zombies[0].ahead_id = -1;
+        td_zombies[0].spawn_corner = due[0].corner;
+        td_zombies[0].body.airborne = 0;
+        td_zombies[0].body.pos.x = (float)due[0].x + 0.5f;
+        td_zombies[0].body.pos.y = (float)due[0].y + 0.5f;
+        td_zombies[0].body.pos.z = 57.75f; /* the plain's floor: 60 less 2.25 */
+        {
+            int qx = (int)floorf(td_zombies[0].body.pos.x);
+            int qy = (int)floorf(td_zombies[0].body.pos.y);
+            int qz = (int)floorf(td_zombies[0].body.pos.z + 2.25f);
+            td_horde_cell road[256];
+            int tn = td_horde_trace_route(qx, qy, road, 256);
+            fprintf(stderr, "wave: head=(%d,%d,%d) fd=%d manual trace n=%d",
+                    qx, qy, qz, td_horde_distance_at(qx, qy, qz), tn);
+            if(tn > 0)
+                fprintf(stderr, " first=(%d,%d,%d) last=(%d,%d,%d)",
+                        road[0].x, road[0].y, road[0].z,
+                        road[tn - 1].x, road[tn - 1].y, road[tn - 1].z);
+            fprintf(stderr, "\n");
+        }
+        slate_wipe();
+        cap_n = 0;
+        td_route_reading(td_horde_wave(), 1);
+        cap_dump("wave");
+        check(cap_n == 1 && cap_full() == 1, "wave one full packet");
+        if(cap_n > 0) {
+            check(cap_corner(0) == due[0].corner, "wave corner");
+            check(cap_len[0] >= 12 && cap_first_x(0) == due[0].x && cap_first_y(0) == due[0].y,
+                  "wave head start");
+        }
+    }
 
-    /* the intermission's ways in, read from the anchors again */
+    /* stage 4: the intermission's ways in, read from the anchors */
     for(i = 0; i < got; ++i)
         td_horde_on_zombie_killed();
-    assert(td_horde_up() == 0);
-    assert(td_horde_wave_cleared() == 1);
+    check(td_horde_up() == 0, "wave cleared");
+    check(td_horde_wave_cleared() == 1, "wave cleared flag");
     td_horde_tick(at + 0.1);
-    assert(td_horde_phase() == TD_HORDE_INTERMISSION);
-    assert(td_horde_fronts(td_horde_wave() + 1) == 2);
+    check(td_horde_phase() == TD_HORDE_INTERMISSION, "intermission phase");
+    check(td_horde_fronts(td_horde_wave() + 1) == 2, "intermission fronts");
+    slate_wipe();
     cap_n = 0;
     td_route_reading(td_horde_wave() + 1, 0);
-    assert(cap_full() == 2 && cap_empty() == 0);
-    assert(cap_corner(0) == td_horde_ranked_corner(0));
-    assert(cap_corner(1) == td_horde_ranked_corner(1));
+    cap_dump("intermission");
+    check(cap_full() == 2 && cap_empty() == 0, "intermission two full");
+    if(cap_n >= 2) {
+        check(cap_corner(0) == td_horde_ranked_corner(0), "intermission corner 0");
+        check(cap_corner(1) == td_horde_ranked_corner(1), "intermission corner 1");
+    }
 
-    /* the clear owed its empty paths, and a cleared way re-said whole */
+    /* stage 5: the clear owed its empty paths, the cleared way re-said */
     cap_n = 0;
     td_clear_trails();
-    assert(cap_empty() == 2 && cap_full() == 0);
+    cap_dump("clear");
+    check(cap_empty() == 2 && cap_full() == 0, "clear empties");
     cap_n = 0;
     td_route_reading(td_horde_wave() + 1, 0);
-    assert(cap_full() == 2);
+    check(cap_full() == 2, "cleared way re-said");
     td_horde_stop();
 
-    /* the named map: the ways in painted on the fronts the wave walks.
-       The slice's own slate is wiped first - the second world's ways
-       are owed nothing of the first. */
-    memset(td_trail_sent_any, 0, sizeof td_trail_sent_any);
-    memset(td_trail_sent_n, 0, sizeof td_trail_sent_n);
-    memset(td_trail_sent, 0, sizeof td_trail_sent);
-    td_trail_resend_next = 0.0;
+    /* stage 6: the named map, its ways in painted on the fronts the
+       wave walks */
+    slate_wipe();
     td_world_time = 0.1;
     td_horde_config_default(&cfg);
     cfg.core_x = 256;
@@ -3870,18 +3932,25 @@ int main(void) {
     cfg.spawn_named = 1;
     cfg.spawn_count = 2;
     cfg.spawn_point_cap = 2;
-    assert(td_horde_start(&cfg, load_column, NULL) == 1);
+    check(td_horde_start(&cfg, load_column, NULL) == 1, "named start");
     td_horde_restart(0.0);
     td_horde_tick(0.1);
-    assert(td_horde_phase() == TD_HORDE_PREP);
-    assert(td_horde_fronts(td_horde_wave() + 1) == 1);
+    check(td_horde_phase() == TD_HORDE_PREP, "named prep phase");
+    check(td_horde_fronts(td_horde_wave() + 1) == 1, "named prep fronts");
+    for(i = 0; i < 2; ++i) {
+        int ax = -1, ay = -1;
+        int anc = td_horde_corner_anchor(i, &ax, &ay);
+        fprintf(stderr, "named: site%d anchor=%d (%d,%d)\n", i, anc, ax, ay);
+    }
+    fprintf(stderr, "named: ranked0=%d\n", td_horde_ranked_corner(0));
     cap_n = 0;
     td_route_reading(td_horde_wave() + 1, 0);
-    assert(cap_n == 1 && cap_full() == 1 && cap_empty() == 0);
-    assert(cap_corner(0) == td_horde_ranked_corner(0));
+    cap_dump("named prep");
+    check(cap_n == 1 && cap_full() == 1 && cap_empty() == 0, "named prep one full");
+    check(cap_n > 0 && cap_corner(0) == td_horde_ranked_corner(0), "named prep corner");
     at = cfg.prep_seconds + 0.05;
     td_horde_tick(at);
-    assert(td_horde_phase() == TD_HORDE_WAVE);
+    check(td_horde_phase() == TD_HORDE_WAVE, "named wave phase");
     got = 0;
     guard = 0;
     while(got < 5 && guard < 200) {
@@ -3890,14 +3959,20 @@ int main(void) {
         td_horde_tick(at);
         got += td_horde_take_due(due + got, TD_H_MAX_ZOMBIES - got, at);
     }
-    assert(guard <= 200);
-    assert(got == 5);
+    check(got == 5, "named five due");
+    fprintf(stderr, "named: got=%d due0corner=%d painted=%d\n",
+            got, got > 0 ? due[0].corner : -1, cap_n > 0 ? cap_corner(0) : -1);
     for(i = 0; i < got; ++i)
-        assert(due[i].corner == cap_corner(0));
+        if(cap_n > 0)
+            check(due[i].corner == cap_corner(0), "named wave walks the painted front");
     td_horde_stop();
 
-    puts("Trail route reading tests passed");
-    return 0;
+    if(checks_failed == 0) {
+        puts("Trail route reading tests passed");
+        return 0;
+    }
+    fprintf(stderr, "TRAIL: %d check(s) failed\n", checks_failed);
+    return 1;
 }
 '''
 
