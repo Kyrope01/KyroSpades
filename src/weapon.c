@@ -80,7 +80,8 @@ void weapon_update() {
 				local_player_ammo_reserved--;
 
 				struct Sound_wav* snd;
-				if(local_player_ammo < 6) {
+				if(local_player_ammo
+				   < weapon_ammo(players[local_player_id].weapon)) {
 					weapon_reload_start = window_time();
 					snd = &sound_shotgun_reload;
 				} else {
@@ -163,7 +164,20 @@ int weapon_get_damage(int gun, int hit_type) {
 	}
 }
 
+/* The ladder's own cadence: the rung's delay a shot owes, the
+   stock's own when the store never stood in. The source's numbers
+   (WeaponTiers.h kGuns): the SV99 a hair under a third of a second,
+   the M134 sixteen a second. */
+static const float weapon_tier_delay[3][4] = {
+	{0.5F, 0.4545F, 0.3571F, 0.3125F},
+	{0.11F, 0.1F, 0.0917F, 0.0611F},
+	{1.0F, 1.0F, 1.0F, 1.0F},
+};
+
 float weapon_delay(int gun) {
+	const int tier = smoke_ext_store_tier(gun);
+	if(tier >= 1 && tier <= 4 && gun >= 0 && gun <= 2)
+		return weapon_tier_delay[gun][tier - 1];
 	switch(gun) {
 		case WEAPON_RIFLE: return 0.5F;
 		case WEAPON_SMG: return 0.1F;
@@ -205,19 +219,32 @@ void weapon_spread(struct Player* p, float* d) {
 		* ((p->input.keys.crouch && p->weapon != WEAPON_SHOTGUN) ? 0.5F : 1.0F);
 }
 
+/* The rung's share of the kick, the source's own recoil column: the
+   MP5K half the stock gun's, the AK-47 and the M134 double, the
+   rifle's and the shotgun's rungs never different from the stock's. */
+static const float weapon_tier_recoil[3][4] = {
+	{1.0F, 1.0F, 1.0F, 1.0F},
+	{0.5F, 2.0F, 1.0F, 2.0F},
+	{1.0F, 1.0F, 1.0F, 1.0F},
+};
+
 void weapon_recoil(int gun, double* horiz_recoil, double* vert_recoil) {
+	float share = 1.0F;
+	const int tier = smoke_ext_store_tier(gun);
+	if(tier >= 1 && tier <= 4 && gun >= 0 && gun <= 2)
+		share = weapon_tier_recoil[gun][tier - 1];
 	switch(gun) {
 		case WEAPON_RIFLE:
-			*horiz_recoil = 0.0001;
-			*vert_recoil = 0.050000001;
+			*horiz_recoil = 0.0001 * share;
+			*vert_recoil = 0.050000001 * share;
 			break;
 		case WEAPON_SMG:
-			*horiz_recoil = 0.00005;
-			*vert_recoil = 0.0125;
+			*horiz_recoil = 0.00005 * share;
+			*vert_recoil = 0.0125 * share;
 			break;
 		case WEAPON_SHOTGUN:
-			*horiz_recoil = 0.0002;
-			*vert_recoil = 0.1;
+			*horiz_recoil = 0.0002 * share;
+			*vert_recoil = 0.1 * share;
 			break;
 		default: *horiz_recoil = 0.0F; *vert_recoil = 0.0F;
 	}

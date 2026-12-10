@@ -240,18 +240,68 @@ static const td_special_tuning td_specials[TD_SPECIAL_COUNT] = {
 #define TD_CORE_PAINTER 254
 #define TD_TEAM_SPECTATOR 255 /* the bench's own word, the client's TEAM_SPECTATOR */
 
-/* The guns, the source's own stock tier: delay, clip, stock, and the
-   four bands' damage - torso, head, arms, legs. */
+/* The guns' own ladders, one row a rung - the source's own numbers
+   (WeaponTiers.h kGuns), rung 0 the classic table the worlds the
+   store never stood in fight with, rungs 1 to 4 the store's. A rung
+   carries its own cadence, magazine, reserve, reload and damage a
+   body band; the recoil is the client's own kick, the shotgun's
+   reload a shell a step. The server pays the damage and holds the
+   cadence out of the row the store's word climbed the class to, so
+   the numbers a gun fights with are the rung's own, never the
+   stock's. */
 typedef struct {
 	float delay;
 	int clip, stock;
+	float reload_time;
+	int slow;
 	int damage[4];
+	float recoil;
 } td_gun_spec;
 
-static const td_gun_spec td_guns[3] = {
-	{0.5F, 10, 50, {49, 100, 33, 33}},   /* rifle */
-	{0.11F, 30, 120, {29, 75, 18, 18}},  /* SMG */
-	{1.0F, 6, 48, {27, 37, 16, 16}},    /* shotgun */
+static const td_gun_spec td_guns[3][5] = {
+	{ /* rifle: the stock gun, the M14, the Ballista, the Rifolver,
+	     the SV99 */
+		{0.5F, 10, 50, 2.5F, 0, {49, 100, 33, 33}, 1.0F},
+		{0.5F, 5, 25, 2.5F, 0, {39, 80, 26, 26}, 1.0F},
+		{0.4545F, 7, 35, 2.5F, 0, {59, 120, 40, 40}, 1.0F},
+		{0.3571F, 10, 50, 2.5F, 0, {78, 160, 53, 53}, 1.0F},
+		{0.3125F, 12, 60, 2.5F, 0, {98, 200, 66, 66}, 1.0F},
+	},
+	{ /* SMG: the stock gun, the MP5K, the AK-47, the M4 Magpul,
+	     the M134 */
+		{0.11F, 30, 120, 2.5F, 0, {29, 75, 18, 18}, 1.0F},
+		{0.11F, 18, 72, 2.5F, 0, {17, 45, 11, 11}, 0.5F},
+		{0.1F, 24, 96, 2.5F, 0, {29, 75, 18, 18}, 2.0F},
+		{0.0917F, 32, 128, 2.5F, 0, {35, 90, 22, 22}, 1.0F},
+		{0.0611F, 240, 480, 2.5F, 0, {41, 105, 25, 25}, 2.0F},
+	},
+	{ /* shotgun: the classic table, the stock shape, the SPAS-12,
+	     the Remington; the fourth rung is the third again: the
+	     shotgun's ladder stops at three, and the row keeps the
+	     table square */
+		{1.0F, 6, 48, 0.5F, 1, {27, 37, 16, 16}, 1.0F},
+		{1.0F, 6, 48, 0.5F, 1, {22, 30, 13, 13}, 1.0F},
+		{1.0F, 8, 64, 0.5F, 1, {32, 44, 19, 19}, 1.0F},
+		{1.0F, 12, 96, 0.5F, 1, {54, 74, 32, 32}, 1.0F},
+		{1.0F, 12, 96, 0.5F, 1, {54, 74, 32, 32}, 1.0F},
+	},
+};
+
+/* The spade's own ladder, indexed by rung: the stock spade, the
+   ladder's floor, the Bastard Sword, the Lightsaber - the reach of
+   the swing, what it does to what stands in it, and its bite on a
+   block. The rungs climb with the dresses the store sells. */
+typedef struct {
+	float range;
+	int melee_damage;
+	float chip;
+} td_spade_spec;
+
+static const td_spade_spec td_spades[4] = {
+	{1.0F, 100, 1.0F},   /* the stock spade */
+	{1.0F, 100, 1.0F},   /* rung 1: the ladder's floor, the stock shape */
+	{1.5F, 100, 1.0F},   /* rung 2: a longer arm */
+	{1.5F, 200, 2.0F},   /* rung 3: the long arm, the doubled bite */
 };
 
 /* The fronts' own colours, one a corner, RGB packed as the source
@@ -527,8 +577,6 @@ static double td_respawn_at = -1.0;
    reserve never runs dry. -1 stands for "no hand is working". */
 static double td_reload_reply_at = -1.0;
 static unsigned char td_reload_reply_gun = 0;
-#define TD_RELOAD_TIME 2.5
-#define TD_RELOAD_SHELL_STEP 0.5
 #define TD_RELOAD_REPLY_MARGIN 0.25
 
 static ENetHost* td_host = NULL;
@@ -572,6 +620,57 @@ static int td_store_seat_sent_zc[TD_COOP_MAX],
            td_store_seat_sent_grenades[TD_COOP_MAX],
            td_store_seat_sent_blocks[TD_COOP_MAX];
 static unsigned char td_store_seat_sent_level[TD_COOP_MAX][TD_STORE_ITEMS];
+
+/* The rung a dress card climbs its class to: the word's own _lvl
+   suffix, the catalogue's own tier column in the source. */
+static int td_store_skin_tier(int index) {
+	const char* sku = td_store_catalog[index].sku;
+	const char* lvl = strrchr(sku, '_');
+	int n = 0;
+	if(!lvl || memcmp(lvl, "_lvl", 4) != 0)
+		return 0;
+	for(const char* p = lvl + 4; *p >= '0' && *p <= '9'; ++p)
+		n = n * 10 + (*p - '0');
+	return n;
+}
+
+/* The rung the store's word has the class climb to: the highest tier
+   a held dress owns, the floor the ladder starts at for a class that
+   owns none of them - the stock shape the shotgun and the spade
+   fight with here, the class's own first dress for the rifle and
+   the SMG. The dress cards name the gun they dress in their arg
+   (the spade the third), and the source's own floor is the first
+   rung: the mode's guns never fight the classic rung 0. */
+static int td_store_tier(const unsigned char* owned, int gun) {
+	int best = 1;
+	int k;
+	if(gun < 0 || gun > 3)
+		return 0;
+	for(k = 0; k < TD_STORE_ITEMS; ++k) {
+		const td_store_item* it = &td_store_catalog[k];
+		if(it->effect != TD_STORE_WEAPON_SKIN || (int)it->arg != gun)
+			continue;
+		if(owned[k]) {
+			const int tier = td_store_skin_tier(k);
+			if(tier > best)
+				best = tier;
+		}
+	}
+	return best;
+}
+
+static int td_gun_tier(void) {
+	return td_store_tier(td_store_level, td_player.weapon % 3);
+}
+
+static int td_seat_gun_tier(int seat) {
+	return td_store_tier(td_seat_store_level[seat],
+	                    td_seat_weapon[seat] % 3);
+}
+
+static int td_spade_tier(void) {
+	return td_store_tier(td_store_level, 3);
+}
 
 /* A fellow's own standing word: the step reports the teeth read and
    the world update says, the view it looks with, the hurt the teeth
@@ -3735,7 +3834,8 @@ static void td_steer_zombie(td_zombie* p) {
    shoulders, the legs below the hip's sway, the arms the outer
    lateral edge of the torso. Returns the damage, 0 a miss. */
 static int td_ray_bands(const td_physics_body* eye_body, td_zombie* z) {
-	const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+	const td_gun_spec* gun =
+		&td_guns[td_player.weapon % 3][td_gun_tier()];
 	const float ox = eye_body->eye.x, oy = eye_body->eye.y, oz = eye_body->eye.z;
 	const float dx = eye_body->ori.x, dy = eye_body->ori.y, dz = eye_body->ori.z;
 	float top = z->body.pos.z - (z->body.crouching ? 0.45F : 1.35F);
@@ -3832,16 +3932,19 @@ static void td_fire_round(void) {
 		int kill_type = TD_KILL_WEAPON;
 		if(dmg <= 0)
 			return;
-		if(dmg == td_guns[td_player.weapon % 3].damage[1]
+		if(dmg == td_guns[td_player.weapon % 3][td_gun_tier()].damage[1]
 		   + td_gun_damage_bonus[td_player.weapon % 3])
 			kill_type = TD_KILL_HEADSHOT;
 		td_hurt_zombie(z, hp, kill_type);
 	}
 }
 
-/* The spade's swing: the reach of three blocks, the damage the
-   stock ladder's own - one hundred, the dead fall. */
+/* The spade's swing: the reach of three blocks and the damage the
+   rung's own row carries - the stock spade one hundred, the
+   Lightsaber two hundred and the longer arm besides. */
 static void td_spade_swing(void) {
+	const td_spade_spec* spade = &td_spades[td_spade_tier()];
+	const float reach = 3.0F * spade->range;
 	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
 		td_zombie* z = &td_zombies[k];
 		float dx, dy, dz;
@@ -3850,8 +3953,9 @@ static void td_spade_swing(void) {
 		dx = z->body.pos.x - td_player.body.pos.x;
 		dy = z->body.pos.y - td_player.body.pos.y;
 		dz = z->body.pos.z - td_player.body.pos.z;
-		if(dx * dx + dy * dy + dz * dz <= 3.0F * 3.0F) {
-			td_hurt_zombie(z, 0, TD_KILL_MELEE);
+		if(dx * dx + dy * dy + dz * dz <= reach * reach) {
+			td_hurt_zombie(z, td_zombie_hp(z) - spade->melee_damage,
+			                TD_KILL_MELEE);
 			return; /* the swing meets the first of them */
 		}
 	}
@@ -3864,7 +3968,8 @@ static void td_spade_swing(void) {
    counts is its own to spend and to reload. */
 static void td_restock_player(void) {
 	unsigned char buf[4];
-	const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+	const td_gun_spec* gun =
+		&td_guns[td_player.weapon % 3][td_gun_tier()];
 	buf[0] = PACKET_WEAPONRELOAD_ID;
 	buf[1] = 0;
 	buf[2] = (unsigned char)gun->clip;
@@ -3958,8 +4063,13 @@ static int td_store_apply(int index) {
 			td_send_chat("The sentries stand with a later stone.");
 			return 0;
 		case TD_STORE_WEAPON_SKIN:
-			/* a dress is worn, not fired: the ownership is the whole
-			   of the server's effect, the client reads the rung */
+			/* a dress is worn and fought with: the ownership is the
+			   whole of the server's effect here, the client reads
+			   the rung and dresses alone, and the numbers the rung
+			   fights with are its own row's (the buy hands the held
+			   gun its new magazine at once) */
+			if(item->arg > 4)
+				return 0;
 			return 1;
 		default:
 			return 0;
@@ -4063,12 +4173,20 @@ static void td_store_command(const char* line, int seat) {
 	   refused, the ownership taken back, the purse paying nothing.
 	   A fellow's own hand drives no body this server stands, so its
 	   word owns the card and its client wears the dress alone */
-	++owned[index];
-	if(!seat && !td_store_apply(index)) {
-		--owned[index];
-		return;
+	{
+		const int rung_before = seat ? 0 : td_gun_tier();
+		++owned[index];
+		if(!seat && !td_store_apply(index)) {
+			--owned[index];
+			return;
+		}
+		*purse -= item->price;
+		/* a dress that moved the held gun's rung hands it over
+		   loaded: the new magazine is filled and announced at once,
+		   without a reload asked */
+		if(!seat && td_gun_tier() != rung_before)
+			td_restock_player();
 	}
-	*purse -= item->price;
 	{
 		char text[128];
 		snprintf(text, sizeof(text), "%s bought for %d Zedcreds; %d in hand.",
@@ -7874,7 +7992,7 @@ static void td_boss_shot_host(void) {
 		}
 		if(!clear)
 			continue;
-		dmg = td_guns[td_player.weapon % 3].damage[0]
+		dmg = td_guns[td_player.weapon % 3][td_gun_tier()].damage[0]
 		      + td_gun_damage_bonus[td_player.weapon % 3];
 		at[0] = ex + dirx * proj;
 		at[1] = ey + diry * proj;
@@ -7930,7 +8048,8 @@ static void td_boss_shot_seat(int seat) {
 		}
 		if(!clear)
 			continue;
-		dmg = td_guns[td_seat_weapon[seat] % 3].damage[0];
+		dmg = td_guns[td_seat_weapon[seat] % 3]
+		       [td_seat_gun_tier(seat)].damage[0];
 		at[0] = ex + dirx * proj;
 		at[1] = ey + diry * proj;
 		at[2] = ez + dirz * proj;
@@ -8767,7 +8886,8 @@ static void td_world_tick(void) {
 	/* the person's own shots, cast here: the client sends no Hit */
 	if(td_player.spawned && td_player.alive && td_player.tool == TD_TOOL_WEAPON &&
 	   td_player.primary && now >= td_player.next_shot) {
-		const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+		const td_gun_spec* gun =
+			&td_guns[td_player.weapon % 3][td_gun_tier()];
 		td_player.next_shot = now + gun->delay;
 		td_fire_round();
 		/* the ball's own hide takes its round the same beat: the
@@ -8792,7 +8912,8 @@ static void td_world_tick(void) {
 			   || !td_seat_primary[seat]
 			   || now < td_seat_next_shot[seat])
 				continue;
-			gun = &td_guns[td_seat_weapon[seat] % 3];
+			gun = &td_guns[td_seat_weapon[seat] % 3]
+			       [td_seat_gun_tier(seat)];
 			td_seat_next_shot[seat] = now + gun->delay;
 			td_boss_shot_seat(seat);
 		}
@@ -9960,13 +10081,14 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			if(len < 1 + 3 || !td_player.spawned)
 				break;
 			{
-				const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
+				const td_gun_spec* gun =
+				&td_guns[td_player.weapon % 3][td_gun_tier()];
 				const int spent = gun->clip - (int)data[2];
 				td_reload_reply_gun = td_player.weapon;
 				td_reload_reply_at = td_world_time
-					+ (td_player.weapon % 3 == 2
-					   ? TD_RELOAD_SHELL_STEP * (spent > 0 ? spent : 0)
-					   : TD_RELOAD_TIME)
+					+ (gun->slow
+					   ? gun->reload_time * (spent > 0 ? spent : 0)
+					   : gun->reload_time)
 					+ TD_RELOAD_REPLY_MARGIN;
 			}
 			break;

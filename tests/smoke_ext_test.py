@@ -1958,7 +1958,7 @@ assert '{18, 24, 32, 240},' in weapon_c2
 assert '{6, 8, 12, 12},' in weapon_c2
 assert 'static const int weapon_tier_stock[3][4] = {' in weapon_c2
 assert 'const int tier = smoke_ext_store_tier(gun);' in weapon_c2
-assert weapon_c2.count('const int tier = smoke_ext_store_tier(gun);') == 2
+assert weapon_c2.count('const int tier = smoke_ext_store_tier(gun);') == 4  # clip, reserve, cadence, kick
 assert 'static int weapon_tier_last = -1;' in weapon_c2
 assert 'weapon_reload_inprogress = 0;' in weapon_c2
 hud_c4 = (root / 'src/hud.c').read_text()
@@ -3226,7 +3226,7 @@ td_c26 = (root / 'src/td_server.c').read_text()
 assert '#define TD_TEAM_SPECTATOR 255' in td_c26
 # the store keeps its three words: a new gun, the ammo card, the
 # reload's answer
-assert td_c26.count('td_restock_player();') == 3
+assert td_c26.count('td_restock_player();') == 4  # the new gun, the ammo, the reload's answer, the rung bought mid-fight
 assert "The store's own word, the rise's own hand, and the reload's own" in td_c26
 # the trigger's block carries no restock
 shot = td_c26[td_c26.index('the client sends no Hit */'):
@@ -3253,9 +3253,9 @@ assert 'body[1] > 1 ? 0 : body[1]' not in td_c26
 # server pays the reserve back once the hand has had its time - never
 # an echo that would race the local transfer.
 td_c27 = (root / 'src/td_server.c').read_text()
-assert '#define TD_RELOAD_TIME 2.5' in td_c27
-assert '#define TD_RELOAD_SHELL_STEP 0.5' in td_c27
 assert '#define TD_RELOAD_REPLY_MARGIN 0.25' in td_c27
+assert '#define TD_RELOAD_TIME 2.5' not in td_c27  # the rung's own reload_time carries it
+assert 'gun->reload_time * (spent > 0 ? spent : 0)' in td_c27
 assert 'static double td_reload_reply_at = -1.0;' in td_c27
 assert 'static unsigned char td_reload_reply_gun = 0;' in td_c27
 # the seat on the wire: the pre-reload word is read, never echoed
@@ -3263,7 +3263,7 @@ assert 'case PACKET_WEAPONRELOAD_ID:' in td_c27
 assert 'len < 1 + 3' in td_c27
 assert 'const int spent = gun->clip - (int)data[2];' in td_c27
 assert 'td_reload_reply_gun = td_player.weapon;' in td_c27
-assert 'TD_RELOAD_SHELL_STEP * (spent > 0 ? spent : 0)' in td_c27
+assert 'gun->slow' in td_c27
 # the tick pays the answer, guarded on the same gun and the living hand
 assert ('if(td_reload_reply_at >= 0.0 && now >= td_reload_reply_at) {') in td_c27
 assert ('td_player.weapon == td_reload_reply_gun && td_player.alive'
@@ -4353,7 +4353,8 @@ assert td_c38.count('td_seat_next_shot[seat] = 0.0;') == 2
 assert td_c38.count('td_seat_next_shot[seat] = td_world_time;') == 1
 assert td_c38.count('td_seat_tool[seat] = data[2];') == 1
 assert 'static void td_boss_shot_seat(int seat) {' in td_c38
-assert 'dmg = td_guns[td_seat_weapon[seat] % 3].damage[0];' in td_c38
+assert ('dmg = td_guns[td_seat_weapon[seat] % 3]\n'
+        '\t\t       [td_seat_gun_tier(seat)].damage[0];') in td_c38
 assert 'td_boss_hurt(b, dmg, at, seat);' in td_c38
 assert 'td_boss_damage_send(seat, b, dmg, at);' in td_c38
 assert td_c38.count('td_boss_shot_seat(seat);') == 1
@@ -4994,3 +4995,70 @@ assert td_c51.count('td_foul_score();\n\t\t\t\ttd_clear_wave_host();') == 2
 assert td_c51.index('td_foul_score();') < td_c51.index('td_clear_wave_host();')
 
 print('Score book pins passed')
+
+# td_c52: the weapon ladders. A rung of the store is looks AND numbers:
+# every class fights with the row its rung owns - the source's own
+# table (WeaponTiers.h kGuns), one row a rung, rung 0 the classic, the
+# rungs 1-4 the store's - so the damage a round pays, the cadence the
+# server holds, the magazine, the reserve, the reload's own clock (a
+# shell a step for the shotgun) and the spade's reach and bite are the
+# rung's own, never the stock's. The recoil is the client's own kick,
+# the share of the stock gun's the rung's row carries.
+td_c52 = (root / 'src/td_server.c').read_text()
+# the ladders themselves, row for row
+assert 'static const td_gun_spec td_guns[3][5] = {' in td_c52
+assert '{0.5F, 5, 25, 2.5F, 0, {39, 80, 26, 26}, 1.0F},' in td_c52  # the M14: the free dress
+assert '{0.3125F, 12, 60, 2.5F, 0, {98, 200, 66, 66}, 1.0F},' in td_c52  # the SV99: full auto
+assert '{0.11F, 18, 72, 2.5F, 0, {17, 45, 11, 11}, 0.5F},' in td_c52  # the MP5K: half the kick
+assert '{0.1F, 24, 96, 2.5F, 0, {29, 75, 18, 18}, 2.0F},' in td_c52  # the AK-47: double
+assert '{0.0611F, 240, 480, 2.5F, 0, {41, 105, 25, 25}, 2.0F},' in td_c52  # the M134
+assert '{1.0F, 12, 96, 0.5F, 1, {54, 74, 32, 32}, 1.0F},' in td_c52  # the Remington
+assert td_c52.count('{1.0F, 12, 96, 0.5F, 1, {54, 74, 32, 32}, 1.0F},') == 2  # the pad keeps the table square
+assert 'static const td_spade_spec td_spades[4] = {' in td_c52
+assert '{1.5F, 200, 2.0F},' in td_c52  # the Lightsaber: the doubled bite
+# the rung a dress climbs its class to: the word's own suffix, the tier the source's catalogue carries
+assert 'static int td_store_skin_tier(int index) {' in td_c52
+assert 'memcmp(lvl, "_lvl", 4) != 0' in td_c52
+# the class wears the highest rung its dresses own, the floor the first
+assert 'static int td_store_tier(const unsigned char* owned, int gun) {' in td_c52
+assert 'int best = 1;' in td_c52
+assert "it->effect != TD_STORE_WEAPON_SKIN || (int)it->arg != gun" in td_c52
+assert 'static int td_gun_tier(void) {' in td_c52
+assert 'static int td_seat_gun_tier(int seat) {' in td_c52
+assert 'static int td_spade_tier(void) {' in td_c52
+# the damage, the headshot's own mark and the ball's hide read the rung
+assert ('const td_gun_spec* gun =\n'
+        '\t\t&td_guns[td_player.weapon % 3][td_gun_tier()];') in td_c52
+assert td_c52.count('td_guns[td_player.weapon % 3][td_gun_tier()].damage') == 2  # the round and the ball
+assert ('dmg = td_guns[td_seat_weapon[seat] % 3]\n'
+        '\t\t       [td_seat_gun_tier(seat)].damage[0];') in td_c52
+# the cadence the server holds is the rung's
+assert td_c52.count('[td_gun_tier()];') >= 3  # the bands, the restock and the clock
+# the spade's swing: the reach and the bite of the rung's own row
+assert 'const td_spade_spec* spade = &td_spades[td_spade_tier()];' in td_c52
+assert 'const float reach = 3.0F * spade->range;' in td_c52
+assert 'td_hurt_zombie(z, td_zombie_hp(z) - spade->melee_damage,' in td_c52
+# the reload's answer waits out the rung's own clock, a shell a step
+assert 'gun->slow' in td_c52
+assert 'gun->reload_time * (spent > 0 ? spent : 0)' in td_c52
+# a rung bought mid-fight hands the held gun its new magazine at once
+assert ('if(!seat && td_gun_tier() != rung_before)\n'
+        '\t\t\ttd_restock_player();') in td_c52
+# the defs lend before the server borrows
+assert td_c52.index('static int td_gun_tier(void) {') < td_c52.index('td_gun_tier()];')
+assert td_c52.index('static int td_seat_gun_tier(int seat) {') < td_c52.index('[td_seat_gun_tier(seat)].damage[0];')
+assert td_c52.index('static int td_store_skin_tier(int index) {') < td_c52.index('static int td_store_tier(')
+# the client: the cadence and the kick climb the same ladder
+td_c52_w = (root / 'src/weapon.c').read_text()
+assert 'static const float weapon_tier_delay[3][4] = {' in td_c52_w
+assert '{0.5F, 0.4545F, 0.3571F, 0.3125F},' in td_c52_w
+assert '{0.11F, 0.1F, 0.0917F, 0.0611F},' in td_c52_w
+assert 'static const float weapon_tier_recoil[3][4] = {' in td_c52_w
+assert '{0.5F, 2.0F, 1.0F, 2.0F},' in td_c52_w
+assert '*vert_recoil = 0.0125 * share;' in td_c52_w
+# the shotgun's hand fills the rung's own magazine, not the stock's six
+assert ('if(local_player_ammo\n'
+        '\t\t\t\t   < weapon_ammo(players[local_player_id].weapon)) {') in td_c52_w
+assert 'if(local_player_ammo < 6)' not in td_c52_w
+
+print('Weapon ladders pins passed')
