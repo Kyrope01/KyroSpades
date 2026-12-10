@@ -83,6 +83,7 @@
 #include "td_server.h"
 #include "td_horde.h"
 #include "td_physics.h"
+#include "config.h"
 
 #define TD_SERVER_PORT 32890
 #define TD_SERVER_MAP_CHUNK 1024
@@ -1012,6 +1013,274 @@ static void td_load_settings(const char* map_path) {
 	}
 
 	free(text);
+}
+
+/* ------------------------------------------------------------------ */
+/* the record book: the best wave a map stood                          */
+/* ------------------------------------------------------------------ */
+
+/* The record book of the tower defense: the best wave each map has
+   stood, one line a map in towerdefense_scores.txt, kept where the
+   client scans the same book from and read whole again at every
+   start of a world. A map owns its line by the name the map menu
+   knows - the file sans folder and suffix - and a bare run keeps a
+   word of its own, that no two pages share a line. */
+#define TD_SCORE_SLOTS 64
+#define TD_SCORE_NAME_MAX 48
+
+static char td_score_book_name[TD_SCORE_SLOTS][TD_SCORE_NAME_MAX];
+static int td_score_book_wave[TD_SCORE_SLOTS];
+static int td_score_book_n = 0;
+static char td_score_own[TD_SCORE_NAME_MAX] = ""; /* the name this page owns its line */
+static int td_score_best = -1;
+static int td_score_stand = -1; /* the best this run began against */
+static int td_score_told = 0;   /* the fall of the old best, said once */
+static int td_score_fouled = 0; /* the cheat words shut the run out */
+
+/* The book's shelf: the tower defense folder the settings name, the
+   same root the client scans, and the server's own side when the
+   settings say nothing. */
+static void td_score_path(char* path, size_t n) {
+	if(settings.towerdefense_dir[0])
+		snprintf(path, n, "%s/towerdefense_scores.txt",
+		         settings.towerdefense_dir);
+	else
+		snprintf(path, n, "towerdefense_scores.txt");
+}
+
+/* The name this map owns its line by: the file sans folder and
+   suffix, every mark a name cannot hold folded to an underscore, and
+   a bare run a word of its own. */
+static void td_score_name_of(char* out, size_t n) {
+	const char* own = td_map_path_current;
+	const char* slash = strrchr(own, '/');
+	const char* dot = strrchr(own, '.');
+	size_t from = slash ? (size_t)(slash - own) + 1 : 0;
+	size_t till = strlen(own);
+	size_t i;
+
+	if(dot && (size_t)(dot - own) > from)
+		till = (size_t)(dot - own);
+	if(till <= from || till - from >= n) {
+		snprintf(out, n, "%s", "TheCourse");
+		return;
+	}
+	memcpy(out, own + from, till - from);
+	out[till - from] = '\0';
+	for(i = 0; out[i]; ++i) {
+		const char c = out[i];
+		if(!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		     || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+			out[i] = '_';
+	}
+}
+
+/* The book opens with the world: a line a map and its best wave, read
+   plain - the first word the name, the second the count, and any line
+   that holds less skipped without a word, a doubled name keeping the
+   bigger of its counts. No book at all, or one the world cannot
+   read, starts the page empty: a world with no record keeps none. */
+static void td_load_score_book(void) {
+	char path[512];
+	unsigned char* data = NULL;
+	size_t size = 0;
+	int k;
+
+	td_score_book_n = 0;
+	td_score_best = -1;
+	td_score_told = 0;
+	td_score_fouled = 0;
+	td_score_name_of(td_score_own, sizeof(td_score_own));
+	td_score_path(path, sizeof(path));
+	data = file_load_sized(path, &size);
+	if(!data)
+		return;
+	{
+		char* text = (char*)malloc(size + 1);
+		char* line;
+		if(!text) {
+			free(data);
+			return;
+		}
+		memcpy(text, data, size);
+		text[size] = '\0';
+		free(data);
+		line = text;
+		while(line) {
+			char* end = strchr(line, '\n');
+			char* mark;
+			if(end)
+				*end = '\0';
+			for(mark = line; *mark; ++mark)
+				if(*mark == '#' || *mark == ';') {
+					*mark = '\0';
+					break;
+				}
+			{
+				char* at = line;
+				char* name_till;
+				while(*at == ' ' || *at == '\t' || *at == '\r')
+					++at;
+				if(*at) {
+					name_till = at;
+					while(*name_till && *name_till != ' '
+					      && *name_till != '\t' && *name_till != '\r')
+						++name_till;
+					if(*name_till) {
+						size_t name_len = (size_t)(name_till - at);
+						char* wave_at = name_till;
+						char name[TD_SCORE_NAME_MAX];
+						long wave;
+						int placed = 0;
+						if(name_len >= sizeof(name))
+							name_len = sizeof(name) - 1;
+						memcpy(name, at, name_len);
+						name[name_len] = '\0';
+						while(*wave_at == ' ' || *wave_at == '\t'
+						      || *wave_at == '\r')
+							++wave_at;
+						wave = strtol(wave_at, NULL, 10);
+						if(wave > 0) {
+							for(k = 0; k < td_score_book_n; ++k)
+								if(strcmp(td_score_book_name[k], name) == 0) {
+									placed = 1;
+									if(wave > td_score_book_wave[k])
+										td_score_book_wave[k] = (int)wave;
+								}
+							if(!placed && td_score_book_n < TD_SCORE_SLOTS) {
+								snprintf(td_score_book_name[td_score_book_n],
+								         sizeof(td_score_book_name[td_score_book_n]),
+								         "%s", name);
+								td_score_book_wave[td_score_book_n] = (int)wave;
+								++td_score_book_n;
+							}
+						}
+					}
+				}
+			}
+			line = end ? end + 1 : NULL;
+		}
+		free(text);
+	}
+	for(k = 0; k < td_score_book_n; ++k)
+		if(strcmp(td_score_book_name[k], td_score_own) == 0)
+			td_score_best = td_score_book_wave[k];
+	td_score_stand = td_score_best;
+	if(td_score_best > 0)
+		log_info("the record book holds wave %d on %s",
+		         td_score_best, td_score_own);
+}
+
+/* The book is written whole, every line a map put back in it again.
+   A book the world cannot write costs a line and nothing else: the
+   run keeps its record in memory either way, and the next world
+   reads whatever the last one left standing. */
+static void td_save_score_book(void) {
+	char path[512];
+	FILE* out;
+	int k;
+
+	td_score_path(path, sizeof(path));
+	out = fopen(path, "wb");
+	if(!out) {
+		log_info("the record book cannot be written");
+		return;
+	}
+	fputs("# The tower defense record book: one line a map, its\n", out);
+	fputs("# best wave, kept beside the server, the same place as\n", out);
+	fputs("# the tuning file. A line here the game does not say may\n", out);
+	fputs("# live here as well.\n", out);
+	for(k = 0; k < td_score_book_n; ++k)
+		fprintf(out, "%s %d\n", td_score_book_name[k], td_score_book_wave[k]);
+	fclose(out);
+}
+
+/* A wave the run stands past the book is a record the moment it
+   rises, and the page turns then and there - whatever end the run
+   comes to later, the waves it won stay won. The fall of a best that
+   stood before this run is reported to the world the first time this
+   run alone, against the page as the run opened it; past it the book
+   is left alone. */
+static void td_note_score_wave(int wave) {
+	int k;
+	int placed = 0;
+
+	if(td_score_fouled)
+		return; /* the cheat words shut the run out */
+	if(wave <= 0 || wave <= td_score_best)
+		return;
+	if(td_score_stand >= 0 && !td_score_told) {
+		char text[96];
+		snprintf(text, sizeof(text), "Wave %d: the record falls.", wave);
+		td_send_chat(text);
+		td_score_told = 1;
+	}
+	td_score_best = wave;
+	for(k = 0; k < td_score_book_n; ++k)
+		if(strcmp(td_score_book_name[k], td_score_own) == 0) {
+			placed = 1;
+			td_score_book_wave[k] = wave;
+		}
+	if(!placed && td_score_book_n < TD_SCORE_SLOTS) {
+		snprintf(td_score_book_name[td_score_book_n],
+		         sizeof(td_score_book_name[td_score_book_n]),
+		         "%s", td_score_own);
+		td_score_book_wave[td_score_book_n] = wave;
+		++td_score_book_n;
+	}
+	td_save_score_book();
+}
+
+/* The cheat words, /dosh, /clearwave and /difficulty, buy their help
+   at the price of the run: from the first of them the book records
+   none of its waves, the page it opened with is stood back as it was,
+   and a record that fell to the cheat is un-fallen with it. The word
+   goes out once, and the rest of the run counts for nothing. */
+static void td_foul_score(void) {
+	int k;
+
+	if(td_score_fouled)
+		return;
+	td_score_fouled = 1;
+	if(td_score_stand >= 0) {
+		/* the run opened on a page that held a best: it stands
+		   back */
+		int placed = 0;
+		if(td_score_best > td_score_stand)
+			td_score_best = td_score_stand;
+		for(k = 0; k < td_score_book_n; ++k)
+			if(strcmp(td_score_book_name[k], td_score_own) == 0) {
+				placed = 1;
+				td_score_book_wave[k] = td_score_stand;
+			}
+		if(!placed && td_score_book_n < TD_SCORE_SLOTS) {
+			snprintf(td_score_book_name[td_score_book_n],
+			         sizeof(td_score_book_name[td_score_book_n]),
+			         "%s", td_score_own);
+			td_score_book_wave[td_score_book_n] = td_score_stand;
+			++td_score_book_n;
+		}
+		td_save_score_book();
+	} else if(td_score_best >= 0) {
+		/* the run opened on a page with no best of its own: the
+		   blank it rose from takes the page back */
+		for(k = 0; k < td_score_book_n; ) {
+			if(strcmp(td_score_book_name[k], td_score_own) == 0) {
+				const int last = td_score_book_n - 1;
+				if(k != last) {
+					snprintf(td_score_book_name[k],
+					         sizeof(td_score_book_name[k]),
+					         "%s", td_score_book_name[last]);
+					td_score_book_wave[k] = td_score_book_wave[last];
+				}
+				td_score_book_n = last;
+			} else
+				++k;
+		}
+		td_score_best = -1;
+		td_save_score_book();
+	}
+	td_send_chat("The book turns its back on this run.");
 }
 
 /* ------------------------------------------------------------------ */
@@ -3809,8 +4078,9 @@ static void td_store_command(const char* line, int seat) {
 }
 
 /* The cheat's own fistful: Zedcreds out of thin air, the store's own
-   testing purse. The reference sells its dosh at the price of the run's
-   book; this seat keeps no book, so the dosh is free. */
+   testing purse. The reference sells its dosh at the price of the
+   run's book, and this seat keeps the same book: the word fouls the
+   run all the same. */
 static void td_dosh_command(const char* line, int seat) {
 	const char* rest = line + 5;
 	int give = 0;
@@ -3832,6 +4102,7 @@ static void td_dosh_command(const char* line, int seat) {
 		snprintf(text, sizeof(text), "%d more Zedcreds in hand.", give);
 		td_send_chat(text);
 	}
+	td_foul_score();
 }
 
 /* ------------------------------------------------------------------ */
@@ -8217,6 +8488,9 @@ static void td_horde_host_tick(void) {
 							}
 						}
 						td_send_chat(text);
+						/* a wave the run stands past the book is a
+						   record the moment it rises */
+						td_note_score_wave(td_horde_wave());
 					}
 					break;
 				case TD_HORDE_INTERMISSION: {
@@ -9109,9 +9383,8 @@ static void td_teamplay_relay(int seat, const unsigned char* data, size_t len) {
    sentries give each defender their own with the next one. */
 /* /difficulty easy|normal|hard, said to the whole table: the stand's
    two levers worn as the word asks, the tables' own numbers read
-   through them from the moment the word lands. The score book the
-   word fouls in the source has no page here: nothing stands to
-   deactivate. */
+   through them from the moment the word lands. A cheat word all the
+   same: the run's score is disabled while a difficulty is set. */
 static void td_difficulty_command(int seat, const char* line) {
 	const char* word = line + 11; /* past "/difficulty" */
 	char buf[16];
@@ -9143,6 +9416,7 @@ static void td_difficulty_command(int seat, const char* line) {
 		return;
 	}
 	td_send_chat(said);
+	td_foul_score();
 }
 
 static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
@@ -9197,12 +9471,13 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				/* the ball answers a fellow's hand the same: the
 				   host owns the world the ball rolls in */
 				td_boss_command(seat, line);
-			else if(strcmp(line, "/clearwave") == 0)
-				/* the cheat word: the wave swept out. The
-				   score book the word fouls in the source
-				   has no page here: nothing stands to
-				   deactivate */
+			else if(strcmp(line, "/clearwave") == 0) {
+				/* the cheat word: the wave swept out, at
+				   the price the score book puts on the run
+				   it reaches into */
+				td_foul_score();
 				td_clear_wave_host();
+			}
 			else if(n >= 7 && (memcmp(line, "/turret", 7) == 0
 			        || memcmp(line, "/sentry", 7) == 0))
 				td_send_seat_chat(seat,
@@ -9584,11 +9859,13 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 				   bench's own brute, called where the caller
 				   looks */
 				td_boss_command(0, line);
-			else if(strcmp(line, "/clearwave") == 0)
-				/* the cheat word: the wave swept out. The score
-				   book the word fouls in the source has no
-				   page here: nothing stands to deactivate */
+			else if(strcmp(line, "/clearwave") == 0) {
+				/* the cheat word: the wave swept out, at the
+				   price the score book puts on the run it
+				   reaches into */
+				td_foul_score();
 				td_clear_wave_host();
+			}
 			else if(n >= 7 && (memcmp(line, "/turret", 7) == 0
 			        || memcmp(line, "/sentry", 7) == 0))
 				td_turret_command(line);
@@ -10268,6 +10545,17 @@ int td_server_start(const char* map_path) {
 	}
 
 	snprintf(td_map_path_current, sizeof(td_map_path_current), "%s", map_path);
+	/* the record book, read again at every start of a world: the
+	   best wave this map stood, told to the world when a page
+	   already holds one */
+	td_load_score_book();
+	if(td_score_best > 0) {
+		char page[96];
+		snprintf(page, sizeof(page),
+		         "The record book holds wave %d on this map.",
+		         td_score_best);
+		td_send_chat(page);
+	}
 	memset(&td_player, 0, sizeof(td_player));
 	memset(td_zombies, 0, sizeof(td_zombies));
 	memset(td_bosses, 0, sizeof(td_bosses));

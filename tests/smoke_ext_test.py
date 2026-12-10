@@ -3116,9 +3116,9 @@ assert 'void td_horde_add_core_max_hp(int amount);' in td_c21_hh
 
 # td_c22: the cheat's own fistful, the store's own testing purse. /dosh
 # grants Zedcreds out of thin air (the reference sells its dosh at the
-# price of the run's book; this seat keeps no book, so the dosh is
-# free), /money says the purse, and a word the seat does not know is
-# told the three words it does.
+# price of the run's book, and this seat keeps the same book now: the
+# word fouls the run all the same), /money says the purse, and a word
+# the seat does not know is told the three words it does.
 td_c22 = (root / 'src/td_server.c').read_text()
 assert 'static void td_dosh_command(const char* line, int seat)' in td_c22
 assert 'give <= 0 || give > 100000' in td_c22
@@ -4003,8 +4003,8 @@ with tempfile.TemporaryDirectory() as d:
 # player alone, /pingmark is parsed back into a ping the colour of the
 # team that said it - a second between the marks whatever said them - and
 # the client's own ping word is relayed the same way. /clearwave sweeps
-# the standing wave out; the score book the word fouls in the source has
-# no page here yet, the divergence taken on purpose.
+# the standing wave out, fouling the score book as the source's own
+# cheat word does.
 td_c33 = (root / 'src/td_server.c').read_text()
 assert '#define TD_EXT_PIEMENU_ID 0x31' in td_c33
 assert '#define TD_EXT_TEAMPLAY_ID 48' in td_c33
@@ -4921,3 +4921,76 @@ assert td_c50.count('if(hunt_own >= 0)') == 1
 assert td_c50.count('score = hunt_own;') == 1
 
 print('Hunt field pins passed')
+
+# td_c51: the record book. The best wave a map stood, one line a map in
+# towerdefense_scores.txt, kept where the client scans the same book
+# from - the tower defense folder the settings name, the server's own
+# side when the settings say nothing - and read whole again at every
+# start of a world: the first word the name, the second the count, a
+# doubled name keeping the bigger of its counts, any line that holds
+# less skipped. A map owns its line by the name the map menu knows,
+# the file sans folder and suffix, every mark a name cannot hold folded
+# to an underscore. A wave the run stands past the book is a record the
+# moment it rises - the page turns then and there, the fall of an old
+# best said once - and the cheat words, /dosh, /clearwave and
+# /difficulty, buy their help at the price of the run: the page it
+# opened with is stood back as it was, and the word goes out once.
+td_c51 = (root / 'src/td_server.c').read_text()
+# the shelf and the page's own name
+assert '#include "config.h"' in td_c51
+assert 'static void td_score_path(char* path, size_t n) {' in td_c51
+assert 'snprintf(path, n, "%s/towerdefense_scores.txt",' in td_c51
+assert 'snprintf(path, n, "towerdefense_scores.txt");' in td_c51
+assert 'static void td_score_name_of(char* out, size_t n) {' in td_c51
+assert 'if(dot && (size_t)(dot - own) > from)' in td_c51
+assert 'snprintf(out, n, "%s", "TheCourse");' in td_c51
+assert "\tout[i] = '_';" in td_c51
+# the page's own state
+assert '#define TD_SCORE_SLOTS 64' in td_c51
+assert '#define TD_SCORE_NAME_MAX 48' in td_c51
+assert td_c51.count('td_score_book_n < TD_SCORE_SLOTS') == 3  # the load, the note, the foul
+assert 'static char td_score_own[TD_SCORE_NAME_MAX] = "";' in td_c51
+assert 'static int td_score_best = -1;' in td_c51
+assert 'static int td_score_stand = -1;' in td_c51
+# the load: parse plain, cut at '#' and ';', the doubled name keeps the max
+assert 'static void td_load_score_book(void) {' in td_c51
+assert "if(*mark == '#' || *mark == ';')" in td_c51
+assert 'td_score_name_of(td_score_own, sizeof(td_score_own));' in td_c51
+assert 'if(wave > td_score_book_wave[k])' in td_c51
+assert 'td_score_stand = td_score_best;' in td_c51
+assert 'the record book holds wave %d on %s' in td_c51
+# the save: the book written whole, header and lines
+assert 'static void td_save_score_book(void) {' in td_c51
+assert 'out = fopen(path, "wb");' in td_c51
+assert 'fputs("# The tower defense record book: one line a map, its\\n", out);' in td_c51
+assert 'fputs("# best wave, kept beside the server, the same place as\\n", out);' in td_c51
+assert 'fputs("# the tuning file. A line here the game does not say may\\n", out);' in td_c51
+assert 'fputs("# live here as well.\\n", out);' in td_c51
+assert 'fprintf(out, "%s %d\\n", td_score_book_name[k], td_score_book_wave[k]);' in td_c51
+assert 'the record book cannot be written' in td_c51
+# the note: a record the moment it rises, the old best's fall said once
+assert 'static void td_note_score_wave(int wave) {' in td_c51
+assert 'if(wave <= 0 || wave <= td_score_best)' in td_c51
+assert 'Wave %d: the record falls.' in td_c51
+assert td_c51.count('td_save_score_book();') == 3  # the note, the foul's two ways out
+# the foul: the page stood back, the blank taken back, the word out once
+assert 'static void td_foul_score(void) {' in td_c51
+assert 'if(td_score_best > td_score_stand)' in td_c51
+assert 'td_score_book_wave[k] = td_score_stand;' in td_c51
+assert 'td_score_book_n = last;' in td_c51
+assert 'The book turns its back on this run.' in td_c51
+# the defs lend before the server borrows
+assert td_c51.index('static void td_load_score_book(void) {') < td_c51.index('td_load_score_book();')
+assert td_c51.index('static void td_note_score_wave(int wave) {') < td_c51.index('td_note_score_wave(td_horde_wave());')
+assert td_c51.index('static void td_foul_score(void) {') < td_c51.index('td_foul_score();')
+# the book opens with the world and says its page when one holds a best
+assert td_c51.index('td_load_score_book();') < td_c51.index('The record book holds wave %d on this map.')
+# the note lands after the wave's own word, at every wave the run stands
+assert td_c51.index('"Wave %d: %d zombies coming"') < td_c51.index('td_note_score_wave(td_horde_wave());')
+# the cheat words foul the run: the dosh after its grant, the difficulty
+# after its word, the clearwave before its sweep, both dispatches
+assert td_c51.count('td_foul_score();') == 4
+assert td_c51.count('td_foul_score();\n\t\t\t\ttd_clear_wave_host();') == 2
+assert td_c51.index('td_foul_score();') < td_c51.index('td_clear_wave_host();')
+
+print('Score book pins passed')
