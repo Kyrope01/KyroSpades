@@ -4558,7 +4558,7 @@ assert td_c44.count('#define TD_SPIT_HOLD 30.0f') == 1
 # the arithmetic, and the call at the wave's own word
 assert td_c44.count('static int td_special_due[TD_SPECIAL_DUE_MAX];') == 1
 assert td_c44.count('static int td_special_due_n = 0;') == 1
-assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 0, 0, 0}') == 1
+assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 1, 0, 0}') == 1
 assert td_c44.count('static void td_plan_specials(void) {') == 1
 assert td_c44.count('td_plan_specials();') == 1
 assert td_c44.count('k == TD_SPECIAL_BOOMER') == 1
@@ -4614,3 +4614,69 @@ assert td_c44_horde.count('int td_horde_spawn_pool(void) {') == 1
 assert td_c44.count('td_special_due_n = 0;') == 3
 
 print('Spitter brute pins passed')
+
+
+td_c45 = (root / 'src/td_server.c').read_text()
+td_c45_horde = (root / 'src/td_horde.c').read_text()
+td_c45_horde_h = (root / 'src/td_horde.h').read_text()
+# the leaper's hunt, the tuning the source stands
+assert td_c45.count('#define TD_LEAPER_HUNT_CHANCE 100') == 1
+assert td_c45.count('#define TD_HUNT_SPRINT 6.0f') == 1
+assert td_c45.count('#define TD_LEAP_EVERY 8.0') == 1
+assert td_c45.count('#define TD_LEAP_HOLD 1.0') == 1
+assert td_c45.count('#define TD_LEAP_PERCH 30') == 1
+assert td_c45.count('#define TD_LEAP_COUNTRY 50') == 1
+assert td_c45.count('#define TD_LEAP_LIFT 0.25f') == 1
+assert td_c45.count('#define TD_PERCH_RISE 4') == 1
+# the hunt's own name: the vote, read fresh every tick
+assert td_c45.count('static int td_hunt_focus = -1;') == 1
+assert td_c45.count('static void td_hunt_vote(void)') == 1
+assert td_c45.count('td_hunt_vote();') == 1
+assert td_c45.index('static void td_hunt_vote(void)') < td_c45.index('td_hunt_vote();')
+assert td_c45.count('static int td_person_alive(int seat)') == 1
+assert td_c45.count('static int td_person_pos(int seat, float* pos) {') == 1
+assert td_c45.count('static void td_person_vel(int seat, float* vel) {') == 1
+# the leaper picks its behaviour at the door: the share in a hundred
+assert td_c45.count('z->hunts = (int)(td_rng() % 100u) < TD_LEAPER_HUNT_CHANCE ? 1 : 0;') == 1
+assert td_c45.count('z->leap_ready = td_world_time + 2.0;') == 1
+assert td_c45.count('if(special == TD_SPECIAL_LEAPER) {') == 1
+# the plan grows a kind: the leaper's stone has landed
+assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 1, 0, 0}') == 1
+# the press: the hunter never walks the pack's road
+assert td_c45.count('if(p->special == TD_SPECIAL_LEAPER && p->hunts) {') == 1
+assert td_c45.count('td_leap_tick(p, pos, vel);') == 1
+assert td_c45.count('p->input.sprint = d > TD_HUNT_SPRINT;') == 1
+assert td_c45.count('td_person_vel(td_hunt_focus, vel);') == 1
+assert td_c45.count('td_hand_pack_over(p);   /* the road walks a hunter the hunt stands down */') == 1
+# the pattern's three legs, declared above the steer and defined below
+# the boss's own smoke
+assert td_c45.count('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel);') == 1
+assert td_c45.count('static double td_coil_hold(void)') == 1
+assert td_c45.count('return 0.5 + (top - 0.5) * draw;') == 1
+assert td_c45.count('static void td_leap_start(td_zombie* z, const float* to, double due,') == 1
+assert td_c45.count('static void td_leap_fly(td_zombie* z) {') == 1
+assert td_c45.count('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel) {') == 1
+assert td_c45.count('inv = 32.0f * (float)hold;') == 1
+assert td_c45.count('z->leap_ready = now + TD_LEAP_EVERY;') == 1
+assert td_c45.index('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel);') < td_c45.index('td_leap_tick(p, pos, vel);')
+assert td_c45.index('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel) {') < td_c45.index('td_leap_fly(z);')
+# the pounce homes, the perch keeps its place, and both takeoffs announce
+# themselves by the same dark red puff
+assert td_c45.count('0x80, 0x10, 0x10, 0x70, 3, 2') == 2
+assert td_c45.count('td_leap_start(z, to, due, 3);') == 1
+assert td_c45.count('td_leap_start(z, to, due, 1);') == 1
+assert td_c45.count('lead = (float)due * 0.7f;') == 1
+# the perch ring reads the ground the horde itself walks
+assert td_c45.count('td_horde_ground(px, py)') == 1
+assert td_c45.count('td_horde_ground(qx, qy)') == 1
+assert td_c45.count('if(qz > stand - TD_PERCH_RISE)') == 1
+assert td_c45_horde_h.count('int td_horde_ground(int x, int y);') == 1
+assert td_c45_horde.count('int td_horde_ground(int x, int y) {') == 1
+# a leaper in flight is steered server side, before the world steps the
+# body, and the pattern's own tick stands down while a flight holds it
+assert td_c45.count('if(z->leap_stage == 1 || z->leap_stage == 3)') == 2
+assert td_c45.count('td_leap_fly(z);') == 1
+# the hunt's name closes with the world it belonged to
+assert td_c45.count("td_hunt_focus = -1; /* the hunt's name closes with it */") == 1
+
+print('Leaper hunt pins passed')

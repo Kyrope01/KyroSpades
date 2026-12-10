@@ -172,6 +172,21 @@ static const td_special_tuning td_specials[TD_SPECIAL_COUNT] = {
    the due treads of the wave beside the grunts; the wave's own size
    is the ceiling the queue never needs past. */
 #define TD_SPECIAL_DUE_MAX TD_H_MAX_ZOMBIES
+/* The leaper's hunt, the tuning the source stands: the share in a
+   hundred the door draws a hunter at, the seconds between leaps, the
+   ceiling of the coil's squat, how distant a perch it aims from the
+   person, how distant the person stands before the two flights begin
+   at all, the lift a flight gives the sky, and the rise a perch must
+   stand above the person's own ground. The sprint is the run a
+   hunter runs while the hunted is far off. */
+#define TD_LEAPER_HUNT_CHANCE 100
+#define TD_HUNT_SPRINT 6.0f
+#define TD_LEAP_EVERY 8.0
+#define TD_LEAP_HOLD 1.0
+#define TD_LEAP_PERCH 30
+#define TD_LEAP_COUNTRY 50
+#define TD_LEAP_LIFT 0.25f
+#define TD_PERCH_RISE 4
 
 /* The kill types and the tools, the wire's own words. */
 #define TD_KILL_WEAPON 0
@@ -388,6 +403,13 @@ typedef struct {
 	double next_spit;  /* the spitter's clock: when its next breath may leave */
 	int spit_warned;   /* the plume lit for the spit about to fly */
 	float spit_off;    /* how far the last breath fell from its aim */
+	int hunts;         /* the leaper drawn a hunter of the living at its door */
+	int leap_stage;    /* the leap's leg: 0 the ground, 1 the perch flight,
+	                      2 the coil, 3 the pounce */
+	double leap_until; /* when the leg it stands on ends */
+	double leap_due;   /* how long it was meant to last */
+	double leap_ready; /* the earliest the chase may ask for its perch again */
+	float leap_to[3];  /* where a flight lands */
 	unsigned net_input;
 	int swing_shown;
 	double swing_until;
@@ -1701,6 +1723,15 @@ static void td_spawn_zombie(const td_horde_spawn_at* at, int special,
 	z->off_ledger = off_ledger ? 1 : 0;
 	z->outfit = st ? st->outfit : 0;
 	z->bounty = st ? st->bounty : 0;
+	/* The leaper picks its behaviour at the door: the walk with the
+	   pack like any grunt, or the hunt of the living on its own -
+	   which one it is, the spawner draws at the turn of the roll. A
+	   hunter spawned at the door takes a breath before its first arc:
+	   the person earns their eye on the chase. */
+	if(special == TD_SPECIAL_LEAPER) {
+		z->hunts = (int)(td_rng() % 100u) < TD_LEAPER_HUNT_CHANCE ? 1 : 0;
+		z->leap_ready = td_world_time + 2.0;
+	}
 	z->spawn_corner = at->corner >= 0 ? at->corner : -1;
 	if(z->spawn_corner >= 0 && z->spawn_corner < TD_H_SITES) {
 		if(td_pack_tail[z->spawn_corner] >= 0) {
@@ -2493,6 +2524,97 @@ static void td_zombie_bite(td_zombie* p) {
 /* the steer: the walk of the walking dead                              */
 /* ------------------------------------------------------------------ */
 
+/* The person the hunt names, the horde's own vote: every hunter picks
+   the living one nearest it, and the name with the most votes is the
+   one the whole hunt chases - read fresh every tick, so nobody
+   hunting or nobody living means no name, and the hunt stands down. */
+static int td_hunt_focus = -1;
+
+/* Whether a seat's person stands living in the world. */
+static int td_person_alive(int seat) {
+	if(seat < 0)
+		return 0;
+	if(seat == 0)
+		return td_player.spawned && td_player.alive;
+	return td_seats[seat] && td_seat_alive[seat];
+}
+
+/* The place a seat's person stands at, when they stand living. */
+static int td_person_pos(int seat, float* pos) {
+	if(!td_person_alive(seat))
+		return 0;
+	if(seat == 0) {
+		pos[0] = td_player.body.pos.x;
+		pos[1] = td_player.body.pos.y;
+		pos[2] = td_player.body.pos.z;
+		return 1;
+	}
+	if(!td_seat_pos_known[seat])
+		return 0;
+	pos[0] = td_seat_pos[seat][0];
+	pos[1] = td_seat_pos[seat][1];
+	pos[2] = td_seat_pos[seat][2];
+	return 1;
+}
+
+/* The pace a seat's person moves at, blocks a 32nd of a second: the
+   host's own body answers; a guest's steps are the only word of
+   where they stand, and no word of how fast - their aim reads a
+   body standing still (the source leads its pounce by the person's
+   pace; a guest the port owes no pace to is pounced as standing). */
+static void td_person_vel(int seat, float* vel) {
+	vel[0] = 0.0f;
+	vel[1] = 0.0f;
+	vel[2] = 0.0f;
+	if(seat == 0) {
+		vel[0] = td_player.body.vel.x;
+		vel[1] = td_player.body.vel.y;
+		vel[2] = td_player.body.vel.z;
+	}
+}
+
+/* The vote itself, a fresh name every tick. */
+static void td_hunt_vote(void) {
+	int votes[TD_COOP_MAX];
+	int seat;
+	memset(votes, 0, sizeof(votes));
+	td_hunt_focus = -1;
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		int best = -1;
+		float bd = 0.0f;
+		if(!z->used || !z->alive || !z->hunts)
+			continue;
+		for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+			float pos[3];
+			float dx, dy;
+			if(!td_person_pos(seat, pos))
+				continue;
+			dx = pos[0] - z->body.pos.x;
+			dy = pos[1] - z->body.pos.y;
+			if(best < 0 || dx * dx + dy * dy < bd) {
+				bd = dx * dx + dy * dy;
+				best = seat;
+			}
+		}
+		if(best >= 0)
+			++votes[best];
+	}
+	{
+		int top = 0;
+		for(seat = 0; seat < TD_COOP_MAX; ++seat)
+			if(votes[seat] > top) {
+				top = votes[seat];
+				td_hunt_focus = seat;
+			}
+	}
+}
+
+/* The leap pattern a hunting leaper rides, defined below the boss's
+   own smoke (its two takeoffs announce themselves by it); the steer
+   asks for it once the press is set. */
+static void td_leap_tick(td_zombie* z, const float* pos, const float* vel);
+
 /* The person the stand names: the nearest living one, host or guest,
    their place in the world and their distance out flat. The band the
    caller asks of them, none stands further than it. */
@@ -2619,6 +2741,38 @@ static void td_steer_zombie(td_zombie* p) {
 			p->input.mf = 1;
 		}
 		return;
+	}
+
+	/* The hunt owns its hunter: a leaper drawn a hunter at its door
+	   never walks the pack's road - it hands its line over and
+	   presses the person the horde's vote named, the whole way to
+	   melee range, sprinting while the hunted stands far off. (The
+	   source steers this press by its own hunt field first, the
+	   straight line being the field's fallback; this port owes the
+	   field its own stone, and presses the straight line it would
+	   fall back to.) The leap pattern rides on top of the press, and
+	   the hunt stands down to the road while nobody living holds the
+	   name. */
+	if(p->special == TD_SPECIAL_LEAPER && p->hunts) {
+		float pos[3];
+		float vel[3];
+		if(td_person_pos(td_hunt_focus, pos)) {
+			const float dx = pos[0] - p->body.pos.x;
+			const float dy = pos[1] - p->body.pos.y;
+			const float d = sqrtf(dx * dx + dy * dy);
+			td_person_vel(td_hunt_focus, vel);
+			td_hand_pack_over(p);
+			if(d > 1e-3F) {
+				p->body.ori.x = dx / d;
+				p->body.ori.y = dy / d;
+				p->body.ori.z = 0.0F;
+			}
+			p->input.mf = 1;
+			p->input.sprint = d > TD_HUNT_SPRINT;
+			td_leap_tick(p, pos, vel);
+			return;
+		}
+		td_hand_pack_over(p);   /* the road walks a hunter the hunt stands down */
 	}
 
 	/* The stand of the spitter: the acid works from its own ground,
@@ -4676,6 +4830,243 @@ static void td_spitter_tick(td_zombie* z) {
 	}
 	z->next_spit = now + TD_SPIT_EVERY;
 	z->spit_warned = 0;
+}
+
+/* The coil between the leaper's two flights: a squat held half a
+   second at most, the tuning holds its ceiling and the draw falls
+   under it - the person earns their beat to read the squat and move
+   before the pounce takes them. */
+static double td_coil_hold(void) {
+	const double draw = (double)(td_rng() % 1000u) / 1000.0;
+	const double top = TD_LEAP_HOLD > 0.5
+		? (TD_LEAP_HOLD < 1.0 ? TD_LEAP_HOLD : 1.0) : 0.5;
+	return 0.5 + (top - 0.5) * draw;
+}
+
+/* One flight begins: the leg it stands on, the place it lands, the
+   seconds it lasts - and the face turned to the landing, the jump
+   that leaves the ground if the ground still holds it. */
+static void td_leap_start(td_zombie* z, const float* to, double due,
+                          int stage) {
+	const float dx = to[0] - z->body.pos.x;
+	const float dy = to[1] - z->body.pos.y;
+	const float l = sqrtf(dx * dx + dy * dy);
+	z->leap_stage = stage;
+	z->leap_until = td_world_time + due;
+	z->leap_due = due;
+	z->leap_to[0] = to[0];
+	z->leap_to[1] = to[1];
+	z->leap_to[2] = to[2];
+	if(l > 1e-3F) {
+		z->body.ori.x = dx / l;
+		z->body.ori.y = dy / l;
+		z->body.ori.z = 0.0F;
+	}
+	if(!z->body.airborne)
+		z->input.jump = 1;
+}
+
+/* The flight steers itself whole: every tick its own line and its own
+   speed, the share of what it still owes - and a lift at the takeoff
+   that thins on the way, so the road reads as an arc in the air,
+   never a random throw. The pounce is a homing one: the person the
+   coil sprang at keeps their feet while the flight is in the air, so
+   the pounce reads its person every tick of its flight and flies at
+   where they stand; the perch flight keeps its fixed landing, for a
+   perch is a place, and the person is not. */
+static void td_leap_fly(td_zombie* z) {
+	const double now = td_world_time;
+	const double left = z->leap_until - now;
+	const double gone = z->leap_due - left;
+	if(left <= 0.0 || (!z->body.airborne && gone > 0.1)) {
+		/* the touchdown, or the ground that never let it go: the
+		   perch coil stands next, or the chase walks on again */
+		z->body.vel.x = 0.0f;
+		z->body.vel.y = 0.0f;
+		z->body.vel.z = 0.0f;
+		if(z->leap_stage == 1) {
+			z->leap_stage = 2;
+			z->leap_until = now + td_coil_hold();
+		} else {
+			z->leap_stage = 0;
+			z->leap_ready = now + TD_LEAP_EVERY;
+		}
+		return;
+	}
+	if(z->leap_stage == 3) {
+		float pos[3];
+		if(td_person_pos(td_hunt_focus, pos)) {
+			z->leap_to[0] = pos[0];
+			z->leap_to[1] = pos[1];
+			z->leap_to[2] = pos[2];
+		}
+	}
+	{
+		double hold = left;
+		float inv;
+		if(hold < 0.02)
+			hold = 0.02;
+		inv = 32.0f * (float)hold;
+		z->input.mf = 0;
+		z->input.mb = 0;
+		z->input.ml = 0;
+		z->input.mr = 0;
+		z->input.jump = 0;
+		z->input.crouch = 0;
+		z->input.sneak = 0;
+		z->input.sprint = 0;
+		z->body.vel.x = (z->leap_to[0] - z->body.pos.x) / inv;
+		z->body.vel.y = (z->leap_to[1] - z->body.pos.y) / inv;
+		z->body.vel.z = (z->leap_to[2] - z->body.pos.z) / inv
+			- TD_LEAP_LIFT * (float)hold;
+	}
+}
+
+/* The leap pattern a hunting leaper rides: the flight out to a perch
+   that stands above the person, the coil upon it that signals the
+   pounce is coming, and the pounce itself, an arc at where the person
+   is going. Every phase is visible - the perch is plain to see, the
+   coil plainer in its squat, and both give the hunted their beat to
+   move - and the takeoffs announce themselves by a dark red puff at
+   the feet. */
+static void td_leap_tick(td_zombie* z, const float* pos, const float* vel) {
+	const double now = td_world_time;
+	float sdx, sdy, sd;
+
+	/* the flights steer themselves */
+	if(z->leap_stage == 1 || z->leap_stage == 3)
+		return;
+	if(z->leap_stage == 2) {
+		/* the coil: it squats its ground, the person given their beat
+		   to read it, and the spring takes the line to where the
+		   person is going, not where they stand */
+		float px, py;
+		float to[3];
+		double due;
+		float lead;
+		z->input.mf = 0;
+		z->input.mb = 0;
+		z->input.ml = 0;
+		z->input.mr = 0;
+		z->input.jump = 0;
+		z->input.sneak = 0;
+		z->input.sprint = 0;
+		z->input.crouch = 1;
+		sdx = pos[0] - z->body.pos.x;
+		sdy = pos[1] - z->body.pos.y;
+		sd = sqrtf(sdx * sdx + sdy * sdy);
+		if(sd > 1e-3F) {
+			z->body.ori.x = sdx / sd;
+			z->body.ori.y = sdy / sd;
+			z->body.ori.z = 0.0F;
+		}
+		if(now < z->leap_until)
+			return;
+		due = (double)sd / 20.0;
+		if(due < 0.4)
+			due = 0.4;
+		if(due > 1.5)
+			due = 1.5;
+		lead = (float)due * 0.7f;
+		px = floorf(pos[0] + vel[0] * 32.0f * lead);
+		py = floorf(pos[1] + vel[1] * 32.0f * lead);
+		/* the pounce lands where the person stands, at the height
+		   they stand at: the coil aims the flight at the person, and
+		   the flight itself homes in on them below */
+		to[0] = px + 0.5f;
+		to[1] = py + 0.5f;
+		to[2] = pos[2];
+		if(px < 1.0f || py < 1.0f || px > 510.0f || py > 510.0f) {
+			to[0] = pos[0];
+			to[1] = pos[1];
+		}
+		td_leap_start(z, to, due, 3);
+		{
+			float at[3];
+			at[0] = z->body.pos.x;
+			at[1] = z->body.pos.y;
+			at[2] = z->body.pos.z + 0.6f;
+			td_boss_smoke(0, SMOKE_STYLE_GROUND, at, 2,
+			              0x80, 0x10, 0x10, 0x70, 3, 2);
+		}
+		return;
+	}
+	/* the chase asks for its perch: no arc while the cooldown stands,
+	   no arc in the air, and the person closer than half a perch
+	   earns the coil at once, sprung from the ground */
+	if(now < z->leap_ready || z->body.airborne)
+		return;
+	sdx = pos[0] - z->body.pos.x;
+	sdy = pos[1] - z->body.pos.y;
+	sd = sqrtf(sdx * sdx + sdy * sdy);
+	if(sd < (float)TD_LEAP_PERCH * 0.5f) {
+		z->leap_stage = 2;
+		z->leap_until = now + td_coil_hold();
+		return;
+	}
+	/* the range of the pattern: the chase walks the map until the
+	   person stands about this many blocks off, and only then do the
+	   two flights begin */
+	if(sd > (float)TD_LEAP_COUNTRY)
+		return;
+	{
+		/* the perch ring: a ledge a rise above the person's own
+		   ground, a perch out around them, its own side preferred */
+		const int px = (int)floorf(pos[0]);
+		const int py = (int)floorf(pos[1]);
+		const int stand = td_horde_ground(px, py);
+		int best_x = -1, best_y = 0, best_z = stand;
+		double best = 0.0;
+		int a;
+		for(a = 0; a < 24; ++a) {
+			const double ang = (double)a * (2.0 * 3.141592653589793 / 24.0);
+			const int qx = px + (int)((cos(ang) >= 0.0 ? 0.5 : -0.5)
+			                          + cos(ang) * (double)TD_LEAP_PERCH);
+			const int qy = py + (int)((sin(ang) >= 0.0 ? 0.5 : -0.5)
+			                          + sin(ang) * (double)TD_LEAP_PERCH);
+			const int qz = td_horde_ground(qx, qy);
+			double side;
+			double score;
+			if(qx < 1 || qy < 1 || qx > 510 || qy > 510)
+				continue;
+			if(qz > stand - TD_PERCH_RISE)
+				continue;   /* no ledge there */
+			side = (double)(qx - px) * (z->body.pos.x - pos[0])
+			     + (double)(qy - py) * (z->body.pos.y - pos[1]);
+			score = (double)(stand - qz) + (side > 0.0 ? 2.0 : 0.0);
+			if(score > best) {
+				best = score;
+				best_x = qx;
+				best_y = qy;
+				best_z = qz;
+			}
+		}
+		if(best_x >= 0) {
+			float to[3];
+			double due;
+			to[0] = (float)best_x + 0.5f;
+			to[1] = (float)best_y + 0.5f;
+			to[2] = (float)best_z;
+			{
+				const float fdx = to[0] - z->body.pos.x;
+				const float fdy = to[1] - z->body.pos.y;
+				due = sqrt(fdx * fdx + fdy * fdy) / 20.0;
+			}
+			if(due < 0.8)
+				due = 0.8;
+			if(due > 2.2)
+				due = 2.2;
+			td_leap_start(z, to, due, 1);
+			{
+				float at[3];
+				at[0] = z->body.pos.x;
+				at[1] = z->body.pos.y;
+				at[2] = z->body.pos.z + 0.6f;
+				td_boss_smoke(0, SMOKE_STYLE_GROUND, at, 2,
+				              0x80, 0x10, 0x10, 0x70, 3, 2);
+			}
+		}
+	}
 }
 
 /* A brute placed by a person, not by the wave: it walks and bites
@@ -6979,7 +7370,7 @@ static int td_boss_standing(void) {
    nothing to yet. */
 static int td_special_due[TD_SPECIAL_DUE_MAX];
 static int td_special_due_n = 0;
-static const int td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 0, 0, 0};
+static const int td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 1, 0, 0};
 
 /* The plan itself, the source's own arithmetic: the chance kinds roll
    a percentile a place a wave, the percentile itself climbing a notch
@@ -7279,6 +7670,10 @@ static void td_world_update(void) {
 static void td_world_tick(void) {
 	const double now = td_world_time;
 
+	/* the hunt's own name, read fresh every tick: nobody hunting or
+	   nobody living means no name, and the hunters stand down */
+	td_hunt_vote();
+
 	/* the fallen rise again on their own clock: the spawn's own word,
 	   the client's coin only a countdown beside it */
 	if(!td_player.alive && td_respawn_at >= 0.0 && now >= td_respawn_at) {
@@ -7323,6 +7718,10 @@ static void td_world_tick(void) {
 		td_physics_step_result r;
 		if(!z->used || !z->alive)
 			continue;
+		/* a leaper in flight is steered server side: the arc is
+		   handled here, before the world steps the body */
+		if(z->leap_stage == 1 || z->leap_stage == 3)
+			td_leap_fly(z);
 		z->input.holding_gun = 0;
 		z->input.secondary_fire = 0;
 		z->input.move_scale = 1.0F;
@@ -8930,6 +9329,7 @@ void td_server_stop(void) {
 	td_player_blocks = 50;
 	td_difficulty = TD_DIFFICULTY_NORMAL; /* the stand resets with the world */
 	td_special_due_n = 0; /* the plan the world owed closes with it */
+	td_hunt_focus = -1; /* the hunt's name closes with it */
 	{
 		int s;
 		memset(td_seat_zc, 0, sizeof(td_seat_zc));
