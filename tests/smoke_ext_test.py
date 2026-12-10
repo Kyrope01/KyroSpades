@@ -4092,3 +4092,20 @@ assert 'td_seat_ext_pie[seat] = 0;' in td_c33
 assert 'td_seat_last_ping[0] = 0.0;' in td_c33
 
 print('Pie menu and teamplay pins passed')
+
+# td_c34: a sentry never answers to a seat's own name. The turret subs
+# are the wire's own road, but the ids one to three are a fellow's at
+# the table, so the guns start above the seats, wrap above them too,
+# and the build breaks the day it stops holding.
+td_c34 = (root / 'src/td_server.c').read_text()
+assert '#define TD_TURRET_ID_FIRST 4' in td_c34
+assert 'typedef char td_turret_ids_above_seats[TD_TURRET_ID_FIRST >= TD_COOP_MAX ? 1 : -1];' in td_c34
+assert 'static unsigned char td_turret_next_id = TD_TURRET_ID_FIRST;' in td_c34
+assert td_c34.count('td_turret_next_id = TD_TURRET_ID_FIRST;') == 2  # the opening name and the world's close
+assert 'if(++id == 0)\n\t\t\t\t\tid = TD_TURRET_ID_FIRST;' in td_c34  # the wrap never lands on a seat
+assert 'td_turret_next_id = (unsigned char)(id == 255 ? TD_TURRET_ID_FIRST : id + 1);' in td_c34
+assert "the wire's own name for it, above the seats" in td_c34
+assert 'td_turret_next_id = 1;' not in td_c34
+assert 'id == 255 ? 1 : id + 1' not in td_c34
+
+print('Turret id pins passed')

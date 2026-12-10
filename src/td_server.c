@@ -235,6 +235,11 @@ static const td_store_item td_store_catalog[TD_STORE_ITEMS] = {
    returns. A pillar of two real blocks the server aims and fires -
    the entity only the play upon them. */
 #define TD_TURRET_MAX 32
+/* A sentry's own name on the wire starts above the seats: one to
+   three are a fellow's own at the table, and a gun never answers to
+   a defender's name. The td_turret_ids_above_seats guard breaks the
+   build the day it stops holding. */
+#define TD_TURRET_ID_FIRST 4
 #define TD_TURRET_RANGE 48.0f
 #define TD_TURRET_SCAN 0.25
 #define TD_TURRET_PLACE_RANGE 8.0f
@@ -303,7 +308,7 @@ static td_zombie td_zombies[TD_ZOMBIE_MAX];
    upon them. */
 typedef struct {
 	int used;
-	unsigned char id;   /* the wire's own name for it, 1..255 */
+	unsigned char id;   /* the wire's own name for it, above the seats */
 	int level;         /* 1..3: an index of the tuning tables */
 	int x, y;          /* the pillar's own column */
 	int z;             /* the pillar's LOWER block; the upper is z - 1 */
@@ -314,7 +319,7 @@ typedef struct {
 	int spent;         /* what its builder sank into it, for the refund */
 } td_turret;
 static td_turret td_turrets[TD_TURRET_MAX];
-static unsigned char td_turret_next_id = 1;
+static unsigned char td_turret_next_id = TD_TURRET_ID_FIRST;
 static double td_turret_resend_next = 0.0;
 static int td_turret_dirty = 0;
 
@@ -404,6 +409,7 @@ static unsigned char td_store_seat_sent_level[TD_COOP_MAX][TD_STORE_ITEMS];
    wire's own promise, and the build breaks the day it stops
    holding. */
 typedef char td_seat_ids_below_zombies[TD_COOP_MAX <= TD_ZOMBIE_ID_FIRST ? 1 : -1];
+typedef char td_turret_ids_above_seats[TD_TURRET_ID_FIRST >= TD_COOP_MAX ? 1 : -1];
 static int td_seat_hp[TD_COOP_MAX];
 static float td_seat_pos[TD_COOP_MAX][3];
 static float td_seat_ori[TD_COOP_MAX][3];
@@ -3114,9 +3120,9 @@ static void td_turret_place(int level) {
 				if(!used)
 					break;
 				if(++id == 0)
-					id = 1;
+					id = TD_TURRET_ID_FIRST;
 			}
-			td_turret_next_id = (unsigned char)(id == 255 ? 1 : id + 1);
+			td_turret_next_id = (unsigned char)(id == 255 ? TD_TURRET_ID_FIRST : id + 1);
 			td_turrets[k].used = 1;
 				td_turrets[k].id = id;
 				td_turrets[k].level = level;
@@ -5334,7 +5340,7 @@ void td_server_stop(void) {
 	td_respawn_at = -1.0;
 	/* the sentries stand down with the world they stood in */
 	memset(td_turrets, 0, sizeof(td_turrets));
-	td_turret_next_id = 1;
+	td_turret_next_id = TD_TURRET_ID_FIRST;
 	td_turret_resend_next = 0.0;
 	td_turret_dirty = 0;
 	td_release_map();
