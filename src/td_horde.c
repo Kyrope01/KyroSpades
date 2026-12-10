@@ -38,6 +38,11 @@ static uint64_t* h_cols = NULL;
 static int16_t* h_surf_z = NULL;
 static int8_t* h_surf_n = NULL;
 static int32_t *h_dist = NULL, *h_dig_dist = NULL, *h_veto_dist = NULL;
+/* The hunt field: the same surfaces, flooded from the person the host
+   names instead of the core. One walk for every hunter. */
+static int32_t* h_hunt_dist = NULL;
+static int h_hunt_x = -1, h_hunt_y = -1;
+static double h_hunt_at = -1e9;
 static int32_t *h_heap_d = NULL, *h_heap_s = NULL;
 static int h_heap_n = 0, h_heap_cap = 0;
 static int h_on = 0;
@@ -338,7 +343,8 @@ static int h_held_out(int x, int y, int block_x, int block_y, const int32_t* hel
    walk and the veto asks with; with it the richer one a spade would. See
    td_horde.h and the source for the prices - they are the mode's own
    balance, carried across unchanged. */
-static void h_flood(int32_t* dist, int block_x, int block_y, int dig, const int32_t* held, int held_n) {
+static void h_flood(int32_t* dist, int block_x, int block_y, int dig,
+                    const int32_t* held, int held_n, int seed_x, int seed_y) {
 	for(size_t i = 0; i < (size_t)TD_H_CELLS * TD_H_SURF; ++i)
 		dist[i] = TD_H_UNREACHABLE;
 	static const int kDx[4] = {1, -1, 0, 0};
@@ -349,6 +355,35 @@ static void h_flood(int32_t* dist, int block_x, int block_y, int dig, const int3
 	if(h_held_out(cx, cy, block_x, block_y, held, held_n))
 		return;
 	h_heap_n = 0;
+	/* The hunt seeds differently: every surface of the hunted person's
+	   column joins at zero, and all surfaces of their four neighbours
+	   join at one - the walk to them spreads from wherever they stand,
+	   and the crossing prices keep the rest of the route honest. */
+	if(seed_x >= 0 && seed_y >= 0) {
+		int k, m;
+		for(k = 0; k < td_horde_surf_count(seed_x, seed_y); ++k) {
+			int s = h_cell(seed_x, seed_y) * TD_H_SURF + k;
+			if(dist[s] == TD_H_UNREACHABLE &&
+			   !h_held_out(seed_x, seed_y, block_x, block_y, held, held_n)) {
+				dist[s] = 0;
+				h_heap_push(0, (int32_t)s);
+			}
+		}
+		for(k = 0; k < 4; ++k) {
+			int x = seed_x + kDx[k], y = seed_y + kDy[k];
+			int base;
+			if(x < 0 || x >= TD_H_W || y < 0 || y >= TD_H_H)
+				continue;
+			if(h_held_out(x, y, block_x, block_y, held, held_n))
+				continue;
+			base = h_cell(x, y) * TD_H_SURF;
+			for(m = 0; m < td_horde_surf_count(x, y); ++m)
+				if(dist[base + m] == TD_H_UNREACHABLE) {
+					dist[base + m] = 1;
+					h_heap_push(1, (int32_t)(base + m));
+				}
+		}
+	} else {
 	/* The seeds: the core's own floors - only the ones at the marker's
 	   named layer when the host names it - and the cells beside them, on
 	   the floors that truly stand beside the core. A marker buried past
@@ -434,6 +469,7 @@ static void h_flood(int32_t* dist, int block_x, int block_y, int dig, const int3
 			}
 		}
 	}
+	}   /* the hunt seeds closed; the core seeds close above */
 	while(h_heap_n > 0) {
 		int d, s;
 		h_heap_pop(&d, &s);
@@ -557,10 +593,13 @@ static void h_recompute(void) {
 		h_surf_z[i] = -1;
 	for(size_t i = 0; i < (size_t)TD_H_CELLS; ++i)
 		h_surf_n[i] = -1;
-	h_flood(h_dist, -1, -1, 0, NULL, 0);
-	h_flood(h_dig_dist, -1, -1, 1, NULL, 0);
+	h_flood(h_dist, -1, -1, 0, NULL, 0, -1, -1);
+	h_flood(h_dig_dist, -1, -1, 1, NULL, 0, -1, -1);
 	h_dirty = 0;
 	h_scouted = 0;
+	/* the hunt walk goes stale at the same time: the next hunt_follow
+	   floods it from wherever its person stands on the new ground */
+	h_hunt_at = -1e9;
 }
 
 /* --- the reads --------------------------------------------------------------- */
@@ -692,6 +731,120 @@ int td_horde_next_step(int x, int y, int* tx, int* ty) {
 	*tx = bx;
 	*ty = by;
 	return 1;
+}
+
+/* The hunt advice: the same weighing the pack next_step makes, taken on
+   the hunt field - the neighbour with the lowest hunt distance that the
+   walker's footing prices cheapest, so the route around a wall is still
+   a route to the player wherever the map keeps one. At the hunted cell no
+   step helps: attack and spawn are the hunter's business there. Off the
+   field, straight for the person, terrain permitting - the chase keeps
+   moving. False when no player is hunted, no ground is stood on, or
+   nothing helps. */
+int td_horde_hunt_step(int x, int y, int* tx, int* ty) {
+	static const int kDx[4] = {1, -1, 0, 0};
+	static const int kDy[4] = {0, 0, 1, -1};
+	if(h_hunt_x < 0 || h_hunt_y < 0)
+		return 0;
+	if(x < 0 || x >= TD_H_W || y < 0 || y >= TD_H_H)
+		return 0;
+	if(td_horde_surf_count(x, y) <= 0)
+		return 0; /* nowhere to stand */
+	int bk = h_best_state(h_hunt_dist, x, y);
+	int here = bk < 0 ? TD_H_UNREACHABLE : h_hunt_dist[h_cell(x, y) * TD_H_SURF + bk];
+	int z = h_surface(x, y, bk < 0 ? 0 : bk);
+	uint64_t side_ax = td_horde_column(x, y + 1), side_bx = td_horde_column(x, y - 1);
+	uint64_t side_ay = td_horde_column(x + 1, y), side_by = td_horde_column(x - 1, y);
+	int best = -1, bx = -1, by = -1;
+	for(int k = 0; k < 4; ++k) {
+		int nx = x + kDx[k], ny = y + kDy[k];
+		if(nx < 0 || nx >= TD_H_W || ny < 0 || ny >= TD_H_H)
+			continue;
+		int base = h_cell(nx, ny) * TD_H_SURF;
+		for(int m = 0; m < td_horde_surf_count(nx, ny); ++m) {
+			int nd = h_hunt_dist[base + m];
+			if(nd < 0)
+				continue;
+			uint64_t sa = kDx[k] != 0 ? side_ax : side_ay;
+			uint64_t sb = kDx[k] != 0 ? side_bx : side_by;
+			int price = h_cross_price(z, nx, ny, m, kDx[k], sa, sb);
+			if(price < 0)
+				continue;
+			int score = nd + price;
+			if(here >= 0 && score > here)
+				continue;
+			if(best < 0 || score < best) {
+				best = score;
+				bx = nx;
+				by = ny;
+			}
+		}
+	}
+	if(here == 0)
+		return 0; /* at the person's own cell: the hunter's own business */
+	if(bx < 0) {
+		/* off the field: press straight for the person, terrain permitting */
+		if(x == h_hunt_x && y == h_hunt_y)
+			return 0;
+		int ax = h_hunt_x - x, ay = h_hunt_y - y;
+		if(ax < 0)
+			ax = -ax;
+		if(ay < 0)
+			ay = -ay;
+		int sx = ax >= ay ? (h_hunt_x > x ? 1 : -1) : 0;
+		int sy = sx == 0 ? (h_hunt_y > y ? 1 : -1) : 0;
+		if(sx != 0 && td_horde_surf_count(x + sx, y) > 0) {
+			*tx = x + sx;
+			*ty = y;
+			return 1;
+		}
+		if(sy != 0 && td_horde_surf_count(x, y + sy) > 0) {
+			*tx = x;
+			*ty = y + sy;
+			return 1;
+		}
+		if(sx != 0 && td_horde_surf_count(x, y + (h_hunt_y > y ? 1 : -1)) > 0) {
+			*tx = x;
+			*ty = y + (h_hunt_y > y ? 1 : -1);
+			return 1;
+		}
+		return 0;
+	}
+	*tx = bx;
+	*ty = by;
+	return 1;
+}
+
+/* The hunt field follows the person the host names: a flood each cell
+   the person takes, and one per TD_H_HUNT_REFRESH seconds while they
+   hold it. Map edits stale the walk along with everything else, the
+   shared recompute handles it, and an unnamed person stands the field
+   down so the hunters press their own way. */
+void td_horde_hunt_follow(int px, int py, double now) {
+	if(px < 0 || py < 0 || px >= TD_H_W || py >= TD_H_H) {
+		h_hunt_x = -1;
+		h_hunt_y = -1;
+		return;
+	}
+	if(px == h_hunt_x && py == h_hunt_y &&
+	   now - h_hunt_at < TD_H_HUNT_REFRESH)
+		return;
+	h_hunt_x = px;
+	h_hunt_y = py;
+	h_hunt_at = now;
+	h_flood(h_hunt_dist, -1, -1, 0, NULL, 0, px, py);
+}
+
+/* The best the hunt field says about the column underfoot, asked by the
+   host's chase and its windows: the walk has no data about columns it
+   never reached, and -1 is the answer there. */
+int td_horde_hunt_reach(int x, int y) {
+	if(x < 0 || x >= TD_H_W || y < 0 || y >= TD_H_H)
+		return TD_H_UNREACHABLE;
+	if(h_hunt_x < 0 || h_hunt_dist == NULL)
+		return TD_H_UNREACHABLE;
+	int bk = h_best_state(h_hunt_dist, x, y);
+	return bk < 0 ? TD_H_UNREACHABLE : h_hunt_dist[h_cell(x, y) * TD_H_SURF + bk];
 }
 
 int td_horde_next_step_foot(int x, int y, int zfoot, int* tx, int* ty, int* tz) {
@@ -907,7 +1060,7 @@ int td_horde_can_build(int x, int y, int z) {
 		return 1;
 	if(z < 0 || z >= TD_H_D)
 		return 1;
-	h_flood(h_veto_dist, x, y, 0, NULL, 0);
+	h_flood(h_veto_dist, x, y, 0, NULL, 0, -1, -1);
 	if(h_reach_spawn(h_veto_dist))
 		return 1;
 	if(!h_reach_spawn(h_dist))
@@ -945,7 +1098,7 @@ int td_horde_can_build_line(const int* xs, const int* ys, int n) {
 		}
 		if(hn == 0)
 			return 1;
-		h_flood(h_veto_dist, -1, -1, 0, held, hn);
+		h_flood(h_veto_dist, -1, -1, 0, held, hn, -1, -1);
 		if(h_reach_spawn(h_veto_dist))
 			return 1;
 		if(!h_reach_spawn(h_dist))
@@ -1772,9 +1925,11 @@ int td_horde_start(const td_horde_config* cfg, td_horde_column_fn load, void* ct
 	h_dist = (int32_t*)malloc((size_t)TD_H_CELLS * TD_H_SURF * sizeof(int32_t));
 	h_dig_dist = (int32_t*)malloc((size_t)TD_H_CELLS * TD_H_SURF * sizeof(int32_t));
 	h_veto_dist = (int32_t*)malloc((size_t)TD_H_CELLS * TD_H_SURF * sizeof(int32_t));
+	h_hunt_dist = (int32_t*)malloc((size_t)TD_H_CELLS * TD_H_SURF * sizeof(int32_t));
 	h_heap_d = (int32_t*)malloc((size_t)(1 << 20) * sizeof(int32_t));
 	h_heap_s = (int32_t*)malloc((size_t)(1 << 20) * sizeof(int32_t));
-	if(!h_cols || !h_surf_z || !h_surf_n || !h_dist || !h_dig_dist || !h_veto_dist || !h_heap_d || !h_heap_s) {
+	if(!h_cols || !h_surf_z || !h_surf_n || !h_dist || !h_dig_dist || !h_veto_dist ||
+	   !h_hunt_dist || !h_heap_d || !h_heap_s) {
 		td_horde_stop();
 		return 0;
 	}
@@ -1829,12 +1984,17 @@ void td_horde_stop(void) {
 	free(h_dist);
 	free(h_dig_dist);
 	free(h_veto_dist);
+	free(h_hunt_dist);
 	free(h_heap_d);
 	free(h_heap_s);
 	h_cols = NULL;
 	h_surf_z = NULL;
 	h_surf_n = NULL;
 	h_dist = h_dig_dist = h_veto_dist = NULL;
+	h_hunt_dist = NULL;
+	h_hunt_x = -1;
+	h_hunt_y = -1;
+	h_hunt_at = -1e9;
 	h_heap_d = h_heap_s = NULL;
 	h_heap_cap = 0;
 	h_heap_n = 0;

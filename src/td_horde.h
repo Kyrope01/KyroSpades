@@ -181,6 +181,17 @@ int td_horde_solid(int x, int y, int z);
 uint64_t td_horde_column(int x, int y);
 int td_horde_surf_count(int x, int y);
 
+/* The hunt field: the same surfaces, the same prices, flooded from the
+   person the host names instead of the core - one walk for every hunter,
+   as the core field is one walk for every grunt. Follow names the person
+   (a flood the moment they take a cell, TD_H_HUNT_REFRESH seconds while
+   they hold it, -1 stands the hunt down); step lends the advice the
+   press reads, reach the distance the chase and its windows score on. */
+#define TD_H_HUNT_REFRESH 1.0
+void td_horde_hunt_follow(int px, int py, double now);
+int td_horde_hunt_step(int x, int y, int* tx, int* ty);
+int td_horde_hunt_reach(int x, int y);
+
 /* The veto: may this block stand, or this line of columns? */
 int td_horde_can_build(int x, int y, int z);
 int td_horde_can_build_line(const int* xs, const int* ys, int n);

@@ -4584,8 +4584,8 @@ assert td_c44.count('static int td_spitter_nearest') == 1
 assert td_c44.count('static void td_spitter_arc(') == 1
 assert td_c44.count('static void td_spitter_tick(td_zombie* z) {') == 1
 assert td_c44.count('td_spitter_tick(z);') == 1
-assert td_c44.count('p->spit_off <= TD_SPIT_OFF_SHUT') == 1
-assert td_c44.count('(p->body.pos.x - pos[0]) / d') == 1
+assert td_c44.count('p->spit_off <= TD_SPIT_OFF_SHUT') == 2  # the breath of the stand and the windows' hold
+assert td_c44.count('p->body.ori.x = -pdx / pd;') == 1  # the stand walks back out of the band
 assert td_c44.count('(int)floorf(pos[2] + 2.25f) + 1.5f') == 1
 assert td_c44.count('td_acid_spit_book(at_pos, now + (double)rode)') == 1
 assert td_c44.count('the client draws the spitball') == 1
@@ -4643,11 +4643,11 @@ assert td_c45.count('if(special == TD_SPECIAL_LEAPER) {') == 1
 # the plan grows a kind: the leaper's stone has landed
 assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0}') == 1  # spitter, tank, healer, leaper and breaker live
 # the press: the hunter never walks the pack's road
-assert td_c45.count('if(p->special == TD_SPECIAL_LEAPER && p->hunts) {') == 1
-assert td_c45.count('td_leap_tick(p, pos, vel);') == 1
-assert td_c45.count('p->input.sprint = d > TD_HUNT_SPRINT;') == 2  # the hunter's press and the boomer's chase
-assert td_c45.count('td_person_vel(td_hunt_focus, vel);') == 1
-assert td_c45.count('td_hand_pack_over(p);   /* the road walks a hunter the hunt stands down */') == 1
+assert td_c45.count('p->special == TD_SPECIAL_LEAPER && p->hunts') == 2  # the hunt's mind, and the prints it owes nothing
+assert td_c45.count('td_leap_tick(p, hpos, hvel);') == 1
+assert td_c45.count('p->input.sprint = pd > TD_HUNT_SPRINT;') == 1  # the hunt's press, the field steering first
+assert td_c45.count('td_person_vel(td_hunt_focus, hvel);') == 1
+assert td_c45.count('the road walks a hunter the hunt stands down or') == 1
 # the pattern's three legs, declared above the steer and defined below
 # the boss's own smoke
 assert td_c45.count('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel);') == 1
@@ -4658,7 +4658,7 @@ assert td_c45.count('static void td_leap_fly(td_zombie* z) {') == 1
 assert td_c45.count('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel) {') == 1
 assert td_c45.count('inv = 32.0f * (float)hold;') == 1
 assert td_c45.count('z->leap_ready = now + TD_LEAP_EVERY;') == 1
-assert td_c45.index('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel);') < td_c45.index('td_leap_tick(p, pos, vel);')
+assert td_c45.index('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel);') < td_c45.index('td_leap_tick(p, hpos, hvel);')
 assert td_c45.index('static void td_leap_tick(td_zombie* z, const float* pos, const float* vel) {') < td_c45.index('td_leap_fly(z);')
 # the pounce homes, the perch keeps its place, and both takeoffs announce
 # themselves by the same dark red puff
@@ -4841,3 +4841,83 @@ assert td_c49.count('{"Breaker", 68, 7, 8, 60, 0, 0, 0, 0, 0, 0, 0, 100},') == 1
 assert td_c49.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0}') == 1
 
 print('Breaker siege pins passed')
+
+
+# td_c50: the hunt's own field. The walk the hunters press along is the
+# same walk the pack walks to the core - flooded from the person the vote
+# names, every surface of their column at zero and their four neighbours
+# at one, refreshed once a cell and once a second while they hold it,
+# staled with every recompute, and stood down with the name. The advice is
+# the pack's own weighing read on the hunt field; the straight press is
+# what a walker falls back to where the field holds no data, and a hunt
+# gone silent hands its hunter to the road until the field reads again.
+td_c50_horde_h = (root / 'src/td_horde.h').read_text()
+td_c50_horde = (root / 'src/td_horde.c').read_text()
+td_c50 = (root / 'src/td_server.c').read_text()
+# the tuning the field runs on, and the three reads it lends
+assert td_c50_horde_h.count('#define TD_H_HUNT_REFRESH 1.0') == 1
+assert td_c50_horde_h.count('void td_horde_hunt_follow(int px, int py, double now);') == 1
+assert td_c50_horde_h.count('int td_horde_hunt_step(int x, int y, int* tx, int* ty);') == 1
+assert td_c50_horde_h.count('int td_horde_hunt_reach(int x, int y);') == 1
+# the field itself: its own array beside the core's, its person's cell, its clock
+assert td_c50_horde.count('static int32_t* h_hunt_dist = NULL;') == 1
+assert td_c50_horde.count('static int h_hunt_x = -1, h_hunt_y = -1;') == 1
+assert td_c50_horde.count('h_hunt_at = -1e9;') == 3  # the static, the stale recompute, the stop
+assert td_c50_horde.count('h_hunt_x = -1;') == 2    # the stand-down and the stop
+assert td_c50_horde.count('h_hunt_dist = (int32_t*)malloc') == 1
+assert td_c50_horde.count('free(h_hunt_dist);') == 1
+# the seeding: the person's column at zero, the four neighbours at one
+assert td_c50_horde.count('if(seed_x >= 0 && seed_y >= 0) {') == 1
+assert td_c50_horde.count('td_horde_surf_count(seed_x, seed_y); ++k)') == 1
+assert td_c50_horde.count('int x = seed_x + kDx[k], y = seed_y + kDy[k];') == 1
+assert td_c50_horde.count('/* the hunt seeds closed; the core seeds close above */') == 1
+# the follow: a flood the moment the person takes a cell, once a second
+# while they hold it, the name's absence standing the hunt down
+assert td_c50_horde.count('h_flood(h_hunt_dist, -1, -1, 0, NULL, 0, px, py);') == 1
+assert td_c50_horde.count('now - h_hunt_at < TD_H_HUNT_REFRESH)') == 1
+# the advice: the pack's own weighing on the hunt field, at the person no
+# step helps, off the field the straight press, terrain permitting
+assert td_c50_horde.count('int td_horde_hunt_step(int x, int y, int* tx, int* ty) {') == 1
+assert td_c50_horde.count('h_best_state(h_hunt_dist, x, y)') == 2
+assert td_c50_horde.count("return 0; /* at the person's own cell: the hunter's own business */") == 1
+assert td_c50_horde.count('int sx = ax >= ay ? (h_hunt_x > x ? 1 : -1) : 0;') == 1
+# the reach: the silence -1 the chase probe and the windows read
+assert td_c50_horde.count('if(h_hunt_x < 0 || h_hunt_dist == NULL)') == 1
+# the defs lend before the server borrows
+assert td_c50_horde.index('int td_horde_hunt_step(int x, int y, int* tx, int* ty) {') < \
+       td_c50_horde.index('h_flood(h_hunt_dist, -1, -1, 0, NULL, 0, px, py);')
+# the world follows the name the vote drew, flood and stand-down alike
+assert td_c50.count('td_horde_hunt_follow((int)floorf(hpos[0]),') == 1
+assert td_c50.count('td_horde_hunt_follow(-1, -1, now);') == 1
+assert td_c50.index('td_hunt_vote();') < td_c50.index('td_horde_hunt_follow((int)floorf(hpos[0]),')
+# the press itself: the field steers first, the stand keeps the band,
+# the stair either way is hopped where the face reads it
+assert td_c50.count('static void td_face_ahead(td_zombie* p, int cx, int cy, int fz,') == 1
+assert td_c50.count('static void td_hop_step(td_zombie* p, int cx, int cy, int fz) {') == 1
+assert td_c50.count('td_hop_step(p, cx, cy, fz);') == 1
+assert td_c50.count('static void td_hunt_tick(td_zombie* p, int cx, int cy, int fz) {') == 1
+assert td_c50.count('stepped = td_horde_hunt_step(cx, cy, &hx, &hy);') == 1
+assert td_c50.count('band_stand = (float)TD_SPIT_RANGE;') == 1
+assert td_c50.count('p->input.mf = p->special == TD_SPECIAL_LEAPER ||') == 1
+assert td_c50.count('p->input.sprint = pd > TD_HUNT_SPRINT;') == 1
+assert td_c50.count('td_hunt_tick(p, cx, cy, fz);') == 2  # the hunt's minds and the boomer's chase
+assert td_c50.index('static void td_hunt_tick(td_zombie* p, int cx, int cy, int fz) {') < \
+       td_c50.index('td_hunt_tick(p, cx, cy, fz);')
+# the hunt owns its hunter only while the field reads at the feet: a
+# silence hands it to the road, and takes it back when the field reads
+assert td_c50.count('hunt_blind = hunts_mind &&') == 1
+assert td_c50.count('td_horde_hunt_reach(cx, cy) < 0 &&') == 1
+assert td_c50.count('the road walks a hunter the hunt stands down or') == 1
+assert td_c50.count('if(!hunt_handled) {') == 1
+# a hunter's windows score on the hunt while the hunt reads, on the road
+# while the hunter walks it blind, and the design's own holds stand
+# excused: the spitter's band with its line flying, the leaper mid air
+assert td_c50.count('int hunts_on_own = 0;') == 1
+assert td_c50.count('hunts_on_own = p->leap_stage != 0;') == 1
+assert td_c50.count('if(hunts_on_own)') == 1
+assert td_c50.count('hunts_mind && !hunts_on_own && !hunt_blind') == 1
+assert td_c50.count('const int hunt_own = td_horde_hunt_reach(cx, cy);') == 1
+assert td_c50.count('if(hunt_own >= 0)') == 1
+assert td_c50.count('score = hunt_own;') == 1
+
+print('Hunt field pins passed')

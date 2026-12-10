@@ -2877,6 +2877,106 @@ static void td_breaker_tick(td_zombie* p, int cx, int cy, int fz) {
 	}
 }
 
+/* The facing column, cast on the map at the foot, the head and the sky
+   over it - the one question any walk's own hop asks of the way ahead. */
+static void td_face_ahead(td_zombie* p, int cx, int cy, int fz,
+                          int* fx, int* fy, int* foot, int* head, int* sky) {
+	int sx = 0, sy = 0;
+	if(fabsf(p->body.ori.x) >= fabsf(p->body.ori.y))
+		sx = p->body.ori.x > 0.0F ? 1 : -1;
+	else
+		sy = p->body.ori.y > 0.0F ? 1 : -1;
+	*fx = cx + sx;
+	*fy = cy + sy;
+	*foot = td_horde_solid(*fx, *fy, fz - 1);
+	*head = td_horde_solid(*fx, *fy, fz);
+	*sky = td_horde_solid(*fx, *fy, fz + 1);
+}
+
+/* The hop the way ahead asks of any walker: a stair of one block or two
+   under an open sky is taken the moment the face reads it, never held
+   back for a stuck clock - the hunt never drew the spade and never used
+   the stuck rescue, but the common answers hold, and the hop is one. */
+static void td_hop_step(td_zombie* p, int cx, int cy, int fz) {
+	int fx = 0, fy = 0;
+	int foot = 0, head = 0, sky = 0;
+	td_face_ahead(p, cx, cy, fz, &fx, &fy, &foot, &head, &sky);
+	if(!foot && !head)
+		return;
+	if(!sky)
+		p->input.jump = 1;
+}
+
+/* The hunt of the spitter and the leaper (and the boomer its chase
+   handed the same press): the person the horde names is the
+   destination, and the walk to them is the same walk the horde walks
+   to the core - a field of this hunt, flooded from the person it names
+   and refreshed while they hold it - so the way past a wall is the way
+   of the field, around and over and never through, as it never was for
+   the pack. The field steers first; the straight press at the person is
+   what a walker falls back to where the field has no data. The leaper
+   presses the whole way, to melee range; a boomer handed the chase
+   presses the same, for its burst needs the contact; the spitter holds
+   its own ground inside the reach of the spit and lets the acid close.
+   A stair either way is hopped where the face reads it. */
+static void td_hunt_tick(td_zombie* p, int cx, int cy, int fz) {
+	float pos[3];
+	int hx = cx, hy = cy;
+	int stepped;
+	float band_stand, breath;
+	if(!td_person_pos(td_hunt_focus, pos))
+		return; /* nobody: the hunt stands */
+	{
+		const float pdx = pos[0] - p->body.pos.x;
+		const float pdy = pos[1] - p->body.pos.y;
+		const float pd = sqrtf(pdx * pdx + pdy * pdy);
+		stepped = td_horde_hunt_step(cx, cy, &hx, &hy);
+		if(stepped) {
+			const float ax = (float)hx + 0.5F - p->body.pos.x;
+			const float ay = (float)hy + 0.5F - p->body.pos.y;
+			const float al = sqrtf(ax * ax + ay * ay);
+			if(al > 1e-3F) {
+				p->body.ori.x = ax / al;
+				p->body.ori.y = ay / al;
+				p->body.ori.z = 0.0F;
+			}
+		} else if(pd > 1e-3F) {
+			p->body.ori.x = pdx / pd;
+			p->body.ori.y = pdy / pd;
+			p->body.ori.z = 0.0F;
+		}
+		/* the stand, kept inside the band the tuning draws: no nearer
+		   than the band's own edge lets stand, and a breath the walls
+		   shut out hands the walker back to the road */
+		band_stand = 1.0F;
+		if(TD_SPIT_HOLD < (float)TD_SPIT_RANGE)
+			band_stand = TD_SPIT_HOLD;
+		else
+			band_stand = (float)TD_SPIT_RANGE;
+		if(band_stand < 1.0F)
+			band_stand = 1.0F;
+		breath = p->special != TD_SPECIAL_SPITTER ||
+		         p->spit_off <= TD_SPIT_OFF_SHUT;
+		if(p->special == TD_SPECIAL_SPITTER && breath && pd > 1e-3F &&
+		   pd < band_stand) {
+			/* the person walked the band in, the line holds, and the
+			   stand keeps the distance it was made to keep */
+			p->body.ori.x = -pdx / pd;
+			p->body.ori.y = -pdy / pd;
+			p->body.ori.z = 0.0F;
+			p->input.mf = 1;
+			p->input.sprint = 0;
+		} else {
+			p->input.mf = p->special == TD_SPECIAL_LEAPER ||
+			              p->special == TD_SPECIAL_BOOMER ||
+			              pd > band_stand || !breath;
+			p->input.sprint = pd > TD_HUNT_SPRINT;
+		}
+	}
+	if(!p->body.airborne)
+		td_hop_step(p, cx, cy, fz);
+}
+
 /* One walker's mind for one tick, the source's own steer with the
    brute minds left for their own stone: the prints of the heels, the
    pack's single file, the strayed read, the unstick's clocks, the
@@ -2899,6 +2999,7 @@ static void td_steer_zombie(td_zombie* p) {
 	int cx, cy, fz;
 	float sepx = 0.0F, sepy = 0.0F;
 	td_zombie* ahead = NULL;
+	int hunts_mind = 0, person_live = 0, hunt_blind = 0, hunt_handled = 0;
 
 	td_physics_input_clear(&p->input);
 	cx = (int)floorf(p->body.pos.x);
@@ -2967,67 +3068,59 @@ static void td_steer_zombie(td_zombie* p) {
 		return;
 	}
 
-	/* The hunt owns its hunter: a leaper drawn a hunter at its door
-	   never walks the pack's road - it hands its line over and
-	   presses the person the horde's vote named, the whole way to
-	   melee range, sprinting while the hunted stands far off. (The
-	   source steers this press by its own hunt field first, the
-	   straight line being the field's fallback; this port owes the
-	   field its own stone, and presses the straight line it would
-	   fall back to.) The leap pattern rides on top of the press, and
-	   the hunt stands down to the road while nobody living holds the
-	   name. */
-	if(p->special == TD_SPECIAL_LEAPER && p->hunts) {
-		float pos[3];
-		float vel[3];
-		if(td_person_pos(td_hunt_focus, pos)) {
-			const float dx = pos[0] - p->body.pos.x;
-			const float dy = pos[1] - p->body.pos.y;
-			const float d = sqrtf(dx * dx + dy * dy);
-			td_person_vel(td_hunt_focus, vel);
+	/* The hunt owns its hunter: a spitter, or a leaper drawn a hunter
+	   at its door, never walks the pack's road - it hands its line over
+	   and presses the person the horde's vote named, the field of the
+	   hunt steering first and the straight line the fallback it falls
+	   to. The leap pattern rides on top of the press. The hunt owns its
+	   hunter only while the field of it reads at the feet: flooded from
+	   the person, over ground the legs themselves can walk, it holds no
+	   data about a perch, a tower, a town the person climbed or sealed
+	   beyond the reach of the walk. And silence is not a standstill the
+	   hunt answers: a hunt gone silent hands its hunter to the road the
+	   whole pack walks - to the core, with the clocks, the spade and
+	   the stuck rescue that road has always kept - and takes the hunter
+	   back the moment the field reads again. A spitter keeps its stand
+	   even so while its line flies, and a leaper mid pattern keeps its
+	   two flights: the pattern owns its own air. */
+	{
+		hunts_mind =
+			p->special == TD_SPECIAL_SPITTER ||
+			(p->special == TD_SPECIAL_LEAPER && p->hunts);
+		person_live =
+			td_hunt_focus >= 0 && td_person_alive(td_hunt_focus);
+		hunt_blind = hunts_mind &&
+			(!person_live ||
+			 (p->leap_stage == 0 &&
+			  td_horde_hunt_reach(cx, cy) < 0 &&
+			  (p->special == TD_SPECIAL_LEAPER ||
+			   p->spit_off > TD_SPIT_OFF_SHUT)));
+		if(hunts_mind && !hunt_blind) {
+			float hpos[3];
 			td_hand_pack_over(p);
-			if(d > 1e-3F) {
-				p->body.ori.x = dx / d;
-				p->body.ori.y = dy / d;
-				p->body.ori.z = 0.0F;
+			td_hunt_tick(p, cx, cy, fz);
+			if(p->special == TD_SPECIAL_LEAPER &&
+			   td_person_pos(td_hunt_focus, hpos)) {
+				float hvel[3];
+				td_person_vel(td_hunt_focus, hvel);
+				td_leap_tick(p, hpos, hvel);
 			}
-			p->input.mf = 1;
-			p->input.sprint = d > TD_HUNT_SPRINT;
-			td_leap_tick(p, pos, vel);
-			return;
-		}
-		td_hand_pack_over(p);   /* the road walks a hunter the hunt stands down */
-	}
-
-	/* The stand of the spitter: the acid works from its own ground,
-	   and while a person stands inside the band and the last line
-	   flew true, the walker keeps the distance it was made to keep -
-	   a plain walk back out to the edge the band draws, the arc and
-	   the pool the only weapons this brute carries. A breath the
-	   walls shut out (a landing past the reach a clean line owes)
-	   hands the walker back to the road, for a stand without a line
-	   in flight holds nothing. The pack's own road it walks beside
-	   this stand, until the hunt's own stone lands. */
-	if(p->special == TD_SPECIAL_SPITTER
-	   && p->spit_off <= TD_SPIT_OFF_SHUT) {
-		float pos[3];
-		float d;
-		if(td_spitter_nearest(p, pos, &d, TD_SPIT_HOLD)
-		   && d > 1e-3F && d < TD_SPIT_HOLD) {
-			p->body.ori.x = (p->body.pos.x - pos[0]) / d;
-			p->body.ori.y = (p->body.pos.y - pos[1]) / d;
-			p->body.ori.z = 0.0F;
-			p->input.mf = 1;
-			p->input.sprint = 0;
-			return;
+			hunt_handled = 1;
+		} else if(hunts_mind) {
+			/* the road walks a hunter the hunt stands down or
+			   cannot read, and takes it back the moment the
+			   field reads again */
+			td_hand_pack_over(p);
 		}
 	}
 
 	/* The Boomer's short chase: inside the reach the tuning draws, the
-	   player's own ground is its road - the burst needs the contact,
+	   person's own ground is its road - the burst needs the contact,
 	   and neither the pack's prints nor the road to the core hold it
 	   out of the wick's way. Outside that reach it walks the pack's
-	   road like any walker of the ramp. */
+	   road like any walker of the ramp. The press the hunt lends steers
+	   it the same way: the field first, the straight line the
+	   fallback. */
 	if(p->special == TD_SPECIAL_BOOMER && td_hunt_focus >= 0
 	   && td_person_alive(td_hunt_focus)) {
 		float pos[3];
@@ -3036,16 +3129,9 @@ static void td_steer_zombie(td_zombie* p) {
 			const float dy = pos[1] - p->body.pos.y;
 			if(dx * dx + dy * dy
 			   <= TD_BOOMER_CHASE * TD_BOOMER_CHASE) {
-				const float d = sqrtf(dx * dx + dy * dy);
 				td_hand_pack_over(p);
-				if(d > 1e-3F) {
-					p->body.ori.x = dx / d;
-					p->body.ori.y = dy / d;
-					p->body.ori.z = 0.0F;
-				}
-				p->input.mf = 1;
-				p->input.sprint = d > TD_HUNT_SPRINT;
-				return;
+				td_hunt_tick(p, cx, cy, fz);
+				hunt_handled = 1;
 			}
 		}
 	}
@@ -3073,14 +3159,22 @@ static void td_steer_zombie(td_zombie* p) {
 		td_hand_pack_over(p);
 	}
 
-	/* the breaker owes the pack's prints nothing: in or out of its
-	   band, the field leads it, never a leader's heels */
-	ahead = p->special == TD_SPECIAL_BREAKER
+	/* the breaker and the hunt's own minds owe the pack's prints
+	   nothing: in or out of their bands, the field leads them, never
+	   a leader's heels - and a boomer handed the chase the same */
+	ahead = (p->special == TD_SPECIAL_BREAKER ||
+	         p->special == TD_SPECIAL_SPITTER ||
+	         (p->special == TD_SPECIAL_LEAPER && p->hunts) ||
+	         (p->special == TD_SPECIAL_BOOMER && hunt_handled))
 	        ? NULL
 	        : (p->ahead_id >= 0 ? td_zombie_by_id(p->ahead_id) : NULL);
 	if(ahead && !ahead->alive)
 		ahead = NULL;
 
+	/* the grunt walk: a hunter the hunt handled walks its own press,
+	   never the road to the core - the stuck rescue follows the walk
+	   to the core, and the hunt never does */
+	if(!hunt_handled) {
 	if(ahead) {
 		/* the heel held in the footsteps of the one ahead */
 		const float adx = ahead->body.pos.x - p->body.pos.x;
@@ -3199,6 +3293,7 @@ static void td_steer_zombie(td_zombie* p) {
 				td_vault_crossing(p, fz, tz, l);
 		}
 	}
+	}
 
 	/* the shuffle apart, folded into the facing: a walker veers a
 	   step out of a knot, a standstill in reach of its own becomes
@@ -3237,6 +3332,39 @@ static void td_steer_zombie(td_zombie* p) {
 		{
 			const int fd = p->body.airborne ? -1 : td_horde_distance_at(cx, cy, fz);
 			int score = fd >= 0 ? fd : td_horde_dig_distance_at(cx, cy, fz);
+			/* a hunter's standstill is by design only while the design
+			   itself stands: the hold of a spitter with a line in
+			   flight inside its band, and the coil and the flights of
+			   a leaper mid pattern. Every other step a hunter takes
+			   is walking ground, owed the clocks of any walker - and
+			   scored on the hunt while the hunt reads, on the road
+			   while the hunter walks it blind */
+			int hunts_on_own = 0;
+			if(hunts_mind && person_live) {
+				if(p->special == TD_SPECIAL_LEAPER) {
+					hunts_on_own = p->leap_stage != 0;
+				} else {
+					float hpos[3];
+					if(td_person_pos(td_hunt_focus, hpos)) {
+						const float hdx = hpos[0] - p->body.pos.x;
+						const float hdy = hpos[1] - p->body.pos.y;
+						const float hdd = sqrtf(hdx * hdx + hdy * hdy);
+						float band = TD_SPIT_HOLD < (float)TD_SPIT_RANGE
+						             ? TD_SPIT_HOLD : (float)TD_SPIT_RANGE;
+						if(band < 1.0F)
+							band = 1.0F;
+						hunts_on_own = p->spit_off <= TD_SPIT_OFF_SHUT &&
+						              hdd <= band + 0.5F;
+					}
+				}
+			}
+			if(hunts_on_own)
+				p->stuck_at = -1.0;
+			if(hunts_mind && !hunts_on_own && !hunt_blind) {
+				const int hunt_own = td_horde_hunt_reach(cx, cy);
+				if(hunt_own >= 0)
+					score = hunt_own;
+			}
 			/* the dig watch, leader only: the milestone a reading
 			   kDigWatchGain lower, and that alone winds it */
 			if(p->ahead_id < 0 && score >= 0) {
@@ -8259,6 +8387,18 @@ static void td_world_tick(void) {
 	/* the hunt's own name, read fresh every tick: nobody hunting or
 	   nobody living means no name, and the hunters stand down */
 	td_hunt_vote();
+
+	/* the field follows the name the vote drew: a flood from the
+	   person's own column the moment they take a cell, once a second
+	   while they hold it, and the hunt stands down with the name */
+	{
+		float hpos[3];
+		if(td_hunt_focus >= 0 && td_person_pos(td_hunt_focus, hpos))
+			td_horde_hunt_follow((int)floorf(hpos[0]),
+			                     (int)floorf(hpos[1]), now);
+		else
+			td_horde_hunt_follow(-1, -1, now);
+	}
 
 	/* the fallen rise again on their own clock: the spawn's own word,
 	   the client's coin only a countdown beside it */
