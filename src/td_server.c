@@ -204,6 +204,15 @@ static const td_special_tuning td_specials[TD_SPECIAL_COUNT] = {
 #define TD_BOOMER_CORE_HURT 30
 #define TD_BOOMER_CHASE 30.0f
 #define TD_BOOMER_STUCK 1.0
+/* The healer's own clocks and words, the tuning the source stands: the
+   beat its mend and its beds ride, the span a shadow keeps (a healer
+   with nobody to follow takes its place behind the walker nearest it
+   inside this many blocks), and the reach it reads the hurt in. The
+   pace of the mend itself is a sentry's own: the second level gun's
+   damage over its interval, a beat at a time. */
+#define TD_HEAL_BEAT 0.5
+#define TD_HEAL_JOIN 24.0f
+#define TD_HEALER_REACH 20.0f
 
 /* The kill types and the tools, the wire's own words. */
 #define TD_KILL_WEAPON 0
@@ -2701,6 +2710,34 @@ static int td_spitter_nearest(const td_zombie* z, float* pos, float* od,
 	return found;
 }
 
+/* The healer never leads: with nobody to follow it takes its place
+   behind the walker nearest it, inside the span a shadow keeps - or,
+   alone on the field with nothing to shadow, it walks the field
+   itself, a leader of nobody for as long as it stands alone. The
+   pack it sheds finds a different head, so no walker ever walks
+   behind a healer. */
+static int td_follow_the_near(td_zombie* p) {
+	td_zombie* shadow = NULL;
+	float best = -1.0f;
+	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* q = &td_zombies[k];
+		float dx, dy, d2;
+		if(!q->used || !q->alive || q == p)
+			continue;
+		dx = q->body.pos.x - p->body.pos.x;
+		dy = q->body.pos.y - p->body.pos.y;
+		d2 = dx * dx + dy * dy;
+		if(!shadow || d2 < best) {
+			best = d2;
+			shadow = q;
+		}
+	}
+	if(!shadow || best > TD_HEAL_JOIN * TD_HEAL_JOIN)
+		return 0;
+	p->ahead_id = shadow->id;
+	return 1;
+}
+
 /* One walker's mind for one tick, the source's own steer with the
    brute minds left for their own stone: the prints of the heels, the
    pack's single file, the strayed read, the unstick's clocks, the
@@ -2874,6 +2911,13 @@ static void td_steer_zombie(td_zombie* p) {
 		}
 	}
 
+	/* The healer never leads here either: a shadow found, the pack it
+	   gathered is shed and the follower branch holds it at a heel from
+	   the next tick on; alone it walks the field itself below. */
+	if(p->special == TD_SPECIAL_HEALER && td_follow_the_near(p)) {
+		td_hand_pack_over(p);
+	}
+
 	ahead = p->ahead_id >= 0 ? td_zombie_by_id(p->ahead_id) : NULL;
 	if(ahead && !ahead->alive)
 		ahead = NULL;
@@ -2967,6 +3011,11 @@ static void td_steer_zombie(td_zombie* p) {
 			p->body.ori = ahead->body.ori;
 		}
 	} else {
+		/* alone on the field with nothing to shadow, the healer sheds
+		   the pack it gathered all the same: no walker ever walks
+		   behind a healer */
+		if(p->special == TD_SPECIAL_HEALER)
+			td_hand_pack_over(p);
 		/* nobody to follow: it is the pack's leader, and the field
 		   leads it - around the cliffs, when it can */
 		int tx = cx, ty = cy, tz = fz;
@@ -4117,6 +4166,15 @@ static void td_turret_tick(double now) {
 #define TD_ACID_PAINTER 254
 #define TD_ACID_BEDS 10
 #define TD_ACID_BED_FIRST (255 - TD_ACID_BEDS)
+/* The healer's vapour beside the acid's: beds of pale blue laid at the
+   feet of the walking dead its reach holds, thinned a blink after the
+   beat refreshes them. Their band sits under the acid's own ten,
+   clear of the ids the route and the landings share. */
+#define TD_HEAL_BEDS 30
+#define TD_HEAL_BED_FIRST (TD_ACID_BED_FIRST - TD_HEAL_BEDS)
+#define TD_HEAL_RED 0xA8
+#define TD_HEAL_GREEN 0xC8
+#define TD_HEAL_BLUE 0xFF
 
 enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED, TD_BOSS_FURY,
 	TD_BOSS_FLEE };
@@ -4831,6 +4889,76 @@ static void td_spitter_arc(const float* from, const float* aim,
 		const float oy = at_pos[1] - aim[1];
 		const float oz = at_pos[2] - aim[2];
 		*off = sqrtf(ox * ox + oy * oy + oz * oz);
+	}
+}
+
+/* The healer's work, at the pool's own beat: every walker standing in
+   its reach wears a bed of pale blue at its feet, thinned inside a
+   blink and kept fresh while the healer holds its ground, and the
+   walker worst hurt among them is mended by the pace of a second
+   level sentry each beat - the same gun everyone buys, the same word
+   of it, tuned with it. A healer mends no healer of its own standing,
+   that two of them read each other whole. */
+static double td_heal_beat_at = 0.0;
+static int td_heal_bed_next = 0;
+
+static void td_healer_tick(double now) {
+	int any_healer = 0;
+	int k;
+	if(now < td_heal_beat_at)
+		return;
+	td_heal_beat_at = now + TD_HEAL_BEAT;
+	for(k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		const td_zombie* h = &td_zombies[k];
+		if(h->used && h->alive && h->special == TD_SPECIAL_HEALER) {
+			any_healer = 1;
+			break;
+		}
+	}
+	if(!any_healer)
+		return;
+	{
+		const float reach2 = TD_HEALER_REACH * TD_HEALER_REACH;
+		const int mend = (int)((double)td_turret_damage[1]
+		                       / td_turret_interval[1] * TD_HEAL_BEAT);
+		for(k = 0; k < TD_ZOMBIE_MAX; ++k) {
+			td_zombie* h = &td_zombies[k];
+			td_zombie* worst = NULL;
+			int q;
+			if(!h->used || !h->alive || h->special != TD_SPECIAL_HEALER)
+				continue;
+			for(q = 0; q < TD_ZOMBIE_MAX; ++q) {
+				td_zombie* w = &td_zombies[q];
+				float dx, dy;
+				float at[3];
+				if(!w->used || !w->alive)
+					continue;
+				dx = w->body.pos.x - h->body.pos.x;
+				dy = w->body.pos.y - h->body.pos.y;
+				if(dx * dx + dy * dy > reach2)
+					continue;
+				/* the bed of pale blue at its feet, thinned inside a
+				   blink and kept fresh while the healer holds */
+				at[0] = floorf(w->body.pos.x) + 0.5f;
+				at[1] = floorf(w->body.pos.y) + 0.5f;
+				at[2] = floorf(w->body.pos.z + 2.25F) + 0.65f;
+				td_boss_smoke(TD_HEAL_BED_FIRST + td_heal_bed_next,
+				              SMOKE_STYLE_GROUND, at, 1,
+				              TD_HEAL_RED, TD_HEAL_GREEN, TD_HEAL_BLUE,
+				              0xE8, 5, 3);
+				td_heal_bed_next = (td_heal_bed_next + 1) % TD_HEAL_BEDS;
+				/* the pick reads no healer standing: a mender never
+				   mends a mender, itself or another */
+				if(w->special == TD_SPECIAL_HEALER)
+					continue;
+				if(!worst || w->hp < worst->hp)
+					worst = w;
+			}
+			if(worst && worst->hp < 100 && mend > 0)
+				td_hurt_zombie(worst,
+				               worst->hp + mend > 100 ? 100 : worst->hp + mend,
+				               TD_KILL_FALL);
+		}
 	}
 }
 
@@ -7659,7 +7787,7 @@ static int td_boss_standing(void) {
    nothing to yet. */
 static int td_special_due[TD_SPECIAL_DUE_MAX];
 static int td_special_due_n = 0;
-static const int td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0};
+static const int td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0};
 
 /* The plan itself, the source's own arithmetic: the chance kinds roll
    a percentile a place a wave, the percentile itself climbing a notch
@@ -8105,6 +8233,9 @@ static void td_world_tick(void) {
 	/* the acid the ball spat keeps its own clock, the bolts it owes
 	   bursting and the paint melting whoever still stands in it */
 	td_acid_tick(td_world_time);
+	/* the healer works among the pack at the pool's own beat, its beds
+	   and its mend, after the paint it walks among */
+	td_healer_tick(td_world_time);
 	/* the heads the ball spat keep their own clock too: the ride
 	   out, the fuse, the burst that bites the sentries */
 	td_head_tick(td_world_time);

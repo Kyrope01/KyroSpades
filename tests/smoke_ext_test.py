@@ -4558,7 +4558,7 @@ assert td_c44.count('#define TD_SPIT_HOLD 30.0f') == 1
 # the arithmetic, and the call at the wave's own word
 assert td_c44.count('static int td_special_due[TD_SPECIAL_DUE_MAX];') == 1
 assert td_c44.count('static int td_special_due_n = 0;') == 1
-assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0}') == 1  # spitter, tank and leaper live
+assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1  # spitter, tank, healer and leaper live
 assert td_c44.count('static void td_plan_specials(void) {') == 1
 assert td_c44.count('td_plan_specials();') == 1
 assert td_c44.count('k == TD_SPECIAL_BOOMER') == 1
@@ -4641,7 +4641,7 @@ assert td_c45.count('z->hunts = (int)(td_rng() % 100u) < TD_LEAPER_HUNT_CHANCE ?
 assert td_c45.count('z->leap_ready = td_world_time + 2.0;') == 1
 assert td_c45.count('if(special == TD_SPECIAL_LEAPER) {') == 1
 # the plan grows a kind: the leaper's stone has landed
-assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0}') == 1  # spitter, tank and leaper live
+assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1  # spitter, tank, healer and leaper live
 # the press: the hunter never walks the pack's road
 assert td_c45.count('if(p->special == TD_SPECIAL_LEAPER && p->hunts) {') == 1
 assert td_c45.count('td_leap_tick(p, pos, vel);') == 1
@@ -4757,6 +4757,48 @@ assert td_c47.index('if(z->special == TD_SPECIAL_TANK && hp_value < z->hp) {') <
 # the tank stands with the waves: the plan grows it from its third,
 # one more a wave, held at the twenty its keeps cap rides
 assert td_c47.count('{"Tank", 69, 10, 3, 0, 0, 0, 0, 0, 3, 1, 0, 20},') == 1
-assert td_c47.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0}') == 1
+assert td_c47.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1  # spitter, tank, healer and leaper live
 
 print('Tank hide pins passed')
+
+
+td_c48 = (root / 'src/td_server.c').read_text()
+# the healer's own clocks and words, the tuning the source stands: the
+# beat, the span a shadow keeps, the reach it reads the hurt in
+assert td_c48.count('#define TD_HEAL_BEAT 0.5') == 1
+assert td_c48.count('#define TD_HEAL_JOIN 24.0f') == 1
+assert td_c48.count('#define TD_HEALER_REACH 20.0f') == 1
+# the beds of pale blue, their band under the acid's own ten
+assert td_c48.count('#define TD_HEAL_BEDS 30') == 1
+assert td_c48.count('#define TD_HEAL_BED_FIRST (TD_ACID_BED_FIRST - TD_HEAL_BEDS)') == 1
+assert td_c48.count('#define TD_HEAL_RED 0xA8') == 1
+assert td_c48.count('#define TD_HEAL_GREEN 0xC8') == 1
+assert td_c48.count('#define TD_HEAL_BLUE 0xFF') == 1
+# the healer never leads: the shadow is the walker nearest it inside
+# the span, and the follower branch holds it at a heel from then on
+assert td_c48.count('static int td_follow_the_near(td_zombie* p) {') == 1
+assert td_c48.count('if(!shadow || best > TD_HEAL_JOIN * TD_HEAL_JOIN)') == 1
+assert td_c48.count('p->ahead_id = shadow->id;') == 1
+assert td_c48.index('static int td_follow_the_near(td_zombie* p) {') < td_c48.index('if(p->special == TD_SPECIAL_HEALER && td_follow_the_near(p)) {')
+assert td_c48.count('if(p->special == TD_SPECIAL_HEALER && td_follow_the_near(p)) {') == 1
+# alone on the field it sheds the pack it gathered: no walker ever
+# walks behind a healer
+assert td_c48.count('if(p->special == TD_SPECIAL_HEALER)\n\t\t\ttd_hand_pack_over(p);') == 1
+# the work, at the pool's own beat: a bed of pale blue at the feet of
+# every walker its reach holds, and the worst hurt among them mended
+# by the pace of a second level sentry each beat
+assert td_c48.count('static void td_healer_tick(double now) {') == 1
+assert td_c48.count('td_healer_tick(td_world_time);') == 1
+assert td_c48.index('static void td_healer_tick(double now) {') < td_c48.index('td_healer_tick(td_world_time);')
+assert td_c48.count('td_heal_beat_at = now + TD_HEAL_BEAT;') == 1
+assert td_c48.count('const int mend = (int)((double)td_turret_damage[1]') == 1
+assert td_c48.count('TD_HEAL_BED_FIRST + td_heal_bed_next') == 1
+assert td_c48.count('td_heal_bed_next = (td_heal_bed_next + 1) % TD_HEAL_BEDS;') == 1
+assert td_c48.count('if(w->special == TD_SPECIAL_HEALER)') == 1
+assert td_c48.count('worst->hp < 100 && mend > 0') == 1
+# the healer stands with the waves: the plan grows it from its tenth,
+# one more each third wave, held at the hundred its cap rides
+assert td_c48.count('{"Healer", 67, 8, 10, 0, 0, 0, 0, 0, 10, 3, 0, 100},') == 1
+assert td_c48.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1
+
+print('Healer mend pins passed')
