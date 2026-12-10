@@ -3310,6 +3310,891 @@ static void td_turret_tick(double now) {
 	td_turret_state_send(now);
 }
 
+
+/* ------------------------------------------------------------------ */
+/* the boss: the ball the wire's seventh, eighth and ninth subs say     */
+/* ------------------------------------------------------------------ */
+
+/* The ball's own tuning, the source's own numbers: the radius both
+   sides of the wire share, the speeds of its walks and runs, the
+   health a called boss stands with. The fury, the flee and the bite
+   on the builder's works stay stones to come; the phases here are the
+   three the fight itself asks. Tune in play, then freeze the winners. */
+#define TD_BOSS_MAX 8
+#define TD_BOSS_PIECES 54
+#define TD_BOSS_RADIUS 2.8f
+#define TD_BOSS_HP 8000
+#define TD_BOSS_PATH_SPEED 3.2f
+#define TD_BOSS_CHASE_SPEED 4.6f
+#define TD_BOSS_MELEE_SPEED 9.36f
+#define TD_BOSS_GRAVITY 25.0f
+#define TD_BOSS_MAX_CLIMB 1.6f
+#define TD_BOSS_PATH_ASK 0.25
+#define TD_BOSS_MELEE_GIVE_UP 2500
+#define TD_BOSS_MELEE_TIMEOUT 15.0
+#define TD_BOSS_CRUSH_COVER 2.0f
+#define TD_BOSS_CRUSH_RANGE 4.0f
+#define TD_BOSS_CRUSH_EVERY 0.8
+#define TD_BOSS_CRUSH_HURT 4.0f
+#define TD_BOSS_CRUSH_DAMAGE 24
+#define TD_BOSS_RANGED_BAND 30.0f
+#define TD_BOSS_TELL_TIME 1.5
+#define TD_BOSS_RANGED_SHOTS 5
+#define TD_BOSS_RANGED_GAP 0.2
+#define TD_BOSS_AGGRO_DECAY 15.0f
+#define TD_BOSS_KNOCK_PER_HP 0.1f
+#define TD_BOSS_KNOCK_SPEND 0.25f
+#define TD_BOSS_KNOCK_CAP 24.0f
+#define TD_BOSS_EDGE_MARGIN 10.0f
+#define TD_BOSS_FULL_EVERY 5.0
+#define TD_BOSS_MOVE_EVERY 0.1
+/* the grenade's own flight numbers, the wire's oldest bell */
+#define TD_BOSS_SPIT_MIN_FLIGHT 0.6f
+#define TD_BOSS_SPIT_MAX_FLIGHT 3.0f
+#define TD_BOSS_NADE_TICK (1.0f / 60.0f)
+#define TD_BOSS_NADE_UNITS 32.0f
+#define TD_BOSS_BOLT_THROWER 254
+
+enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED };
+
+/* One piece attached to the ball: the outfit it was cut from, which
+   of the six parts it is, and its place on the ball as the wire's own
+   packed angles - the packing is done once, at the spawn, for the
+   angles never change while the ball rolls. */
+typedef struct {
+	unsigned char variant;  /* 0..8, the wire's own zombie order */
+	unsigned char part;     /* 0..5: torso, head, arm, arm right, leg, leg right */
+	unsigned char alive;
+	unsigned char theta_pack, phi_pack, orient_pack;
+} td_boss_piece;
+
+typedef struct {
+	int used, alive;
+	unsigned char id;       /* the wire's own name, 1..255 */
+	float pos[3];           /* the centre; z down, the wire's own space */
+	float vel[3];           /* the fall's own clock, z down */
+	float knock[2];         /* the shove damage leaves, spent on its own while */
+	float yaw, omega;
+	int chase;
+	int hp, hp_max;
+	int phase;
+	double phase_at, next_crush, next_shot, next_path_ask;
+	int melee_taken, shots_left;
+	float step_tx, step_ty;
+	int step_valid;
+	float heat[TD_COOP_MAX]; /* the hunt's own ledger, one entry a seat */
+	td_boss_piece pieces[TD_BOSS_PIECES];
+} td_boss;
+static td_boss td_bosses[TD_BOSS_MAX];
+static double td_boss_full_next = 0.0;
+static double td_boss_move_next = 0.0;
+static int td_boss_sent_any = 0;
+
+/* The top surface z of the column under a bottom at world z, the
+   source's own read: a run the bottom is inside is the ground however
+   deep it sank, a run that opens above it never counts, and the void
+   answers the depth itself. */
+static int td_boss_ground(int x, int y, float bottom) {
+	const int depth = td_world_valid ? td_world_d : 64;
+	int z = (int)floorf(bottom);
+	if(z < 0)
+		z = 0;
+	if(z < depth && td_horde_solid(x, y, z)) {
+		while(z > 0 && td_horde_solid(x, y, z - 1))
+			--z;
+		return z;
+	}
+	for(; z < depth; ++z)
+		if(td_horde_solid(x, y, z))
+			return z;
+	return depth;
+}
+
+/* A smoke word in any colour: the green tell speaks it now, and the
+   red fury and the blue mend will speak it too, the ball's own hand
+   on the wire's first sub. */
+static void td_boss_smoke(int id, int style, const float* at, unsigned radius,
+                          unsigned red, unsigned green, unsigned blue,
+                          unsigned opacity, unsigned stay, unsigned fade) {
+	unsigned char buf[2 + 23];
+	buf[0] = SMOKE_PACKET_ID;
+	buf[1] = SMOKE_SUB_SMOKE;
+	buf[2] = (unsigned char)id; /* the sender slot the smoke reader takes at face value */
+	buf[3] = (unsigned char)style;
+	td_put_f32le(buf + 4, at[0]);
+	td_put_f32le(buf + 8, at[1]);
+	td_put_f32le(buf + 12, at[2]);
+	buf[16] = (unsigned char)radius;
+	buf[17] = (unsigned char)red;
+	buf[18] = (unsigned char)green;
+	buf[19] = (unsigned char)blue;
+	buf[20] = (unsigned char)opacity;
+	td_put_u16le(buf + 21, stay);
+	buf[23] = (unsigned char)fade;
+	buf[24] = 0; /* flags: no hiss */
+	td_send_raw(buf, sizeof(buf));
+}
+
+/* The arc the ball's own bolt flies: one bell, one calculation, the
+   source's own mortar read on the world the walkers walk. The bolt is
+   the wire's own grenade word at a face no slot holds - the client
+   flies it and bursts it - and the burst's hurt stays this port's own
+   silence, the hand's own grenades' own way for now. */
+static int td_boss_arc(float* from, const float* aim, float* at_pos,
+                       float* vel, float* rode) {
+	const float sx = aim[0] - from[0];
+	const float sy = aim[1] - from[1];
+	const float sz = aim[2] - from[2];
+	const float sd = sqrtf(sx * sx + sy * sy + sz * sz);
+	const float want = TD_BOSS_RADIUS + 0.75f;
+	const float reach = sd > 1.0f ? sd - 1.0f : 0.0f;
+	const int depth = td_world_valid ? td_world_d : 64;
+	float av[3];
+	float flight;
+	float dx, dy, d;
+	int touched = 0;
+	int tick;
+	if(sd > 0.01f && reach >= want) {
+		from[0] += sx / sd * want;
+		from[1] += sy / sd * want;
+		from[2] += sz / sd * want;
+	} else {
+		from[2] -= want;
+	}
+	dx = aim[0] - from[0];
+	dy = aim[1] - from[1];
+	d = sqrtf(dx * dx + dy * dy);
+	flight = d / 10.0f;
+	if(flight < TD_BOSS_SPIT_MIN_FLIGHT)
+		flight = TD_BOSS_SPIT_MIN_FLIGHT;
+	if(flight > TD_BOSS_SPIT_MAX_FLIGHT)
+		flight = TD_BOSS_SPIT_MAX_FLIGHT;
+	vel[0] = (aim[0] - from[0]) / (flight * TD_BOSS_NADE_UNITS);
+	vel[1] = (aim[1] - from[1]) / (flight * TD_BOSS_NADE_UNITS);
+	vel[2] = (aim[2] - from[2]) / (flight * TD_BOSS_NADE_UNITS) - 0.5f * flight;
+	at_pos[0] = from[0];
+	at_pos[1] = from[1];
+	at_pos[2] = from[2];
+	av[0] = vel[0];
+	av[1] = vel[1];
+	av[2] = vel[2];
+	*rode = flight;
+	for(tick = 1; tick <= 240; ++tick) {
+		const float left = flight - (float)(tick - 1) * TD_BOSS_NADE_TICK;
+		float last[3];
+		if(left <= 0.0f)
+			break;
+		last[0] = at_pos[0];
+		last[1] = at_pos[1];
+		last[2] = at_pos[2];
+		av[2] += TD_BOSS_NADE_TICK;
+		at_pos[0] += av[0] * TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+		at_pos[1] += av[1] * TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+		at_pos[2] += av[2] * TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+		if(td_horde_solid((int)floorf(at_pos[0]), (int)floorf(at_pos[1]),
+		                  (int)floorf(at_pos[2]))) {
+			at_pos[0] = last[0];
+			at_pos[1] = last[1];
+			at_pos[2] = last[2];
+			*rode = (float)tick * TD_BOSS_NADE_TICK;
+			touched = 1;
+			break;
+		}
+	}
+	if(!touched) {
+		const int gx = (int)floorf(at_pos[0]);
+		const int gy = (int)floorf(at_pos[1]);
+		int gz = (int)floorf(at_pos[2]) + 1;
+		while(gz < depth && !td_horde_solid(gx, gy, gz))
+			++gz;
+		if(gz >= depth)
+			return 0;
+		at_pos[2] = (float)gz;
+	}
+	if(at_pos[0] < 0.0f || at_pos[0] > 512.0f || at_pos[1] < 0.0f
+	   || at_pos[1] > 512.0f || at_pos[2] < 0.0f || at_pos[2] > 63.0f)
+		return 0;
+	return 1;
+}
+
+/* One acid bolt on the spitter's own arc: no hand owns it, and the
+   wire names a face no slot holds, so the client draws the spitball
+   whatever the wave holds. */
+static void td_boss_spit(const float* from, const float* aim) {
+	float start[3];
+	float at_pos[3];
+	float vel[3];
+	float rode;
+	unsigned char buf[1 + 1 + 4 + 12 + 12];
+	start[0] = from[0];
+	start[1] = from[1];
+	start[2] = from[2];
+	if(!td_boss_arc(start, aim, at_pos, vel, &rode))
+		return;
+	buf[0] = PACKET_GRENADE_ID;
+	buf[1] = TD_BOSS_BOLT_THROWER;
+	td_put_f32le(buf + 2, rode);
+	td_put_vec3(buf + 6, start[0], start[1], start[2]);
+	td_put_vec3(buf + 18, vel[0], vel[1], vel[2]);
+	td_send_raw(buf, sizeof(buf));
+}
+
+/* The crush of the melee reach: every living defender within the
+   radius pays the bite's damage, no attacker credited on the wire's
+   own book - a body the ball takes leaves only the fall itself. */
+static int td_boss_crush(const td_boss* b) {
+	const float r2 = TD_BOSS_CRUSH_HURT * TD_BOSS_CRUSH_HURT;
+	int took = 0;
+	int seat;
+	if(td_player.spawned && td_player.alive) {
+		const float dx = td_player.body.pos.x - b->pos[0];
+		const float dy = td_player.body.pos.y - b->pos[1];
+		const float dz = td_player.body.pos.z + 2.25f - b->pos[2];
+		if(dx * dx + dy * dy + dz * dz <= r2) {
+			td_set_player_hp(td_player.hp - TD_BOSS_CRUSH_DAMAGE,
+			                 TD_KILL_MELEE, b->pos[0], b->pos[1], b->pos[2]);
+			took = 1;
+		}
+	}
+	for(seat = 1; seat < TD_COOP_MAX; ++seat) {
+		float dx, dy, dz;
+		if(!td_seats[seat] || !td_seat_alive[seat] || !td_seat_pos_known[seat])
+			continue;
+		dx = td_seat_pos[seat][0] - b->pos[0];
+		dy = td_seat_pos[seat][1] - b->pos[1];
+		dz = td_seat_pos[seat][2] + 2.25f - b->pos[2];
+		if(dx * dx + dy * dy + dz * dz > r2)
+			continue;
+		td_seat_hp[seat] -= TD_BOSS_CRUSH_DAMAGE;
+		if(td_seat_hp[seat] <= 0) {
+			unsigned char kill[5];
+			td_seat_alive[seat] = 0;
+			td_seat_hp[seat] = 0;
+			kill[0] = PACKET_KILLACTION_ID;
+			kill[1] = (unsigned char)seat;
+			kill[2] = 0;
+			kill[3] = TD_KILL_MELEE;
+			kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+			td_send_raw(kill, sizeof(kill));
+			td_flush();
+		} else {
+			unsigned char buf[1 + 1 + 1 + 12];
+			buf[0] = PACKET_SETHP_ID;
+			buf[1] = (unsigned char)td_seat_hp[seat];
+			buf[2] = 1;
+			td_put_vec3(buf + 3, b->pos[0], b->pos[1], b->pos[2]);
+			td_send_seat(seat, buf, sizeof(buf));
+		}
+		took = 1;
+	}
+	return took;
+}
+
+/* The ball's own composition: one exemplar of each outfit's six
+   pieces, fifty-four in all, scattered over the sphere by area, the
+   source's own seeded dice - every boss composes differently, and the
+   same boss composes the same way every time. */
+static void td_boss_spawn(const float* at) {
+	td_boss* b = NULL;
+	unsigned char id = 1;
+	uint32_t seed;
+	int k;
+	int i;
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		if(!td_bosses[k].used) {
+			b = &td_bosses[k];
+			break;
+		}
+	}
+	if(!b)
+		return;
+	for(;;) {
+		int taken = 0;
+		for(k = 0; k < TD_BOSS_MAX; ++k)
+			if(td_bosses[k].used && td_bosses[k].id == id) {
+				taken = 1;
+				break;
+			}
+		if(!taken)
+			break;
+		if(id == 255)
+			return;
+		++id;
+	}
+	memset(b, 0, sizeof(*b));
+	b->used = 1;
+	b->alive = 1;
+	b->id = id;
+	b->hp = b->hp_max = TD_BOSS_HP;
+	b->pos[0] = at[0];
+	b->pos[1] = at[1];
+	b->pos[2] = at[2];
+	/* ground the ball before it stands: the bottom rests on the
+	   column's own surface */
+	b->pos[2] = (float)td_boss_ground((int)floorf(at[0]), (int)floorf(at[1]),
+	                                  at[2] + TD_BOSS_RADIUS) - TD_BOSS_RADIUS;
+	seed = 0x5eed123u ^ (uint32_t)id * 2654435761u;
+	for(i = 0; i < TD_BOSS_PIECES; ++i) {
+		td_boss_piece* p = &b->pieces[i];
+		double u, v, w;
+		int qp;
+		seed = seed * 1664525u + 1013904223u;
+		u = (double)(seed >> 8) * (1.0 / 16777216.0);
+		seed = seed * 1664525u + 1013904223u;
+		v = (double)(seed >> 8) * (1.0 / 16777216.0);
+		seed = seed * 1664525u + 1013904223u;
+		w = (double)(seed >> 8) * (1.0 / 16777216.0);
+		p->variant = (unsigned char)(i / 6);
+		p->part = (unsigned char)(i % 6);
+		p->alive = 1;
+		p->theta_pack = (unsigned char)((int)(v * 256.0 + 0.5) & 255);
+		qp = (int)((asin(2.0 * u - 1.0) * (180.0 / 3.14159265358979) + 90.0)
+		           * 255.0 / 180.0 + 0.5);
+		if(qp < 0)
+			qp = 0;
+		if(qp > 255)
+			qp = 255;
+		p->phi_pack = (unsigned char)qp;
+		p->orient_pack = (unsigned char)((int)(w * 256.0 + 0.5) & 255);
+	}
+	td_boss_sent_any = 0;
+}
+
+/* The hurt the ball takes: the health itself, the attacker's own
+   heat on the hunt's ledger, and the shove the damage leaves - spent
+   over its own while, capped at its own standing speed, along the
+   bearing from the impact to the centre. */
+static void td_boss_hurt(td_boss* b, int amount, const float* from, int attacker) {
+	if(amount <= 0 || !b->alive)
+		return;
+	b->hp -= amount;
+	if(attacker >= 0 && attacker < TD_COOP_MAX)
+		b->heat[attacker] += (float)amount;
+	if(from) {
+		const float sdx = b->pos[0] - from[0];
+		const float sdy = b->pos[1] - from[1];
+		const float sl = sqrtf(sdx * sdx + sdy * sdy);
+		if(sl > 0.01f) {
+			float v0 = (float)amount * TD_BOSS_KNOCK_PER_HP / TD_BOSS_KNOCK_SPEND;
+			if(v0 > TD_BOSS_KNOCK_CAP)
+				v0 = TD_BOSS_KNOCK_CAP;
+			b->knock[0] += sdx / sl * v0;
+			b->knock[1] += sdy / sl * v0;
+			{
+				const float kl = sqrtf(b->knock[0] * b->knock[0]
+				                       + b->knock[1] * b->knock[1]);
+				if(kl > TD_BOSS_KNOCK_CAP) {
+					b->knock[0] *= TD_BOSS_KNOCK_CAP / kl;
+					b->knock[1] *= TD_BOSS_KNOCK_CAP / kl;
+				}
+			}
+		}
+	}
+	if(b->phase == TD_BOSS_MELEE)
+		b->melee_taken += amount;
+	if(b->hp <= 0) {
+		b->hp = 0;
+		b->alive = 0; /* the wire owes the empty whole next */
+	}
+}
+
+/* The seventh sub: every ball complete, the piece list replacing
+   everything sent before, a count of zero a valid wipe. Said at once
+   when a ball stands or falls, then whole again every five seconds,
+   so a client that finishes loading mid-game never keeps a stale
+   ball. */
+static void td_boss_full_send(void) {
+	unsigned char buf[3 + TD_BOSS_MAX * (14 + 4 * TD_BOSS_PIECES)];
+	int count = 0;
+	int pos = 3;
+	int k;
+	int j;
+	for(k = 0; k < TD_BOSS_MAX; ++k)
+		if(td_bosses[k].used && td_bosses[k].alive)
+			++count;
+	if(count == 0 && !td_boss_sent_any)
+		return;
+	td_boss_sent_any = count > 0;
+	buf[0] = SMOKE_PACKET_ID;
+	buf[1] = SMOKE_SUB_BOSS_FULL;
+	buf[2] = (unsigned char)count;
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		const td_boss* b = &td_bosses[k];
+		long qx, qy, qz, yaw, roll;
+		if(!b->used || !b->alive)
+			continue;
+		qx = (long)(b->pos[0] * 8.0f + (b->pos[0] >= 0.0f ? 0.5f : -0.5f));
+		qy = (long)(b->pos[1] * 8.0f + (b->pos[1] >= 0.0f ? 0.5f : -0.5f));
+		qz = (long)(b->pos[2] * 4.0f + 0.5f);
+		if(qx > 32767) qx = 32767;
+		if(qx < -32768) qx = -32768;
+		if(qy > 32767) qy = 32767;
+		if(qy < -32768) qy = -32768;
+		if(qz < 0) qz = 0;
+		if(qz > 255) qz = 255;
+		yaw = (long)((b->yaw * (180.0f / 3.14159265f) + 180.0f) * 128.0f / 360.0f + 0.5f);
+		roll = (long)(fabsf(b->omega) * 32.0f + 0.5f);
+		if(roll < 0) roll = 0;
+		if(roll > 255) roll = 255;
+		buf[pos++] = b->id;
+		td_put_u16le(buf + pos, (unsigned)qx);
+		pos += 2;
+		td_put_u16le(buf + pos, (unsigned)qy);
+		pos += 2;
+		buf[pos++] = (unsigned char)qz;
+		buf[pos++] = (unsigned char)(yaw & 127);
+		buf[pos++] = (unsigned char)roll;
+		buf[pos++] = (unsigned char)((b->chase ? 1 : 0) | 0);
+		td_put_u16le(buf + pos, (unsigned)(b->hp > 65535 ? 65535 : (b->hp < 0 ? 0 : b->hp)));
+		pos += 2;
+		td_put_u16le(buf + pos, (unsigned)(b->hp_max > 65535 ? 65535 : (b->hp_max < 0 ? 0 : b->hp_max)));
+		pos += 2;
+		buf[pos++] = (unsigned char)TD_BOSS_PIECES;
+		for(j = 0; j < TD_BOSS_PIECES; ++j) {
+			const td_boss_piece* p = &b->pieces[j];
+			buf[pos++] = (unsigned char)((p->variant << 4) | (p->part << 1)
+			                            | (p->alive ? 1 : 0));
+			buf[pos++] = p->theta_pack;
+			buf[pos++] = p->phi_pack;
+			buf[pos++] = p->orient_pack;
+		}
+	}
+	td_send_raw(buf, (size_t)pos);
+}
+
+/* The eighth sub, ten a second: the same balls moving, the light
+   state alone. One ball a word: the reader walks its records in ten
+   byte strides while the record the wire owes is eleven, so a word
+   that carried a second ball would start it one byte into the first
+   - a ball a word keeps every stride the reader takes a true one. */
+static void td_boss_move_send(void) {
+	int k;
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		const td_boss* b = &td_bosses[k];
+		unsigned char buf[3 + 11];
+		long qx, qy, qz, yaw, roll;
+		if(!b->used || !b->alive)
+			continue;
+		qx = (long)(b->pos[0] * 8.0f + (b->pos[0] >= 0.0f ? 0.5f : -0.5f));
+		qy = (long)(b->pos[1] * 8.0f + (b->pos[1] >= 0.0f ? 0.5f : -0.5f));
+		qz = (long)(b->pos[2] * 4.0f + 0.5f);
+		if(qx > 32767) qx = 32767;
+		if(qx < -32768) qx = -32768;
+		if(qy > 32767) qy = 32767;
+		if(qy < -32768) qy = -32768;
+		if(qz < 0) qz = 0;
+		if(qz > 255) qz = 255;
+		yaw = (long)((b->yaw * (180.0f / 3.14159265f) + 180.0f) * 128.0f / 360.0f + 0.5f);
+		roll = (long)(fabsf(b->omega) * 32.0f + 0.5f);
+		if(roll < 0) roll = 0;
+		if(roll > 255) roll = 255;
+		buf[0] = SMOKE_PACKET_ID;
+		buf[1] = SMOKE_SUB_BOSS_MOVE;
+		buf[2] = 1;
+		buf[3] = b->id;
+		td_put_u16le(buf + 4, (unsigned)qx);
+		td_put_u16le(buf + 6, (unsigned)qy);
+		buf[8] = (unsigned char)qz;
+		buf[9] = (unsigned char)(yaw & 127);
+		buf[10] = (unsigned char)roll;
+		buf[11] = (unsigned char)((b->chase ? 1 : 0) | 0);
+		td_put_u16le(buf + 12, (unsigned)(b->hp > 65535 ? 65535 : (b->hp < 0 ? 0 : b->hp)));
+		td_send_raw(buf, sizeof(buf));
+	}
+}
+
+/* The ninth sub: the shooter's own number, the hurt the server itself
+   applied at the place the shot met the hide, told to that hand
+   alone. */
+static void td_boss_damage_send(int seat, const td_boss* b, int damage,
+                                const float* at) {
+	unsigned char buf[2 + 1 + 2 + 2 + 2 + 1];
+	int px = (int)(at[0] * 8.0f + (at[0] >= 0.0f ? 0.5f : -0.5f));
+	int py = (int)(at[1] * 8.0f + (at[1] >= 0.0f ? 0.5f : -0.5f));
+	int pz = (int)(at[2] * 4.0f + 0.5f);
+	if(px < -32768) px = -32768;
+	if(px > 32767) px = 32767;
+	if(py < -32768) py = -32768;
+	if(py > 32767) py = 32767;
+	if(pz < 0) pz = 0;
+	if(pz > 255) pz = 255;
+	buf[0] = SMOKE_PACKET_ID;
+	buf[1] = SMOKE_SUB_BOSS_DAMAGE;
+	buf[2] = b->id;
+	td_put_u16le(buf + 3, (unsigned)(damage < 0 ? 0 : (damage > 65535 ? 65535 : damage)));
+	td_put_u16le(buf + 5, (unsigned)px);
+	td_put_u16le(buf + 7, (unsigned)py);
+	buf[9] = (unsigned char)pz;
+	td_send_seat(seat, buf, sizeof(buf));
+}
+
+/* One step of every ball: the hunt the heat and the near hand out,
+   the road in the horde's own field, the crush the reach serves, the
+   bolt the stand-off throws, and the roll the wire draws it all by. */
+static void td_boss_tick(void) {
+	const double now = td_world_time;
+	const float dt = (float)TD_TICK;
+	float tpos[TD_COOP_MAX][3];
+	int tid[TD_COOP_MAX];
+	int tn = 0;
+	int seat;
+	int k;
+	int any = 0;
+	for(k = 0; k < TD_BOSS_MAX; ++k)
+		if(td_bosses[k].used && td_bosses[k].alive)
+			any = 1;
+	if(!any && !td_boss_sent_any)
+		return;
+	if(td_player.spawned && td_player.alive) {
+		tid[tn] = 0;
+		tpos[tn][0] = td_player.body.pos.x;
+		tpos[tn][1] = td_player.body.pos.y;
+		tpos[tn][2] = td_player.body.pos.z;
+		++tn;
+	}
+	for(seat = 1; seat < TD_COOP_MAX; ++seat) {
+		if(!td_seats[seat] || !td_seat_alive[seat] || !td_seat_pos_known[seat])
+			continue;
+		tid[tn] = seat;
+		tpos[tn][0] = td_seat_pos[seat][0];
+		tpos[tn][1] = td_seat_pos[seat][1];
+		tpos[tn][2] = td_seat_pos[seat][2];
+		++tn;
+	}
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		td_boss* b = &td_bosses[k];
+		float dirx = 0.0f, diry = 0.0f;
+		float speed = 0.0f;
+		float moved = 0.0f;
+		int at = -1;
+		float heat = 0.0f;
+		float hunt_d = 0.0f;
+		int in_reach = 0;
+		int s;
+		int i;
+		if(!b->used || !b->alive)
+			continue;
+		/* the hunt: the heat first, the nearest when no heat stands */
+		for(s = 0; s < TD_COOP_MAX; ++s) {
+			b->heat[s] -= TD_BOSS_AGGRO_DECAY * dt;
+			if(b->heat[s] < 0.0f)
+				b->heat[s] = 0.0f;
+		}
+		for(i = 0; i < tn; ++i)
+			if(b->heat[tid[i]] > heat) {
+				heat = b->heat[tid[i]];
+				at = i;
+			}
+		if(at < 0 || heat <= 0.0f) {
+			float bestd = -1.0f;
+			at = -1;
+			for(i = 0; i < tn; ++i) {
+				const float dx = tpos[i][0] - b->pos[0];
+				const float dy = tpos[i][1] - b->pos[1];
+				const float d2 = dx * dx + dy * dy;
+				if(at < 0 || d2 < bestd) {
+					bestd = d2;
+					at = i;
+				}
+			}
+		}
+		if(at >= 0)
+			hunt_d = sqrtf((tpos[at][0] - b->pos[0]) * (tpos[at][0] - b->pos[0])
+			               + (tpos[at][1] - b->pos[1]) * (tpos[at][1] - b->pos[1]));
+		in_reach = at >= 0 && hunt_d > 0.001f;
+		b->chase = 0;
+		if(b->phase == TD_BOSS_SEEK && in_reach) {
+			b->phase = TD_BOSS_MELEE;
+			b->phase_at = now;
+			b->melee_taken = 0;
+		}
+		if(b->phase == TD_BOSS_MELEE) {
+			if(!in_reach) {
+				b->phase = TD_BOSS_SEEK;
+			} else {
+				b->chase = 1;
+				dirx = (tpos[at][0] - b->pos[0]) / hunt_d;
+				diry = (tpos[at][1] - b->pos[1]) / hunt_d;
+				speed = TD_BOSS_MELEE_SPEED;
+				{
+					const float dz = fabsf(tpos[at][2] - b->pos[2]);
+					if(hunt_d <= TD_BOSS_CRUSH_COVER && dz <= 5.0f) {
+						if(now >= b->next_crush) {
+							b->next_crush = now + TD_BOSS_CRUSH_EVERY;
+							td_boss_crush(b);
+						}
+						b->phase = TD_BOSS_RANGED;
+						b->phase_at = now;
+						b->shots_left = TD_BOSS_RANGED_SHOTS;
+						b->next_shot = now + TD_BOSS_TELL_TIME;
+						td_boss_smoke(b->id, SMOKE_STYLE_SPRAY, b->pos, 2,
+						              0x00, 0xFF, 0x00, 0xFF, 15, 5);
+					} else if(now - b->phase_at >= TD_BOSS_MELEE_TIMEOUT
+					          || b->melee_taken >= TD_BOSS_MELEE_GIVE_UP) {
+						b->phase = TD_BOSS_RANGED;
+						b->phase_at = now;
+						b->shots_left = TD_BOSS_RANGED_SHOTS;
+						b->next_shot = now + TD_BOSS_TELL_TIME;
+						td_boss_smoke(b->id, SMOKE_STYLE_SPRAY, b->pos, 2,
+						              0x00, 0xFF, 0x00, 0xFF, 15, 5);
+					}
+				}
+			}
+		}
+		if(b->phase == TD_BOSS_RANGED) {
+			if(!in_reach) {
+				b->phase = TD_BOSS_SEEK;
+			} else {
+				b->chase = 1;
+				if(hunt_d > TD_BOSS_RANGED_BAND + 3.0f) {
+					dirx = (tpos[at][0] - b->pos[0]) / hunt_d;
+					diry = (tpos[at][1] - b->pos[1]) / hunt_d;
+					speed = TD_BOSS_CHASE_SPEED;
+				} else if(hunt_d < TD_BOSS_RANGED_BAND - 3.0f) {
+					dirx = (b->pos[0] - tpos[at][0]) / hunt_d;
+					diry = (b->pos[1] - tpos[at][1]) / hunt_d;
+					speed = TD_BOSS_CHASE_SPEED * 0.7f;
+				}
+				if(now >= b->next_shot) {
+					td_boss_spit(b->pos, tpos[at]);
+					--b->shots_left;
+					b->next_shot = now + TD_BOSS_RANGED_GAP;
+					if(b->shots_left <= 0) {
+						b->phase = TD_BOSS_MELEE;
+						b->phase_at = now;
+						b->melee_taken = 0;
+					}
+				}
+				{
+					const float dz = fabsf(tpos[at][2] - b->pos[2]);
+					if(hunt_d <= TD_BOSS_CRUSH_RANGE && dz <= 5.0f
+					   && now >= b->next_crush) {
+						b->next_crush = now + TD_BOSS_CRUSH_EVERY;
+						td_boss_crush(b);
+					}
+				}
+			}
+		}
+		/* the road in: the horde's own field, asked on its own cadence,
+		   rolled the way the pack walks it */
+		if(speed == 0.0f && b->phase == TD_BOSS_SEEK) {
+			if(now >= b->next_path_ask) {
+				b->next_path_ask = now + TD_BOSS_PATH_ASK;
+				{
+					int tx = 0, ty = 0, tz = 0;
+					const int cx = (int)b->pos[0];
+					const int cy = (int)b->pos[1];
+					const int foot = (int)(b->pos[2] + TD_BOSS_RADIUS + 0.5f);
+					if(td_horde_next_step_foot(cx, cy, foot, &tx, &ty, &tz)) {
+						b->step_tx = (float)tx + 0.5f;
+						b->step_ty = (float)ty + 0.5f;
+						b->step_valid = 1;
+					} else {
+						b->step_valid = 0;
+					}
+				}
+			}
+			if(b->step_valid) {
+				const float dx = b->step_tx - b->pos[0];
+				const float dy = b->step_ty - b->pos[1];
+				const float l = sqrtf(dx * dx + dy * dy);
+				if(l > 0.05f) {
+					dirx = dx / l;
+					diry = dy / l;
+					speed = TD_BOSS_PATH_SPEED;
+				}
+			}
+		}
+		/* the move itself, with the wall veto: a face taller than the
+		   climb refuses the step, and the ball presses it politely for
+		   now - the breaker stroke stays a stone to come */
+		if(speed > 0.0f) {
+			const float nx = b->pos[0] + dirx * speed * dt;
+			const float ny = b->pos[1] + diry * speed * dt;
+			const float bottom = b->pos[2] + TD_BOSS_RADIUS;
+			const int gz = td_boss_ground((int)floorf(nx), (int)floorf(ny), bottom);
+			if(bottom - (float)gz <= TD_BOSS_MAX_CLIMB) {
+				b->pos[0] = nx;
+				b->pos[1] = ny;
+				moved = speed * dt;
+			}
+		}
+		/* the knockback step, the same veto standing in its way */
+		{
+			const float kl = sqrtf(b->knock[0] * b->knock[0]
+			                       + b->knock[1] * b->knock[1]);
+			if(kl > 1e-3f) {
+				const float nx = b->pos[0] + b->knock[0] * dt;
+				const float ny = b->pos[1] + b->knock[1] * dt;
+				const float kbottom = b->pos[2] + TD_BOSS_RADIUS;
+				const int kgz = td_boss_ground((int)floorf(nx), (int)floorf(ny), kbottom);
+				if(kbottom - (float)kgz <= TD_BOSS_MAX_CLIMB) {
+					b->pos[0] = nx;
+					b->pos[1] = ny;
+				}
+			}
+		}
+		{
+			const float damp = expf(-dt / TD_BOSS_KNOCK_SPEND);
+			b->knock[0] *= damp;
+			b->knock[1] *= damp;
+		}
+		/* the map border eats the far side of whatever moved it */
+		if(td_world_valid) {
+			const float maxx = (float)td_world_w - TD_BOSS_EDGE_MARGIN;
+			const float maxy = (float)td_world_h - TD_BOSS_EDGE_MARGIN;
+			if(b->pos[0] < TD_BOSS_EDGE_MARGIN) b->pos[0] = TD_BOSS_EDGE_MARGIN;
+			if(b->pos[0] > maxx) b->pos[0] = maxx;
+			if(b->pos[1] < TD_BOSS_EDGE_MARGIN) b->pos[1] = TD_BOSS_EDGE_MARGIN;
+			if(b->pos[1] > maxy) b->pos[1] = maxy;
+		}
+		/* the ground keep: a step under it climbed onto, a ledge fallen
+		   off, no fall damage either way */
+		{
+			const int gz = td_boss_ground((int)floorf(b->pos[0]),
+			                              (int)floorf(b->pos[1]),
+			                              b->pos[2] + TD_BOSS_RADIUS);
+			const float surface = (float)gz;
+			const float bottom = b->pos[2] + TD_BOSS_RADIUS;
+			if(surface < bottom) {
+				b->pos[2] = surface - TD_BOSS_RADIUS;
+				b->vel[2] = 0.0f;
+			} else if(surface > bottom + 1e-4f) {
+				b->vel[2] += TD_BOSS_GRAVITY * dt;
+				b->pos[2] += b->vel[2] * dt;
+				if(b->pos[2] + TD_BOSS_RADIUS >= surface) {
+					b->pos[2] = surface - TD_BOSS_RADIUS;
+					b->vel[2] = 0.0f;
+				}
+			} else {
+				b->vel[2] = 0.0f;
+			}
+		}
+		/* the roll: the distance rolled over the radius is the angle
+		   turned, and the bearing is the direction of the move */
+		b->omega = moved > 0.0f ? moved / (TD_BOSS_RADIUS * dt) : 0.0f;
+		if(moved > 0.0f)
+			b->yaw = atan2f(dirx, diry);
+	}
+	/* the fallen leave the world with the tick */
+	for(k = 0; k < TD_BOSS_MAX; ++k)
+		if(td_bosses[k].used && !td_bosses[k].alive)
+			memset(&td_bosses[k], 0, sizeof(td_bosses[k]));
+	/* the whole owed the moment the last ball fell, not at the
+	   five-second whole's own turn */
+	{
+		int live = 0;
+		for(k = 0; k < TD_BOSS_MAX; ++k)
+			if(td_bosses[k].used && td_bosses[k].alive)
+				live = 1;
+		if(!live && td_boss_sent_any)
+			td_boss_full_next = 0.0;
+		if(now >= td_boss_full_next) {
+			td_boss_full_next = now + TD_BOSS_FULL_EVERY;
+			td_boss_full_send();
+		}
+		if(now >= td_boss_move_next) {
+			td_boss_move_next = now + TD_BOSS_MOVE_EVERY;
+			if(live)
+				td_boss_move_send();
+		}
+	}
+}
+
+/* The gun's own word on the ball: the eye's ray against the hide, the
+   wall between standing the shot, the first ball the ray meets the
+   one that pays - the boss owns no hit feed, and the crosshair reports
+   nothing of it. The ninth sub tells the shooter the number the server
+   itself applied. */
+static void td_boss_shot_host(void) {
+	const float ex = td_player.body.eye.x;
+	const float ey = td_player.body.eye.y;
+	const float ez = td_player.body.eye.z;
+	const float dirx = td_player.body.ori.x;
+	const float diry = td_player.body.ori.y;
+	const float dirz = td_player.body.ori.z;
+	int k;
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		td_boss* b = &td_bosses[k];
+		float ox, oy, oz, proj, miss2;
+		int steps;
+		int clear = 1;
+		float at[3];
+		int dmg;
+		if(!b->used || !b->alive)
+			continue;
+		ox = b->pos[0] - ex;
+		oy = b->pos[1] - ey;
+		oz = b->pos[2] - ez;
+		proj = ox * dirx + oy * diry + oz * dirz;
+		if(proj <= 0.0f)
+			continue;
+		miss2 = ox * ox + oy * oy + oz * oz - proj * proj;
+		if(miss2 > TD_BOSS_RADIUS * TD_BOSS_RADIUS)
+			continue;
+		steps = (int)(proj / 0.2f);
+		{
+			int s;
+			for(s = 1; s < steps; ++s) {
+				const float t = (float)s * 0.2f;
+				if(td_horde_solid((int)floorf(ex + dirx * t),
+				                  (int)floorf(ey + diry * t),
+				                  (int)floorf(ez + dirz * t))) {
+					clear = 0;
+					break;
+				}
+			}
+		}
+		if(!clear)
+			continue;
+		dmg = td_guns[td_player.weapon % 3].damage[0]
+		      + td_gun_damage_bonus[td_player.weapon % 3];
+		at[0] = ex + dirx * proj;
+		at[1] = ey + diry * proj;
+		at[2] = ez + dirz * proj;
+		td_boss_hurt(b, dmg, at, 0);
+		td_boss_damage_send(0, b, dmg, at);
+		break;
+	}
+}
+
+/* /boss: one ball fourteen blocks before the caller's eye, on the
+   ground the column under it keeps. /bossclear (and /bossremove)
+   takes every one down and owes the wire the empty whole. */
+static void td_boss_command(int seat, const char* line) {
+	float at[3];
+	int k;
+	if(strcmp(line, "/bossclear") == 0 || strcmp(line, "/bossremove") == 0) {
+		for(k = 0; k < TD_BOSS_MAX; ++k)
+			memset(&td_bosses[k], 0, sizeof(td_bosses[k]));
+		td_boss_full_next = 0.0;
+		td_send_chat("The boss falls apart.");
+		return;
+	}
+	if(strcmp(line, "/boss") != 0)
+		return;
+	if(seat == 0) {
+		if(!td_player.spawned || !td_player.alive) {
+			td_send_chat("The living call the boss.");
+			return;
+		}
+		at[0] = td_player.body.pos.x + td_player.body.ori.x * 14.0f;
+		at[1] = td_player.body.pos.y + td_player.body.ori.y * 14.0f;
+		at[2] = td_player.body.pos.z;
+	} else {
+		if(!td_seats[seat] || !td_seat_alive[seat] || !td_seat_pos_known[seat]) {
+			td_send_seat_chat(seat, "The living call the boss.");
+			return;
+		}
+		at[0] = td_seat_pos[seat][0] + td_seat_ori[seat][0] * 14.0f;
+		at[1] = td_seat_pos[seat][1] + td_seat_ori[seat][1] * 14.0f;
+		at[2] = td_seat_pos[seat][2];
+	}
+	td_boss_spawn(at);
+	td_boss_full_next = 0.0;
+	td_send_chat("The boss rolls in.");
+}
+
 /* The smoke's sixth sub: the purse, the wave and the core the world
    stands at, what the hand owns and what the cards ask - the store's
    whole word, said on change and every five seconds besides, the same
@@ -3621,6 +4506,20 @@ static void td_clear_wave_host(void) {
 			++down;
 		}
 	}
+	/* the balls are removed with the wave; the boss's own tick sends
+	   the empty whole right after */
+	{
+		int balls_down = 0;
+		for(int k = 0; k < TD_BOSS_MAX; ++k)
+			if(td_bosses[k].used && td_bosses[k].alive)
+				++balls_down;
+		memset(td_bosses, 0, sizeof(td_bosses));
+		td_boss_full_next = 0.0;
+		if(balls_down > 0)
+			td_send_chat(balls_down > 1
+			             ? "The balls sweep out with the wave."
+			             : "The ball sweeps out with the wave.");
+	}
 	td_horde_clear_wave(td_world_time);
 	{
 		char text[96];
@@ -3891,6 +4790,9 @@ static void td_world_tick(void) {
 		const td_gun_spec* gun = &td_guns[td_player.weapon % 3];
 		td_player.next_shot = now + gun->delay;
 		td_fire_round();
+		/* the ball's own hide takes its round the same beat: the
+		   boss owns no hit feed, and its read rides the shot alone */
+		td_boss_shot_host();
 		/* no restock behind a shot: the magazine is the client's
 		   own count to spend, its own reload to run - the store's
 		   purchase and the rise are the only words that refill */
@@ -3898,6 +4800,9 @@ static void td_world_tick(void) {
 
 	/* the sentries' own beat, then the horde's, after the world's step */
 	td_turret_tick(now);
+	/* the ball rolls between the sentries and the pack: its own beat,
+	   after the guns that shoot it, before the pack it walks among */
+	td_boss_tick();
 	td_horde_host_tick();
 }
 
@@ -4509,6 +5414,10 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_store_command(line, seat);
 			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
 				td_dosh_command(line, seat);
+			else if(n >= 5 && memcmp(line, "/boss", 5) == 0)
+				/* the ball answers a fellow's hand the same: the
+				   host owns the world the ball rolls in */
+				td_boss_command(seat, line);
 			else if(strcmp(line, "/clearwave") == 0)
 				/* the cheat word: the wave swept out. The
 				   score book the word fouls in the source
@@ -4531,7 +5440,7 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_send_seat_chat(seat, text);
 			} else if(line[0] == '/')
 				td_send_seat_chat(seat,
-					"Commands here: /clearwave, /dosh, /money, /buy");
+					"Commands here: /clearwave, /dosh, /boss, /money, /buy");
 			else
 				td_relay_others(seat, data, len);
 			td_flush();
@@ -4855,6 +5764,11 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 				td_store_command(line, 0);
 			else if(n >= 5 && memcmp(line, "/dosh", 5) == 0)
 				td_dosh_command(line, 0);
+			else if(n >= 5 && memcmp(line, "/boss", 5) == 0)
+				/* the ball answers any living hand: the test
+				   bench's own brute, called where the caller
+				   looks */
+				td_boss_command(0, line);
 			else if(strcmp(line, "/clearwave") == 0)
 				/* the cheat word: the wave swept out. The score
 				   book the word fouls in the source has no
@@ -4872,7 +5786,7 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 				snprintf(text, sizeof(text), "%d Zedcreds in hand.", td_zc);
 				td_send_chat(text);
 			} else if(line[0] == '/')
-				td_send_chat("Commands here: /clearwave, /dosh, /turret, /money, /buy");
+				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy");
 			else
 				/* plain talk rides on to the rest of the table */
 				td_relay_others(seat, data, len);
@@ -5343,6 +6257,11 @@ void td_server_stop(void) {
 	td_turret_next_id = TD_TURRET_ID_FIRST;
 	td_turret_resend_next = 0.0;
 	td_turret_dirty = 0;
+	/* the balls leave with the world they rolled in, owing the wire
+	   nothing: a world that never sent a whole owes no empty word */
+	memset(td_bosses, 0, sizeof(td_bosses));
+	td_boss_full_next = td_boss_move_next = 0.0;
+	td_boss_sent_any = 0;
 	td_release_map();
 }
 
@@ -5516,6 +6435,9 @@ int td_server_start(const char* map_path) {
 	snprintf(td_map_path_current, sizeof(td_map_path_current), "%s", map_path);
 	memset(&td_player, 0, sizeof(td_player));
 	memset(td_zombies, 0, sizeof(td_zombies));
+	memset(td_bosses, 0, sizeof(td_bosses));
+	td_boss_full_next = td_boss_move_next = 0.0;
+	td_boss_sent_any = 0;
 	memset(td_seats, 0, sizeof(td_seats));
 	td_world_time = 0.0;
 	td_tick_last = 0.0;

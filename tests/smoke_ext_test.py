@@ -3127,7 +3127,7 @@ assert '%d more Zedcreds in hand.' in td_c22
 assert 'td_dosh_command(line, 0);' in td_c22
 assert 'memcmp(line, "/dosh", 5)' in td_c22
 assert 'strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0' in td_c22
-assert 'Commands here: /clearwave, /dosh, /money, /buy' in td_c22
+assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy' in td_c22
 
 # td_c23: the fallen rise again on the host's own clock. The first
 # resurrection waited for an EXISTINGPLAYER the client never sends - a
@@ -3201,7 +3201,7 @@ assert 'if(item->effect == TD_STORE_TURRET) {' in td_c24
 # the price is one however the word arrives: base and step by guns owned
 assert 'price = TD_TURRET_PRICE_BASE + TD_TURRET_PRICE_STEP * owned;' in td_c24
 # the seat's own words now name the builder's own gun
-assert 'Commands here: /clearwave, /dosh, /turret, /money, /buy' in td_c24
+assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy' in td_c24
 # a stopped world stands the sentries down with it
 assert 'memset(td_turrets, 0, sizeof(td_turrets));' in td_c24
 
@@ -3386,7 +3386,7 @@ assert td_c30.count('td_seat_hp[seat] = 100;') == 1  # the fall starts whole, on
 # guest's colour line names the seat, the host's names zero, and the
 # CI broke the day the seed landed on the wrong one
 assert 'td_seat_hp[seat] = 100;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
-assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 2  # the host's and the seat's
+assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 3  # the host's, the seat's and the crush's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept
 assert 'static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];' in td_c30
@@ -4081,8 +4081,8 @@ assert 'reason = data + 24;' in td_c33
 # /clearwave: the cheat word, both roads
 assert td_c33.count('td_clear_wave_host();') == 3  # the safety net and the two command roads
 assert 'strcmp(line, "/clearwave") == 0' in td_c33
-assert 'Commands here: /clearwave, /dosh, /turret, /money, /buy' in td_c33
-assert 'Commands here: /clearwave, /dosh, /money, /buy' in td_c33
+assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy' in td_c33
+assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy' in td_c33
 # the wheel's word and the ping's clock stand down with the seats they rode in on
 assert 'memset(td_seat_ext_pie, 0, sizeof(td_seat_ext_pie));' in td_c33
 assert 'memset(td_seat_ext_teamplay, 0, sizeof(td_seat_ext_teamplay));' in td_c33
@@ -4109,3 +4109,59 @@ assert 'td_turret_next_id = 1;' not in td_c34
 assert 'id == 255 ? 1 : id + 1' not in td_c34
 
 print('Turret id pins passed')
+
+# td_c35: the boss stone A, the ball that stands and rolls. The wire's
+# seventh, eighth and ninth subs fed from the embedded server: the
+# composition, the three phases the fight asks (seek, melee, ranged),
+# the crush, the acid bolt as the grenade word at a face no slot holds,
+# and the chats the command owes. The fury, the flee and the bite on the
+# builder's works stay stones to come.
+td_c35 = (root / 'src/td_server.c').read_text()
+assert '#define TD_BOSS_MAX 8' in td_c35
+assert '#define TD_BOSS_PIECES 54' in td_c35
+assert '#define TD_BOSS_RADIUS 2.8f' in td_c35
+assert '#define TD_BOSS_HP 8000' in td_c35
+assert '#define TD_BOSS_BOLT_THROWER 254' in td_c35
+assert 'enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED };' in td_c35
+assert 'static td_boss td_bosses[TD_BOSS_MAX];' in td_c35
+assert 'static int td_boss_ground(int x, int y, float bottom) {' in td_c35
+assert 'static void td_boss_spawn(const float* at) {' in td_c35
+assert 'static void td_boss_hurt(td_boss* b, int amount, const float* from, int attacker) {' in td_c35
+assert 'static void td_boss_full_send(void) {' in td_c35
+assert 'static void td_boss_move_send(void) {' in td_c35
+assert 'static void td_boss_damage_send(int seat, const td_boss* b, int damage,' in td_c35
+assert 'static void td_boss_tick(void) {' in td_c35
+assert 'static void td_boss_shot_host(void) {' in td_c35
+assert 'static void td_boss_command(int seat, const char* line) {' in td_c35
+# the tick and the shot ride the host's own beat
+assert td_c35.count('td_boss_tick();') == 1
+assert td_c35.count('td_boss_shot_host();') == 1
+# the wire's own words: the full set, a ball a move (the reader walks
+# ten byte strides, the record is eleven), the shooter's own number
+assert 'buf[1] = SMOKE_SUB_BOSS_FULL;' in td_c35
+assert 'buf[1] = SMOKE_SUB_BOSS_MOVE;' in td_c35
+assert 'buf[1] = SMOKE_SUB_BOSS_DAMAGE;' in td_c35
+assert 'unsigned char buf[3 + 11];' in td_c35
+assert '(p->variant << 4) | (p->part << 1)' in td_c35
+# the composition's own dice, the source's own seed
+assert 'seed = 0x5eed123u ^ (uint32_t)id * 2654435761u;' in td_c35
+assert 'seed = seed * 1664525u + 1013904223u;' in td_c35
+# the commands and the chats they owe, host hand and seat hand both
+assert td_c35.count('td_boss_command(0, line);') == 1
+assert td_c35.count('td_boss_command(seat, line);') == 1
+assert '"The boss rolls in."' in td_c35
+assert '"The boss falls apart."' in td_c35
+assert '"The living call the boss."' in td_c35
+assert '"The ball sweeps out with the wave."' in td_c35
+assert '"The balls sweep out with the wave."' in td_c35
+# the world's own closes: the wave sweeps the balls, the world's stop
+# and start both leave none standing
+assert td_c35.count('memset(td_bosses, 0, sizeof(td_bosses));') == 3
+# stone A's own borders: no fury, no flee, no boomer heads, no breaker
+# strokes yet - the identifiers the stones to come will add
+assert 'TD_BOSS_FURY' not in td_c35
+assert 'TD_BOSS_FLEE' not in td_c35
+assert 'boss_head' not in td_c35
+assert 'boss_dig' not in td_c35
+
+print('Boss stone A pins passed')
