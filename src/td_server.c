@@ -1227,6 +1227,42 @@ static void td_core_command(int seat, const char* line) {
 	         seat == 0 ? td_player.name : td_seat_name[seat]);
 }
 
+/* The map advance hook: the roster of the course's maps is the client's
+   own, so the server's /va word asks the client through this hand. The
+   hand reads the roster, moves the menu's selection to the map after
+   the one hosted, and returns that map's own display name - or NULL,
+   when no other map stands beside the course in the game files. */
+static const char* (*td_map_advance_hook)(void);
+
+void td_server_set_map_advance_hook(const char* (*hook)(void)) {
+	td_map_advance_hook = hook;
+}
+
+/* The map the embedded host serves, the roster's own key: the path the
+   host was started with, held for the hook to find the next of. */
+const char* td_server_map_path(void) {
+	return td_map_path_current;
+}
+
+/* The map after this one, of those the game files carry. A world cannot
+   swap its own ground under the feet of a client mid-game, so the word
+   only moves the menu's selection - the flag read when the mode starts
+   again - and says which map to pick then; leaving and pressing Tower
+   Defense plays it. */
+static void td_map_advance_command(int seat) {
+	const char* name = td_map_advance_hook ? td_map_advance_hook() : NULL;
+	char text[192];
+	if(!name || !name[0]) {
+		td_send_seat_chat(seat,
+		                  "Map advance: no other map stands beside the course in the game files.");
+		return;
+	}
+	snprintf(text, sizeof(text),
+	         "Map advance: %s stands next - leave and press Tower Defense to play it.",
+	         name);
+	td_send_seat_chat(seat, text);
+}
+
 /* ------------------------------------------------------------------ */
 /* the map transfer and the state that ends it                          */
 /* ------------------------------------------------------------------ */
@@ -7568,9 +7604,12 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_kill_command(seat);
 			else if(n >= 5 && memcmp(line, "/core", 5) == 0)
 				td_core_command(seat, line);
+			else if((n == 3 && memcmp(line, "/va", 3) == 0)
+			        || (n == 11 && memcmp(line, "/mapadvance", 11) == 0))
+				td_map_advance_command(seat);
 			else if(line[0] == '/')
 				td_send_seat_chat(seat,
-					"Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty, /kill, /core");
+					"Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty, /kill, /core, /va");
 			else
 				td_relay_others(seat, data, len);
 			td_flush();
@@ -7942,8 +7981,11 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 				td_kill_command(0);
 			else if(n >= 5 && memcmp(line, "/core", 5) == 0)
 				td_core_command(0, line);
+			else if((n == 3 && memcmp(line, "/va", 3) == 0)
+			        || (n == 11 && memcmp(line, "/mapadvance", 11) == 0))
+				td_map_advance_command(0);
 			else if(line[0] == '/')
-				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty, /kill, /core");
+				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty, /kill, /core, /va");
 			else
 				/* plain talk rides on to the rest of the table */
 				td_relay_others(seat, data, len);

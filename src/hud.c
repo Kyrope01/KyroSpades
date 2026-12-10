@@ -7216,12 +7216,38 @@ static void towerdefense_coop_poll(void) {
         }
 }
 
+/* The /va word's own client side: the roster of the course's maps is
+   the client's own, so the embedded server's word asks this hand. The
+   hand reads the roster against the map the host serves, moves the
+   menu's selection to the map after it - the flag read when the mode
+   starts again - and gives that map's own display name back, or NULL
+   when the course has no other map beside it. Leaving and pressing
+   Tower Defense plays the map the selection now names. */
+static const char* towerdefense_map_advance_next(void) {
+        const char* hosted = td_server_map_path();
+        int n = towerdefense_roster_count;
+        int idx = 0;
+        int i;
+        if(n <= 0)
+                return NULL;
+        for(i = 0; i < n; ++i) {
+                if(hosted[0] && !strcmp(hosted, towerdefense_roster_path[i])) {
+                        idx = (i + 1) % n;
+                        break;
+                }
+        }
+        towerdefense_selected = idx + 1;
+        return towerdefense_roster_name[idx];
+}
+
 static void hud_towerdefense_init() {
         window_title(NULL);
         window_mousemode(WINDOW_CURSOR_ENABLED);
         towerdefense_find_root();
         towerdefense_scan_maps();
         towerdefense_scan_scores();
+        /* the server's /va word asks the roster through this hand */
+        td_server_set_map_advance_hook(towerdefense_map_advance_next);
         if(towerdefense_selected > towerdefense_roster_count)
                 towerdefense_selected = 0;
         if(towerdefense_coop_url && !towerdefense_coop_request) {

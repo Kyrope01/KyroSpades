@@ -4478,7 +4478,7 @@ assert td_c42.count('static void td_kill_command(int seat) {') == 1
 assert td_c42.count('td_kill_player(-1, TD_KILL_FALL);') == 2
 assert td_c42.count('memcmp(line, "/kill", 5) == 0') == 2
 assert td_c42.count('memcmp(line, "/core", 5) == 0') == 2
-assert td_c42.count(', /difficulty, /kill, /core");') == 2
+assert td_c42.count(', /difficulty, /kill, /core, /va");') == 2
 assert td_c42.count('td_kill_command(seat);') == 1
 assert td_c42.count('td_kill_command(0);') == 1
 assert td_c42.count('static int td_core_land(int x, int y) {') == 1
@@ -4505,3 +4505,31 @@ assert td_c42_horde_h.count('void td_horde_move_core(int x, int y, int top_z);')
 assert 'td_horde_move_core' in td_c42_horde_h
 
 print('Kill and core words pins passed')
+
+
+td_c43 = (root / 'src/td_server.c').read_text()
+td_c43_hud = (root / 'src/hud.c').read_text()
+td_c43_h = (root / 'src/td_server.h').read_text()
+assert td_c43.count('static const char* (*td_map_advance_hook)(void);') == 1
+assert td_c43.count('void td_server_set_map_advance_hook(const char* (*hook)(void)) {') == 1
+assert td_c43.count('const char* td_server_map_path(void) {') == 1
+assert td_c43.count('static void td_map_advance_command(int seat) {') == 1
+assert td_c43.count('Map advance: no other map stands beside the course in the game files.') == 1
+assert td_c43.count('Map advance: %s stands next - leave and press Tower Defense to play it.') == 1
+assert td_c43.count('memcmp(line, "/va", 3) == 0') == 2
+assert td_c43.count('memcmp(line, "/mapadvance", 11) == 0') == 2
+assert td_c43.count('td_map_advance_command(seat);') == 1
+assert td_c43.count('td_map_advance_command(0);') == 1
+assert td_c43.count(', /difficulty, /kill, /core, /va");') == 2
+assert td_c43_hud.count('static const char* towerdefense_map_advance_next(void) {') == 1
+assert td_c43_hud.count('td_server_set_map_advance_hook(towerdefense_map_advance_next);') == 1
+assert td_c43_hud.count('towerdefense_selected = idx + 1;') == 1
+assert td_c43_hud.count('idx = (i + 1) % n;') == 1
+assert td_c43_h.count('const char* td_server_map_path(void);') == 1
+assert td_c43_h.count('void td_server_set_map_advance_hook(const char* (*hook)(void));') == 1
+# the words stand above the hands that call them, the lesson the red run taught
+assert td_c43.index('static void td_map_advance_command(int seat) {') < td_c43.index('td_map_advance_command(seat);')
+assert td_c43.index('static const char* (*td_map_advance_hook)(void);') < td_c43.index('static void td_map_advance_command(int seat) {')
+assert td_c43_hud.index('towerdefense_map_advance_next(void) {') < td_c43_hud.index('static void hud_towerdefense_init')
+
+print('Map advance word pins passed')

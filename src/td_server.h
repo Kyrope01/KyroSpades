@@ -41,4 +41,16 @@ int td_server_running(void);
    running; the hosted map's buffers are released. */
 void td_server_stop(void);
 
+/* The path of the map the embedded host serves, "" when it serves
+   none: the key the client's own roster reads to find the map after
+   it. */
+const char* td_server_map_path(void);
+
+/* The /va word's own coupling: the roster of the course's maps is the
+   client's, so the server asks through this hand. The hand moves the
+   menu's selection to the map after the one hosted and returns that
+   map's display name, or NULL when no other map stands beside the
+   course in the game files. */
+void td_server_set_map_advance_hook(const char* (*hook)(void));
+
 #endif
