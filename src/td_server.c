@@ -213,6 +213,16 @@ static const td_special_tuning td_specials[TD_SPECIAL_COUNT] = {
 #define TD_HEAL_BEAT 0.5
 #define TD_HEAL_JOIN 24.0f
 #define TD_HEALER_REACH 20.0f
+/* The breaker's own words, the tuning the source stands: the distance
+   the charge turns back to a walk, the pace of the stroke the siege
+   cuts at, the band around the core its line begins only inside, and
+   the strips and the shoulder the flight stroke clears when the core
+   stands over the walker's head. */
+#define TD_BREAKER_CHARGE 24.0f
+#define TD_BREAKER_STROKE 1.5
+#define TD_BREAKER_DIG_RANGE 50.0f
+#define TD_BREAKER_FLIGHT_DEPTH 3
+#define TD_BREAKER_LANE_MARGIN 3
 
 /* The kill types and the tools, the wire's own words. */
 #define TD_KILL_WEAPON 0
@@ -2738,6 +2748,135 @@ static int td_follow_the_near(td_zombie* p) {
 	return 1;
 }
 
+/* The Breaker: the core is the road entire, and the line between is
+   walked as straight as the map allows the aim - no field, no advice,
+   no detour a cliff asks for, and falls are walked honestly off every
+   edge on the way. What stands on the line comes down: all of it
+   alike, the stair of one as much as the wall, carved at the face,
+   the focus column and its two mates, a cut four high at the walker's
+   own pace of stroke, onto rock only - the air is left untouched and
+   the core holds against every cell, for the teeth answer the core
+   standing on its own ground, as they do for any walker that arrives.
+   The charge sprints while the march is long, and walks the line in
+   close. */
+static void td_breaker_tick(td_zombie* p, int cx, int cy, int fz) {
+	const double now = td_world_time;
+	const float dx = (float)td_core_x + 0.5f - p->body.pos.x;
+	const float dy = (float)td_core_y + 0.5f - p->body.pos.y;
+	const float d = sqrtf(dx * dx + dy * dy);
+	int fx = 0, fy = 0;
+	int foot = 0, head = 0, sky = 0;
+	if(d > 1e-3F) {
+		p->body.ori.x = dx / d;
+		p->body.ori.y = dy / d;
+		p->body.ori.z = 0.0F;
+	}
+	p->input.mf = 1;
+	p->input.sprint = d > TD_BREAKER_CHARGE;
+	if(p->body.airborne)
+		return;
+	/* the facing column, cast on the map at the foot, the head and
+	   the sky over it */
+	{
+		int sx = 0, sy = 0;
+		if(fabsf(p->body.ori.x) >= fabsf(p->body.ori.y))
+			sx = p->body.ori.x > 0.0F ? 1 : -1;
+		else
+			sy = p->body.ori.y > 0.0F ? 1 : -1;
+		fx = cx + sx;
+		fy = cy + sy;
+		foot = td_horde_solid(fx, fy, fz - 1);
+		head = td_horde_solid(fx, fy, fz);
+		sky = td_horde_solid(fx, fy, fz + 1);
+	}
+	if(!foot && !head)
+		return;   /* the line is open: walk it */
+	/* only when there is no licence to dig at all does the old
+	   stair-hop mercy stand in its place */
+	if(!td_horde_dig_enabled()) {
+		if(!sky)
+			p->input.jump = 1;   /* no licence to dig: the stair-hop */
+		return;
+	}
+	if(now < p->spade_at + TD_BREAKER_STROKE)
+		return;
+	/* the stroke, standing at the face: the walker stops pressing
+	   and works, mates onto rock only, never the core column, and
+	   every voxel that comes off carries its own word to the wire */
+	p->input.mf = 0;
+	{
+		const int lx = fx - cx != 0 ? 0 : 1;
+		const int ly = fx - cx != 0 ? 1 : 0;
+		int stroked = 0;
+		/* THE CORE ABOVE THE FEET: the line this walker walks is
+		   flat, and a core stood over its head has no flat road to
+		   it - so when the core's ground stands more than a jump
+		   over the feet and the face ahead is a run taller than the
+		   jump, the stroke climbs instead of flattening: the flight
+		   the dig walk's oath cuts into a wall goes in
+		   entrance-first, over the crest of whatever it meets, and
+		   the crest it tops out at is the road on, for the line is
+		   aimed at the core and the core is up. A face the jump
+		   could take keeps the flat road it always had. */
+		const int core_above =
+			fz + 1 - td_core_ground_z > TD_H_WALK_CLIMB;
+		int climb = 0;
+		if(core_above && foot) {
+			int z0 = fz - 1;
+			while(z0 > 0 && td_horde_solid(fx, fy, z0 - 1))
+				--z0;
+			climb = fz - z0 + 1;
+		}
+		if(climb > TD_H_WALK_CLIMB) {
+			/* the flight: the same strips and the same lane the
+			   dig walk's oath cuts, and the same guards - the core
+			   holds every cell of its column */
+			const int gx = fx - cx, gy = fy - cy;
+			for(int i = 0; i < TD_BREAKER_FLIGHT_DEPTH; ++i) {
+				const int sx = fx + gx * i;
+				const int sy = fy + gy * i;
+				for(int j = -1 - TD_BREAKER_LANE_MARGIN;
+				    j <= 1 + TD_BREAKER_LANE_MARGIN; ++j) {
+					const int bx = sx + lx * j;
+					const int by = sy + ly * j;
+					for(int k = 0; k < TD_H_STAND_HEAD + 2; ++k) {
+						const int bz = fz - i - k;
+						if(bz < 0 || !td_horde_solid(bx, by, bz))
+							continue;
+						if(td_core_column_cell(bx, by, bz)
+						   || td_core_zone_cell(bx, by, bz))
+							continue;
+						td_spade_cell(p, bx, by, bz);
+						stroked = 1;
+					}
+				}
+			}
+		} else {
+			/* the cut stands four high over the ground it walks,
+			   three mates wide: its own way through, and what the
+			   wave behind it makes of the breach is the business
+			   of the wave */
+			for(int i = -1; i <= 1; ++i) {
+				const int bx = fx + lx * i;
+				const int by = fy + ly * i;
+				for(int z = fz - 3; z <= fz; ++z) {
+					if(!td_horde_solid(bx, by, z))
+						continue;
+					if(td_core_column_cell(bx, by, z)
+					   || td_core_zone_cell(bx, by, z))
+						continue;
+					td_spade_cell(p, bx, by, z);
+					stroked = 1;
+				}
+			}
+		}
+		if(stroked) {
+			p->spade_at = now;
+			td_show_swing(p, TD_BREAKER_STROKE);
+		}
+	}
+}
+
 /* One walker's mind for one tick, the source's own steer with the
    brute minds left for their own stone: the prints of the heels, the
    pack's single file, the strayed read, the unstick's clocks, the
@@ -2911,6 +3050,22 @@ static void td_steer_zombie(td_zombie* p) {
 		}
 	}
 
+	/* The breaker's siege is the last stretch only: out past
+	   TD_BREAKER_DIG_RANGE blocks of the core it walks the road the
+	   whole horde walks, and its straight line begins at the edge of
+	   that band - a tunnel is a tool of the siege, and the siege
+	   begins where the core stands within its reach. */
+	if(p->special == TD_SPECIAL_BREAKER) {
+		const float cdx = (float)td_core_x + 0.5f - p->body.pos.x;
+		const float cdy = (float)td_core_y + 0.5f - p->body.pos.y;
+		if(cdx * cdx + cdy * cdy
+		   <= TD_BREAKER_DIG_RANGE * TD_BREAKER_DIG_RANGE) {
+			td_hand_pack_over(p);
+			td_breaker_tick(p, cx, cy, fz);
+			return;
+		}
+	}
+
 	/* The healer never leads here either: a shadow found, the pack it
 	   gathered is shed and the follower branch holds it at a heel from
 	   the next tick on; alone it walks the field itself below. */
@@ -2918,7 +3073,11 @@ static void td_steer_zombie(td_zombie* p) {
 		td_hand_pack_over(p);
 	}
 
-	ahead = p->ahead_id >= 0 ? td_zombie_by_id(p->ahead_id) : NULL;
+	/* the breaker owes the pack's prints nothing: in or out of its
+	   band, the field leads it, never a leader's heels */
+	ahead = p->special == TD_SPECIAL_BREAKER
+	        ? NULL
+	        : (p->ahead_id >= 0 ? td_zombie_by_id(p->ahead_id) : NULL);
 	if(ahead && !ahead->alive)
 		ahead = NULL;
 
@@ -7787,7 +7946,7 @@ static int td_boss_standing(void) {
    nothing to yet. */
 static int td_special_due[TD_SPECIAL_DUE_MAX];
 static int td_special_due_n = 0;
-static const int td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0};
+static const int td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0};
 
 /* The plan itself, the source's own arithmetic: the chance kinds roll
    a percentile a place a wave, the percentile itself climbing a notch

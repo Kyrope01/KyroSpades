@@ -4558,7 +4558,7 @@ assert td_c44.count('#define TD_SPIT_HOLD 30.0f') == 1
 # the arithmetic, and the call at the wave's own word
 assert td_c44.count('static int td_special_due[TD_SPECIAL_DUE_MAX];') == 1
 assert td_c44.count('static int td_special_due_n = 0;') == 1
-assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1  # spitter, tank, healer and leaper live
+assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0}') == 1  # spitter, tank, healer, leaper and breaker live
 assert td_c44.count('static void td_plan_specials(void) {') == 1
 assert td_c44.count('td_plan_specials();') == 1
 assert td_c44.count('k == TD_SPECIAL_BOOMER') == 1
@@ -4641,7 +4641,7 @@ assert td_c45.count('z->hunts = (int)(td_rng() % 100u) < TD_LEAPER_HUNT_CHANCE ?
 assert td_c45.count('z->leap_ready = td_world_time + 2.0;') == 1
 assert td_c45.count('if(special == TD_SPECIAL_LEAPER) {') == 1
 # the plan grows a kind: the leaper's stone has landed
-assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1  # spitter, tank, healer and leaper live
+assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0}') == 1  # spitter, tank, healer, leaper and breaker live
 # the press: the hunter never walks the pack's road
 assert td_c45.count('if(p->special == TD_SPECIAL_LEAPER && p->hunts) {') == 1
 assert td_c45.count('td_leap_tick(p, pos, vel);') == 1
@@ -4757,7 +4757,7 @@ assert td_c47.index('if(z->special == TD_SPECIAL_TANK && hp_value < z->hp) {') <
 # the tank stands with the waves: the plan grows it from its third,
 # one more a wave, held at the twenty its keeps cap rides
 assert td_c47.count('{"Tank", 69, 10, 3, 0, 0, 0, 0, 0, 3, 1, 0, 20},') == 1
-assert td_c47.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1  # spitter, tank, healer and leaper live
+assert td_c47.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0}') == 1  # spitter, tank, healer, leaper and breaker live
 
 print('Tank hide pins passed')
 
@@ -4799,6 +4799,45 @@ assert td_c48.count('worst->hp < 100 && mend > 0') == 1
 # the healer stands with the waves: the plan grows it from its tenth,
 # one more each third wave, held at the hundred its cap rides
 assert td_c48.count('{"Healer", 67, 8, 10, 0, 0, 0, 0, 0, 10, 3, 0, 100},') == 1
-assert td_c48.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 0, 0}') == 1
+assert td_c48.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0}') == 1
 
 print('Healer mend pins passed')
+
+
+td_c49 = (root / 'src/td_server.c').read_text()
+# the breaker's own words, the tuning the source stands: the charge, the
+# pace of the stroke, the band its line begins inside, the flight's
+# strips and the shoulder of its lane
+assert td_c49.count('#define TD_BREAKER_CHARGE 24.0f') == 1
+assert td_c49.count('#define TD_BREAKER_STROKE 1.5') == 1
+assert td_c49.count('#define TD_BREAKER_DIG_RANGE 50.0f') == 1
+assert td_c49.count('#define TD_BREAKER_FLIGHT_DEPTH 3') == 1
+assert td_c49.count('#define TD_BREAKER_LANE_MARGIN 3') == 1
+# the line: straight at the core, sprinting while the march is long,
+# the facing column cast at the foot, the head and the sky over it
+assert td_c49.count('static void td_breaker_tick(td_zombie* p, int cx, int cy, int fz) {') == 1
+assert td_c49.count('p->input.sprint = d > TD_BREAKER_CHARGE;') == 1
+assert td_c49.count('p->input.jump = 1;   /* no licence to dig: the stair-hop */') == 1
+assert td_c49.count('if(now < p->spade_at + TD_BREAKER_STROKE)') == 1
+# the stroke: standing at the face, onto rock only, the core holding
+# every cell of its column - the flat cut three mates wide and four
+# high, or the flight of strips when the core stands over the feet
+assert td_c49.count('const int core_above =') == 1
+assert td_c49.count('for(int i = 0; i < TD_BREAKER_FLIGHT_DEPTH; ++i)') == 1
+assert td_c49.count('td_spade_cell(p, bx, by, bz);') == 2  # the dig walk's flight and the breaker's
+assert td_c49.count('for(int z = fz - 3; z <= fz; ++z)') == 1
+assert td_c49.count('td_spade_cell(p, bx, by, z);') == 1
+assert td_c49.count('TD_H_STAND_HEAD + 2') == 2  # the flight cuts its room the same both ways
+assert td_c49.count('td_show_swing(p, TD_BREAKER_STROKE);') == 1
+# the siege is the last stretch only: steer hands it over inside the
+# band, and out of it the breaker owes the pack's prints nothing
+assert td_c49.count('td_breaker_tick(p, cx, cy, fz);') == 1
+assert td_c49.index('static void td_breaker_tick(td_zombie* p, int cx, int cy, int fz) {') < td_c49.index('td_breaker_tick(p, cx, cy, fz);')
+assert td_c49.count('TD_BREAKER_DIG_RANGE * TD_BREAKER_DIG_RANGE') == 1
+assert td_c49.count('p->special == TD_SPECIAL_BREAKER') == 2  # the band in the steer, and the ahead it never reads
+# the breaker stands with the waves: the chance kind, sixty a place a
+# wave from its eighth
+assert td_c49.count('{"Breaker", 68, 7, 8, 60, 0, 0, 0, 0, 0, 0, 0, 100},') == 1
+assert td_c49.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 1, 1, 1, 0}') == 1
+
+print('Breaker siege pins passed')
