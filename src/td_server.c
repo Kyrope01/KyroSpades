@@ -187,6 +187,23 @@ static const td_special_tuning td_specials[TD_SPECIAL_COUNT] = {
 #define TD_LEAP_COUNTRY 50
 #define TD_LEAP_LIFT 0.25f
 #define TD_PERCH_RISE 4
+/* The boomer's own rounds and wick, the tuning the source stands: the
+   wave its rounds first stand on, the stride between them, and the
+   share in a hundred the round's spawn is thinned to, for its treads
+   are boomers alone; the fuse the wick counts once lit, the reach a
+   person lights it at, the stretch the blink goes plain red for, the
+   toll the core pays when the burst reaches its ground, the reach of
+   the short chase the walker presses inside, and the patience against
+   a wall that lights the wick on its own. */
+#define TD_BOOMER_WAVE_FIRST 6
+#define TD_BOOMER_WAVE_EVERY 5
+#define TD_BOOMER_WAVE_SCALE 60
+#define TD_BOOMER_FUSE 8.0
+#define TD_BOOMER_ARM 10
+#define TD_BOOMER_RED_LEAD 5.0
+#define TD_BOOMER_CORE_HURT 30
+#define TD_BOOMER_CHASE 30.0f
+#define TD_BOOMER_STUCK 1.0
 
 /* The kill types and the tools, the wire's own words. */
 #define TD_KILL_WEAPON 0
@@ -410,6 +427,9 @@ typedef struct {
 	double leap_due;   /* how long it was meant to last */
 	double leap_ready; /* the earliest the chase may ask for its perch again */
 	float leap_to[3];  /* where a flight lands */
+	double bomb_at;    /* the boomer's wick: -1 unlit, else the burst's moment */
+	double bomb_beat_at; /* the next blink of the wick's own count */
+	int bomb_red;      /* the shade the blink stands on */
 	unsigned net_input;
 	int swing_shown;
 	double swing_until;
@@ -724,6 +744,7 @@ static void td_kill_player(int killer_id, int kill_type);
 static void td_turret_place(int level);
 static void td_turret_command(const char* line);
 static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type);
+static void td_boom_blast(td_zombie* z);
 
 /* The server's own line, the system chat the client centres. */
 static void td_send_chat(const char* message) {	size_t len = message ? strlen(message) : 0;
@@ -1744,6 +1765,8 @@ static void td_spawn_zombie(const td_horde_spawn_at* at, int special,
 	z->ahead_id = tail ? tail->id : -1;
 	z->spade_at = -1e9;
 	z->stuck_at = -1.0;
+	z->bomb_at = -1.0;   /* the boomer's wick starts unlit */
+	z->bomb_beat_at = 0.0;
 	z->dig_watch_at = -1.0;
 	z->detour_at = -1.0;
 	z->pounce_at = -1e9;
@@ -1828,6 +1851,10 @@ static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type) {
 	buf[4] = (unsigned char)((int)delay + 1);
 	td_send_raw(buf, sizeof(buf));
 	z->free_at = td_world_time + delay;
+	/* A boomer always bursts in the end: any road out of the world
+	   ends in the burst, the shot as much as the wick. */
+	if(z->special == TD_SPECIAL_BOOMER && td_world_valid)
+		td_boom_blast(z);
 }
 
 /* The person down: the wire's KillAction, the respawn three seconds
@@ -2583,7 +2610,12 @@ static void td_hunt_vote(void) {
 		td_zombie* z = &td_zombies[k];
 		int best = -1;
 		float bd = 0.0f;
-		if(!z->used || !z->alive || !z->hunts)
+		if(!z->used || !z->alive)
+			continue;
+		/* the hunters of the living vote, and the boomer with them -
+		   but it votes only inside the reach of its chase, for a
+		   person it cannot press holds none of its mind */
+		if(!z->hunts && z->special != TD_SPECIAL_BOOMER)
 			continue;
 		for(seat = 0; seat < TD_COOP_MAX; ++seat) {
 			float pos[3];
@@ -2597,7 +2629,9 @@ static void td_hunt_vote(void) {
 				best = seat;
 			}
 		}
-		if(best >= 0)
+		if(best >= 0
+		   && (z->special != TD_SPECIAL_BOOMER
+		       || bd <= TD_BOOMER_CHASE * TD_BOOMER_CHASE))
 			++votes[best];
 	}
 	{
@@ -2796,6 +2830,33 @@ static void td_steer_zombie(td_zombie* p) {
 			p->input.mf = 1;
 			p->input.sprint = 0;
 			return;
+		}
+	}
+
+	/* The Boomer's short chase: inside the reach the tuning draws, the
+	   player's own ground is its road - the burst needs the contact,
+	   and neither the pack's prints nor the road to the core hold it
+	   out of the wick's way. Outside that reach it walks the pack's
+	   road like any walker of the ramp. */
+	if(p->special == TD_SPECIAL_BOOMER && td_hunt_focus >= 0
+	   && td_person_alive(td_hunt_focus)) {
+		float pos[3];
+		if(td_person_pos(td_hunt_focus, pos)) {
+			const float dx = pos[0] - p->body.pos.x;
+			const float dy = pos[1] - p->body.pos.y;
+			if(dx * dx + dy * dy
+			   <= TD_BOOMER_CHASE * TD_BOOMER_CHASE) {
+				const float d = sqrtf(dx * dx + dy * dy);
+				td_hand_pack_over(p);
+				if(d > 1e-3F) {
+					p->body.ori.x = dx / d;
+					p->body.ori.y = dy / d;
+					p->body.ori.z = 0.0F;
+				}
+				p->input.mf = 1;
+				p->input.sprint = d > TD_HUNT_SPRINT;
+				return;
+			}
 		}
 	}
 
@@ -5322,6 +5383,220 @@ static void td_blast_hurt(int seat, int dmg, const float* at) {
 	}
 }
 
+/* ------------------------------------------------------------------ */
+/* the boomer: the round it owns, the wick it walks                     */
+/* ------------------------------------------------------------------ */
+
+/* The rounds the boomers own: a wave in every TD_BOOMER_WAVE_EVERY from
+   the first, built of their kind alone, and thinned to the scale the
+   tuning stands for what it walks. The word is given between the
+   waves, while the coming one is still waiting. */
+static int td_boomer_wave(int wave) {
+	return wave >= TD_BOOMER_WAVE_FIRST
+	       && (wave - TD_BOOMER_WAVE_FIRST) % TD_BOOMER_WAVE_EVERY == 0;
+}
+
+/* The wick and its blink: unlit, it lights at a person inside its
+   arm's reach, a wall it has pressed against past the stuck's own
+   patience, or the core underfoot; lit, it counts down on its own clock
+   and bursts at the end of the count. The blink rides a beat that
+   quickens as the wick shortens, the shade flipping between a colour
+   and its dim mate, plain red once the last stretch begins. (The
+   source carries the count on an ESP mark that pulses the head itself
+   at the beat; the extensions this port rides carry no mark on the
+   wire, so the smoke alone reports the count - a bed at its feet and a
+   column of its own colour rising off its head at every beat.) */
+static void td_boomer_tick(td_zombie* z) {
+	const double now = td_world_time;
+	const int cx = (int)floorf(z->body.pos.x);
+	const int cy = (int)floorf(z->body.pos.y);
+	const int fz = (int)floorf(z->body.pos.z + 2.25F);
+	int seat;
+	if(z->special != TD_SPECIAL_BOOMER)
+		return;
+	if(z->bomb_at < 0.0) {
+		/* the unlit wick: a person in its reach, a wall it has
+		   pressed against, or the core underfoot light it */
+		int met = 0;
+		if(td_player.spawned && td_player.alive) {
+			const float dx = td_player.body.pos.x - z->body.pos.x;
+			const float dy = td_player.body.pos.y - z->body.pos.y;
+			if(dx * dx + dy * dy
+			   <= (float)TD_BOOMER_ARM * (float)TD_BOOMER_ARM)
+				met = 1;
+		}
+		for(seat = 1; !met && seat < TD_COOP_MAX; ++seat) {
+			float dx, dy;
+			if(!td_seats[seat] || !td_seat_alive[seat]
+			   || !td_seat_pos_known[seat])
+				continue;
+			dx = td_seat_pos[seat][0] - z->body.pos.x;
+			dy = td_seat_pos[seat][1] - z->body.pos.y;
+			if(dx * dx + dy * dy
+			   <= (float)TD_BOOMER_ARM * (float)TD_BOOMER_ARM)
+				met = 1;
+		}
+		{
+			const int pinned = z->stuck_at >= 0.0
+			                   && now - z->stuck_at >= TD_BOOMER_STUCK;
+			if(met || pinned || td_zombie_at_core(cx, cy, fz)) {
+				z->bomb_at = now + TD_BOOMER_FUSE;
+				z->bomb_beat_at = now;
+				z->bomb_red = 1;
+			}
+		}
+		return;
+	}
+	if(now >= z->bomb_at) {
+		/* the burst: it ends on its own clock, and the fall reports
+		   the rest */
+		td_kill_zombie(z, -1, TD_KILL_GRENADE);
+		return;
+	}
+	if(now >= z->bomb_beat_at) {
+		/* the blink, on a beat that quickens as the wick shortens */
+		const double rest = z->bomb_at - now;
+		const double floor_of_fuse =
+			TD_BOOMER_FUSE > 0.1 ? TD_BOOMER_FUSE : 0.1;
+		double beat = rest * 0.5 / floor_of_fuse;
+		const int red = rest <= TD_BOOMER_RED_LEAD;
+		unsigned shade_r, shade_g, shade_b;
+		float at[3];
+		if(beat < 0.12)
+			beat = 0.12;
+		z->bomb_beat_at = now + beat;
+		z->bomb_red = !z->bomb_red;
+		if(red) {
+			shade_r = z->bomb_red ? 0xFFu : 0x8Fu;
+			shade_g = z->bomb_red ? 0x20u : 0x10u;
+			shade_b = z->bomb_red ? 0x20u : 0x10u;
+		} else {
+			shade_r = z->bomb_red ? 0xE0u : 0x7Au;
+			shade_g = z->bomb_red ? 0x60u : 0x30u;
+			shade_b = 0x00u;
+		}
+		/* the bed at its feet stays, thicker than before, and a
+		   column of its own colour rises off its head at every
+		   beat: the beats themselves quicken as the wick goes, so
+		   the plume pulses the count */
+		at[0] = z->body.pos.x;
+		at[1] = z->body.pos.y;
+		at[2] = z->body.pos.z + 0.5f;
+		td_boss_smoke(0, SMOKE_STYLE_GROUND, at, 2,
+		              shade_r, shade_g, shade_b, 0x70, 2, 1);
+		td_boss_smoke(1, SMOKE_STYLE_COLUMN, at, 1,
+		              shade_r, shade_g, shade_b, 0xC0, 15, 5);
+	}
+}
+
+/* The burst itself: the dig, a hole two blocks each way and four high,
+   brooked by nothing, the core's own column and its ground kept whole
+   against it; the bite, the grenade's own blast - the same box of
+   reach, the same fall with distance, the same wall between - each
+   body it sees paying the grenade's own toll, zombie side and people
+   alike, and a boomer caught in a boomer's burst going with it, the
+   chain ending where the sight lines no longer read; the core, when
+   the burst reaches its ground; and the announcement, the rocket's
+   own burst, the wide orange cloud the client paints at a stroke. */
+static void td_boom_blast(td_zombie* z) {
+	const float bpos[3] = { z->body.pos.x, z->body.pos.y, z->body.pos.z };
+	const int bx = (int)floorf(bpos[0]);
+	const int by = (int)floorf(bpos[1]);
+	const int bz = (int)floorf(bpos[2]);
+	int dx, dy, dz, k, seat;
+	float at[3];
+	for(dx = -2; dx <= 2; ++dx)
+		for(dy = -2; dy <= 2; ++dy)
+			for(dz = -3; dz <= 0; ++dz) {
+				const int X = bx + dx;
+				const int Y = by + dy;
+				const int Z = bz + dz;
+				unsigned char buf[1 + 1 + 1 + 12];
+				if(!td_world_valid || X < 0 || X >= td_world_w
+				   || Y < 0 || Y >= td_world_h || Z < 0
+				   || Z >= td_world_d)
+					continue;
+				if(Z >= 62) /* the bedrock never travels on the wire */
+					continue;
+				if(td_core_column_cell(X, Y, Z)
+				   || td_core_zone_cell(X, Y, Z))
+					continue;
+				if(!td_horde_solid(X, Y, Z))
+					continue;
+				buf[0] = PACKET_BLOCKACTION_ID;
+				buf[1] = (unsigned char)z->id;
+				buf[2] = TD_DESTROY_BLOCK;
+				td_put_u32le(buf + 3, (uint32_t)X);
+				td_put_u32le(buf + 7, (uint32_t)Y);
+				td_put_u32le(buf + 11, (uint32_t)Z);
+				td_send_raw(buf, sizeof(buf));
+				libvxl_map_setair(&td_world, X, Y, Z);
+				td_horde_map_edit(X, Y, Z, 0);
+			}
+	if(td_player.spawned && td_player.alive) {
+		const float who[3] = { td_player.body.pos.x,
+		                       td_player.body.pos.y,
+		                       td_player.body.pos.z + 2.25f };
+		const int dmg = (int)td_boss_blast(bpos, who, 1.0f);
+		if(dmg > 0)
+			td_set_player_hp(td_player.hp - dmg, TD_KILL_GRENADE,
+			                 bpos[0], bpos[1], bpos[2]);
+	}
+	for(seat = 1; seat < TD_COOP_MAX; ++seat) {
+		float who[3];
+		int dmg;
+		if(!td_seats[seat] || !td_seat_alive[seat]
+		   || !td_seat_pos_known[seat])
+			continue;
+		who[0] = td_seat_pos[seat][0];
+		who[1] = td_seat_pos[seat][1];
+		who[2] = td_seat_pos[seat][2] + 2.25f;
+		dmg = (int)td_boss_blast(bpos, who, 1.0f);
+		if(dmg <= 0)
+			continue;
+		td_seat_hp[seat] -= dmg;
+		if(td_seat_hp[seat] <= 0) {
+			unsigned char kill[5];
+			td_seat_alive[seat] = 0;
+			td_seat_hp[seat] = 0;
+			kill[0] = PACKET_KILLACTION_ID;
+			kill[1] = (unsigned char)seat;
+			kill[2] = (unsigned char)seat;
+			kill[3] = TD_KILL_GRENADE;
+			kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+			td_send_raw(kill, sizeof(kill));
+		} else {
+			unsigned char buf[1 + 1 + 1 + 12];
+			buf[0] = PACKET_SETHP_ID;
+			buf[1] = (unsigned char)td_seat_hp[seat];
+			buf[2] = 1;
+			td_put_vec3(buf + 3, bpos[0], bpos[1], bpos[2]);
+			td_send_seat(seat, buf, sizeof(buf));
+		}
+	}
+	for(k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* q = &td_zombies[k];
+		float who[3];
+		int dmg;
+		if(!q->used || !q->alive || q == z)
+			continue;
+		who[0] = q->body.pos.x;
+		who[1] = q->body.pos.y;
+		who[2] = q->body.pos.z + 2.25f;
+		dmg = (int)td_boss_blast(bpos, who, 1.0f);
+		if(dmg <= 0)
+			continue;
+		td_hurt_zombie(q, td_zombie_hp(q) - dmg, TD_KILL_GRENADE);
+	}
+	if(td_horde_near_core(bx, by, 4))
+		td_horde_on_core_damaged(TD_BOOMER_CORE_HURT);
+	at[0] = (float)bx + 0.5f;
+	at[1] = (float)by + 0.5f;
+	at[2] = (float)bz + 1.0f;
+	td_boss_smoke(0, SMOKE_STYLE_BLAST, at, 4,
+	              0xE0, 0x60, 0x00, 0xB0, 8, 2);
+}
+
 /* The builder's works pay the burst's own bite: a gun within the
    reach pays in the blocks its column stands on - the host's own
    upkeep takes it down the tick they stop standing. */
@@ -7435,8 +7710,14 @@ static void td_horde_host_tick(void) {
 	/* the boss count of the next wave, set before the wave spawns,
 	   for the spawning itself consumes it: a boss wave stands
 	   bosses alone - no walker walks it */
-	if(td_horde_phase() != TD_HORDE_WAVE)
+	if(td_horde_phase() != TD_HORDE_WAVE) {
 		td_horde_ball_wave_next(td_ball_wave_count(td_horde_wave() + 1));
+		/* the boomer's own round is thinned to its scale while the
+		   wave still waits: each tread of it walks a boomer, and a
+		   round of boomers alone stands no grunt's size */
+		td_horde_set_wave_scale(td_boomer_wave(td_horde_wave() + 1)
+		                        ? TD_BOOMER_WAVE_SCALE : 100);
+	}
 	/* the standing-boss count, published BEFORE the horde reads
 	   it in its tick: a count published after would read the
 	   not-yet-spawned bosses as zero, and the wave would clear
@@ -7602,6 +7883,10 @@ static void td_horde_host_tick(void) {
 						for(j = 0; j < td_special_due_n; ++j)
 							td_special_due[j] = td_special_due[j + 1];
 					}
+				} else if(td_boomer_wave(td_horde_wave())) {
+					/* the round is the boomer's own: each tread a
+					   boomer, its spawn thinned to its own scale */
+					td_spawn_zombie(&due[k], TD_SPECIAL_BOOMER, 0);
 				} else {
 					td_spawn_zombie(&due[k], -1, 0);
 				}
@@ -7687,6 +7972,7 @@ static void td_world_tick(void) {
 			continue;
 		td_steer_zombie(z);
 		td_spitter_tick(z);
+		td_boomer_tick(z);
 		/* what a player's own client would tell everybody, the horde
 		   tells for it: the clients animate its walk by it */
 		{

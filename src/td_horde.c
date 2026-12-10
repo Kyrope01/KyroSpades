@@ -1867,6 +1867,13 @@ void td_horde_move_core(int x, int y, int top_z) {
 	h_dirty = 1;
 }
 
+/* The scale the coming wave's size is taken at, in hundredths: the
+   host thins a boomer round to its own share while the wave still
+   waits, and stands the scale back at the whole between them. */
+void td_horde_set_wave_scale(int scale) {
+	h_cfg.wave_scale = scale;
+}
+
 void td_horde_restart(double now) {
 	h_phase = TD_HORDE_PREP;
 	h_wave = 0;

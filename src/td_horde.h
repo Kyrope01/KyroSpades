@@ -118,6 +118,10 @@ void td_horde_map_edit(int x, int y, int z, int solid);
    the map has. */
 void td_horde_move_core(int x, int y, int top_z);
 
+/* The scale the coming wave's size is taken at, in hundredths: the
+   host thins a boomer round to its own share while it waits. */
+void td_horde_set_wave_scale(int scale);
+
 /* The phases and the counts, as the host reads them. */
 int td_horde_phase(void);
 int td_horde_wave(void);

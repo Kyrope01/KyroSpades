@@ -3386,7 +3386,7 @@ assert td_c30.count('td_seat_hp[seat] = 100;') == 1  # the fall starts whole, on
 # guest's colour line names the seat, the host's names zero, and the
 # CI broke the day the seed landed on the wrong one
 assert 'td_seat_hp[seat] = 100;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
-assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 6  # the host's, the seat's, the crush's, the acid's, the blast's and the burst's
+assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 7  # the host's, the seat's, the crush's, the acid's, the blast's, the burst's and the boomer's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept
 assert 'static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];' in td_c30
@@ -4417,7 +4417,7 @@ assert td_c40.count('static float td_nade_ball_hit(') == 1
 assert td_c40.count('static void td_nade_simulate(') == 1
 assert td_c40.count('left -= TD_BOSS_NADE_TICK;') == 1
 assert td_c40.count('static void td_nade_explode(const td_thrown_nade* g) {') == 1
-assert td_c40.count('td_set_player_hp(td_player.hp - dmg, TD_KILL_GRENADE,') == 1
+assert td_c40.count('td_set_player_hp(td_player.hp - dmg, TD_KILL_GRENADE,') == 2  # the thrower's burst and the boomer's
 assert td_c40.count('td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE);') == 1
 assert td_c40.count('td_boss_hurt(b, dmg, pos, g->seat);') == 1
 assert td_c40.count('td_boss_damage_send(g->seat, b, dmg, pos);') == 1
@@ -4645,7 +4645,7 @@ assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 1, 0, 0}') ==
 # the press: the hunter never walks the pack's road
 assert td_c45.count('if(p->special == TD_SPECIAL_LEAPER && p->hunts) {') == 1
 assert td_c45.count('td_leap_tick(p, pos, vel);') == 1
-assert td_c45.count('p->input.sprint = d > TD_HUNT_SPRINT;') == 1
+assert td_c45.count('p->input.sprint = d > TD_HUNT_SPRINT;') == 2  # the hunter's press and the boomer's chase
 assert td_c45.count('td_person_vel(td_hunt_focus, vel);') == 1
 assert td_c45.count('td_hand_pack_over(p);   /* the road walks a hunter the hunt stands down */') == 1
 # the pattern's three legs, declared above the steer and defined below
@@ -4680,3 +4680,62 @@ assert td_c45.count('td_leap_fly(z);') == 1
 assert td_c45.count("td_hunt_focus = -1; /* the hunt's name closes with it */") == 1
 
 print('Leaper hunt pins passed')
+
+
+td_c46 = (root / 'src/td_server.c').read_text()
+td_c46_horde = (root / 'src/td_horde.c').read_text()
+td_c46_horde_h = (root / 'src/td_horde.h').read_text()
+# the boomer's own rounds and wick, the tuning the source stands
+assert td_c46.count('#define TD_BOOMER_WAVE_FIRST 6') == 1
+assert td_c46.count('#define TD_BOOMER_WAVE_EVERY 5') == 1
+assert td_c46.count('#define TD_BOOMER_WAVE_SCALE 60') == 1
+assert td_c46.count('#define TD_BOOMER_FUSE 8.0') == 1
+assert td_c46.count('#define TD_BOOMER_ARM 10') == 1
+assert td_c46.count('#define TD_BOOMER_RED_LEAD 5.0') == 1
+assert td_c46.count('#define TD_BOOMER_CORE_HURT 30') == 1
+assert td_c46.count('#define TD_BOOMER_CHASE 30.0f') == 1
+assert td_c46.count('#define TD_BOOMER_STUCK 1.0') == 1
+# the wick's own clocks ride the walker itself, unlit at the door
+assert td_c46.count('double bomb_at;') == 1
+assert td_c46.count('double bomb_beat_at;') == 1
+assert td_c46.count('int bomb_red;') == 1
+assert td_c46.count('z->bomb_at = -1.0;') == 1
+# the rounds the boomers own: thinned while the wave waits, each tread
+# a boomer, and the horde's own scale is the word the host gives it
+assert td_c46.count('static int td_boomer_wave(int wave) {') == 1
+assert td_c46.count('td_horde_set_wave_scale(td_boomer_wave(td_horde_wave() + 1)') == 1
+assert td_c46.count('} else if(td_boomer_wave(td_horde_wave())) {') == 1
+assert td_c46.count('td_spawn_zombie(&due[k], TD_SPECIAL_BOOMER, 0);') == 1
+assert td_c46_horde_h.count('void td_horde_set_wave_scale(int scale);') == 1
+assert td_c46_horde.count('void td_horde_set_wave_scale(int scale) {') == 1
+assert td_c46_horde.count('h_cfg.wave_scale = scale;') == 1
+# the plan keeps no place for it: the boomer walks only its own rounds
+assert td_c46.count('if(k == TD_SPECIAL_BOOMER)') == 1
+# the wick: the arm, the pinned, the core light it; the fuse ends it;
+# the blink rides a beat that quickens, a bed and a column its colours
+assert td_c46.count('static void td_boomer_tick(td_zombie* z) {') == 1
+assert td_c46.count('if(met || pinned || td_zombie_at_core(cx, cy, fz)) {') == 1
+assert td_c46.count('z->bomb_at = now + TD_BOOMER_FUSE;') == 1
+assert td_c46.count('td_kill_zombie(z, -1, TD_KILL_GRENADE);') == 1
+assert td_c46.count('if(beat < 0.12)') == 1
+assert td_c46.count('td_boss_smoke(1, SMOKE_STYLE_COLUMN, at, 1,') == 1
+assert td_c46.count('td_boomer_tick(z);') == 1
+assert td_c46.index('static void td_boomer_tick(td_zombie* z) {') < td_c46.index('td_boomer_tick(z);')
+# the burst: the hole two blocks each way and four high, the grenade's
+# own bite on both sides, the core's toll, the orange announcement
+assert td_c46.count('static void td_boom_blast(td_zombie* z) {') == 1
+assert td_c46.index('static void td_boom_blast(td_zombie* z);') < td_c46.index('td_boom_blast(z);')
+assert td_c46.count('for(dx = -2; dx <= 2; ++dx)') == 1
+assert td_c46.count('for(dz = -3; dz <= 0; ++dz)') == 1
+assert td_c46.count('td_hurt_zombie(q, td_zombie_hp(q) - dmg, TD_KILL_GRENADE);') == 1
+assert td_c46.count('td_horde_on_core_damaged(TD_BOOMER_CORE_HURT);') == 1
+assert td_c46.count('td_boss_smoke(0, SMOKE_STYLE_BLAST, at, 4,') == 1
+# a boomer always bursts in the end: the shot as much as the wick
+assert td_c46.count('if(z->special == TD_SPECIAL_BOOMER && td_world_valid)') == 1
+# the short chase: inside the reach, the person's ground is its road
+assert td_c46.count('if(p->special == TD_SPECIAL_BOOMER && td_hunt_focus >= 0') == 1
+# it votes only inside the reach of its chase
+assert td_c46.count('if(!z->hunts && z->special != TD_SPECIAL_BOOMER)') == 1
+assert td_c46.count('bd <= TD_BOOMER_CHASE * TD_BOOMER_CHASE)') == 1
+
+print('Boomer blast pins passed')
