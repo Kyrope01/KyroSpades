@@ -4459,6 +4459,11 @@ assert td_c41.count("memcmp(line, \"/difficulty\", 11) == 0") == 2
 assert td_c41.count('td_difficulty_turret_damage(t->level)') == 2
 assert td_c41.count('* td_difficulty_wave_pay() + 0.5f') == 1
 assert td_c41.count('td_difficulty = TD_DIFFICULTY_NORMAL; /* the stand resets with the world */') == 1
+# The levers are read where the guns bite and the wave pays, far above
+# where the word lands: the helpers must stand before the first read or
+# the builds wear an implicit declaration under -Werror.
+assert td_c41.index('static int td_difficulty_turret_damage(int level) {') < td_c41.index('td_difficulty_turret_damage(t->level)')
+assert td_c41.index('static float td_difficulty_wave_pay(void) {') < td_c41.index('* td_difficulty_wave_pay() + 0.5f')
 assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty' in td_c41
 assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty' in td_c41
 

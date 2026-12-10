@@ -257,6 +257,31 @@ static const double td_turret_interval[3] = {0.17, 0.17, 0.066};
 #define TD_DIFFICULTY_HARD_WAVE 0.5f
 enum { TD_DIFFICULTY_NORMAL, TD_DIFFICULTY_EASY, TD_DIFFICULTY_HARD };
 static int td_difficulty = TD_DIFFICULTY_NORMAL;
+/* The difficulty's own two levers, read where the guns bite and the
+   wave pays: the tuning as written, worn to the stand. */
+static float td_difficulty_turret_scale(void) {
+	if(td_difficulty == TD_DIFFICULTY_EASY)
+		return TD_DIFFICULTY_EASY_TURRET;
+	if(td_difficulty == TD_DIFFICULTY_HARD)
+		return TD_DIFFICULTY_HARD_TURRET;
+	return 1.0f;
+}
+
+static float td_difficulty_wave_pay(void) {
+	if(td_difficulty == TD_DIFFICULTY_EASY)
+		return TD_DIFFICULTY_EASY_WAVE;
+	if(td_difficulty == TD_DIFFICULTY_HARD)
+		return TD_DIFFICULTY_HARD_WAVE;
+	return 1.0f;
+}
+
+/* One shot's hurt, the table's own number worn to the stand. */
+static int td_difficulty_turret_damage(int level) {
+	const int idx = level >= 1 && level <= 3 ? level - 1 : 0;
+	return (int)((float)td_turret_damage[idx] * td_difficulty_turret_scale()
+	             + 0.5f);
+}
+
 static const int td_turret_upgrade[2] = {10, 30};
 static const unsigned td_turret_colour[3] = {0x00BE00u, 0x008C00u, 0x005000u};
 
@@ -7178,31 +7203,6 @@ static void td_teamplay_relay(int seat, const unsigned char* data, size_t len) {
    wire's own word, relayed whole. The gameplay still answers the
    host's hand alone this stone: the purse, the horde's aim and the
    sentries give each defender their own with the next one. */
-/* The difficulty's own two levers, read where the guns bite and the
-   wave pays: the tuning as written, worn to the stand. */
-static float td_difficulty_turret_scale(void) {
-	if(td_difficulty == TD_DIFFICULTY_EASY)
-		return TD_DIFFICULTY_EASY_TURRET;
-	if(td_difficulty == TD_DIFFICULTY_HARD)
-		return TD_DIFFICULTY_HARD_TURRET;
-	return 1.0f;
-}
-
-static float td_difficulty_wave_pay(void) {
-	if(td_difficulty == TD_DIFFICULTY_EASY)
-		return TD_DIFFICULTY_EASY_WAVE;
-	if(td_difficulty == TD_DIFFICULTY_HARD)
-		return TD_DIFFICULTY_HARD_WAVE;
-	return 1.0f;
-}
-
-/* One shot's hurt, the table's own number worn to the stand. */
-static int td_difficulty_turret_damage(int level) {
-	const int idx = level >= 1 && level <= 3 ? level - 1 : 0;
-	return (int)((float)td_turret_damage[idx] * td_difficulty_turret_scale()
-	             + 0.5f);
-}
-
 /* /difficulty easy|normal|hard, said to the whole table: the stand's
    two levers worn as the word asks, the tables' own numbers read
    through them from the moment the word lands. The score book the
