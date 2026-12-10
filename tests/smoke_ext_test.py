@@ -3386,7 +3386,7 @@ assert td_c30.count('td_seat_hp[seat] = 100;') == 1  # the fall starts whole, on
 # guest's colour line names the seat, the host's names zero, and the
 # CI broke the day the seed landed on the wrong one
 assert 'td_seat_hp[seat] = 100;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
-assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 5  # the host's, the seat's, the crush's, the acid's and the blast's
+assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 6  # the host's, the seat's, the crush's, the acid's, the blast's and the burst's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept
 assert 'static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];' in td_c30
@@ -4402,3 +4402,39 @@ assert td_c39.count('b->hp = b->hp_max = (int)(purse + 0.5);') == 1
 assert 'b->hp = b->hp_max = TD_BOSS_HP;' not in td_c39
 
 print('Boss headcount purse pins passed')
+
+# td_c40: the thrower's own burst - the flight booked, the landing paid
+td_c40 = (root / 'src/td_server.c').read_text()
+for td_c40_pin in ('#define TD_NADE_MAX_FUSE 3.0f', '#define TD_NADE_SPEED_CAP 2.0f',
+                   '#define TD_NADE_BOUNCE 0.36f', '#define TD_NADE_THROW_NEAR 10.0f',
+                   '#define TD_NADE_IN_FLIGHT 16'):
+    assert td_c40_pin in td_c40
+assert td_c40.count('} td_thrown_nade;') == 1
+assert td_c40.count('static td_thrown_nade td_thrown_nades[TD_NADE_IN_FLIGHT];') == 1
+assert td_c40.count('static int td_nade_clip(int x, int y, int z) {') == 1
+assert td_c40.count('if(z == TD_H_D - 1)') == 1
+assert td_c40.count('static float td_nade_ball_hit(') == 1
+assert td_c40.count('static void td_nade_simulate(') == 1
+assert td_c40.count('left -= TD_BOSS_NADE_TICK;') == 1
+assert td_c40.count('static void td_nade_explode(const td_thrown_nade* g) {') == 1
+assert td_c40.count('td_set_player_hp(td_player.hp - dmg, TD_KILL_GRENADE,') == 1
+assert td_c40.count('td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE);') == 1
+assert td_c40.count('td_boss_hurt(b, dmg, pos, g->seat);') == 1
+assert td_c40.count('td_boss_damage_send(g->seat, b, dmg, pos);') == 1
+assert td_c40.count('if(nz >= 62) /* the bedrock never travels on the wire */') == 1
+assert td_c40.count('td_core_column_cell(nx, ny, nz)') == 1
+assert td_c40.count('libvxl_map_setair(&td_world, nx, ny, nz);') == 1
+assert td_c40.count('static void td_nade_book(int seat, const unsigned char* data, size_t len) {') == 1
+assert td_c40.count('if(fuse < 0.0f)') == 1
+assert td_c40.count('--td_player_grenades;') == 1
+assert td_c40.count('fuse = TD_NADE_MAX_FUSE') == 1
+assert td_c40.count('td_thrown_nades[best].at = td_world_time + (double)fuse;') == 1
+assert td_c40.count('static void td_nade_tick(double now) {') == 1
+assert td_c40.count('td_nade_explode(&td_thrown_nades[k]);') == 1
+assert td_c40.count('td_nade_tick(td_world_time);') == 1
+assert td_c40.count('td_nade_book(seat, data, len);') == 1
+assert td_c40.count('td_nade_book(0, data, len);') == 1
+assert 'the burst stays this' not in td_c40
+assert 'stays a later stone (the craters)' not in td_c40
+
+print('Thrower burst pins passed')

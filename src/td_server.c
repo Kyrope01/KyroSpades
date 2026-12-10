@@ -3405,6 +3405,14 @@ static void td_turret_tick(double now) {
 #define TD_BOSS_HEAD_BITE 2.0f
 #define TD_BOSS_BLAST_K 4096.0f
 #define TD_BOSS_BLAST_CUTOFF 16.0f
+/* the thrower's own burst, the stone the wire's oldest bell owed: the
+   fuse the server clamps, the cap the throw's own step pays, the damp
+   a contact takes, and the room the flights in hand keep */
+#define TD_NADE_MAX_FUSE 3.0f
+#define TD_NADE_SPEED_CAP 2.0f
+#define TD_NADE_BOUNCE 0.36f
+#define TD_NADE_THROW_NEAR 10.0f
+#define TD_NADE_IN_FLIGHT 16
 /* the hunt's own name for a gun: above every seat, so a turret's
    heat is never a defender's own */
 #define TD_BOSS_TURRET_TARGET_BASE 1000
@@ -3500,6 +3508,15 @@ typedef struct {
 	double at;
 } td_head_spit;
 static td_head_spit td_head_spits[TD_BOSS_HEAD_SPITS];
+/* the thrower's own grenades in flight: the landing the fuse books,
+   the burst the server owes the throw when it burns out */
+typedef struct {
+	int used;
+	int seat;
+	float pos[3];
+	double at;
+} td_thrown_nade;
+static td_thrown_nade td_thrown_nades[TD_NADE_IN_FLIGHT];
 static td_acid_melt td_acid_melts[TD_ACID_MELTS];
 static td_acid_restore td_acid_restores[TD_ACID_RESTORES];
 static int td_acid_melts_n = 0;
@@ -4758,6 +4775,360 @@ static void td_boss_damage_send(int seat, const td_boss* b, int damage,
 	td_put_u16le(buf + 7, (unsigned)py);
 	buf[9] = (unsigned char)pz;
 	td_send_seat(seat, buf, sizeof(buf));
+}
+
+/* The flight's own clip, the source's own read of the world a
+   grenade walks: off the side of the map is empty, not a wall, the
+   sky above it empty too, and only the floor below the world is
+   solid - the top layer of the floor reads one below, the same word
+   the source's clipworld says. */
+static int td_nade_clip(int x, int y, int z) {
+	if(z < 0)
+		return 0;
+	if(z == TD_H_D - 1)
+		z = TD_H_D - 2;
+	else if(z >= TD_H_D)
+		return 1;
+	return td_horde_solid(x, y, z);
+}
+
+/* The ball's own hide in a flight's way: the first skin the step
+   crosses, told as how far along it was met and which way its normal
+   stands, or -1 when no ball stands there - the same bet the source's
+   own throw takes, the balls' standing read at the release. */
+static float td_nade_ball_hit(const float* from, const float* to, float* nx,
+                              float* ny, float* nz) {
+	const float dx = to[0] - from[0];
+	const float dy = to[1] - from[1];
+	const float dz = to[2] - from[2];
+	const float len2 = dx * dx + dy * dy + dz * dz;
+	float best = -1.0f;
+	int best_k = -1;
+	int k;
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		const td_boss* b = &td_bosses[k];
+		float ox, oy, oz, oc2, proj, miss2, disc, t;
+		if(!b->used || !b->alive)
+			continue;
+		ox = b->pos[0] - from[0];
+		oy = b->pos[1] - from[1];
+		oz = b->pos[2] - from[2];
+		oc2 = ox * ox + oy * oy + oz * oz;
+		if(oc2 <= TD_BOSS_RADIUS * TD_BOSS_RADIUS) {
+			t = 0.0f; /* the step already stands inside this one */
+		} else {
+			if(len2 < 1e-12f)
+				continue;
+			proj = ox * dx + oy * dy + oz * dz;
+			if(proj <= 0.0f)
+				continue; /* the centre behind the step's start */
+			miss2 = oc2 - proj * proj / len2;
+			disc = TD_BOSS_RADIUS * TD_BOSS_RADIUS - miss2;
+			if(disc < 0.0f)
+				continue; /* the step passes it by */
+			t = (proj - sqrtf(disc * len2)) / len2;
+			if(t > 1.0f)
+				continue; /* met past the step's own end */
+		}
+		if(best_k < 0 || t < best) {
+			best = t;
+			best_k = k;
+		}
+	}
+	if(best_k < 0)
+		return -1.0f;
+	{
+		const td_boss* b = &td_bosses[best_k];
+		const float hx = from[0] + dx * best;
+		const float hy = from[1] + dy * best;
+		const float hz = from[2] + dz * best;
+		float n0 = hx - b->pos[0];
+		float n1 = hy - b->pos[1];
+		float n2 = hz - b->pos[2];
+		const float nl = sqrtf(n0 * n0 + n1 * n1 + n2 * n2);
+		if(nl > 1e-6f) {
+			n0 /= nl;
+			n1 /= nl;
+			n2 /= nl;
+		} else {
+			n0 = 0.0f;
+			n1 = 0.0f;
+			n2 = -1.0f; /* dead centre: the sky's own way up */
+		}
+		*nx = n0;
+		*ny = n1;
+		*nz = n2;
+	}
+	return best;
+}
+
+/* The flight the server flies itself, the source's own walk: the fuse
+   spent first, a tick a step, gravity on the way down, and a contact
+   the move undone with every component damped - two thirds gone a
+   touch, the reason a thrown grenade stays put. Where the fuse runs
+   out is where the burst lands, the same word every client's own
+   flight says, so the world and the wire never disagree. */
+static void td_nade_simulate(const float* from, const float* vel,
+                             float fuse, float* out) {
+	const float f = TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+	float p[3], v[3];
+	float left = fuse;
+	int guard;
+	p[0] = from[0];
+	p[1] = from[1];
+	p[2] = from[2];
+	v[0] = vel[0];
+	v[1] = vel[1];
+	v[2] = vel[2];
+	for(guard = 0; guard < 4096; ++guard) {
+		float fpos[3];
+		int lx, ly, lz, px, py, pz;
+		left -= TD_BOSS_NADE_TICK;
+		if(left <= 0.0f)
+			break;
+		fpos[0] = p[0];
+		fpos[1] = p[1];
+		fpos[2] = p[2];
+		v[2] += TD_BOSS_NADE_TICK;
+		p[0] += v[0] * f;
+		p[1] += v[1] * f;
+		p[2] += v[2] * f;
+		{
+			float nx, ny, nz;
+			const float tb = td_nade_ball_hit(fpos, p, &nx, &ny, &nz);
+			if(tb >= 0.0f) {
+				const float dot = v[0] * nx + v[1] * ny + v[2] * nz;
+				if(dot < 0.0f) {
+					v[0] -= 2.0f * dot * nx;
+					v[1] -= 2.0f * dot * ny;
+					v[2] -= 2.0f * dot * nz;
+				}
+				p[0] = fpos[0];
+				p[1] = fpos[1];
+				p[2] = fpos[2];
+				v[0] *= TD_NADE_BOUNCE;
+				v[1] *= TD_NADE_BOUNCE;
+				v[2] *= TD_NADE_BOUNCE;
+				continue;
+			}
+		}
+		lx = (int)floorf(p[0]);
+		ly = (int)floorf(p[1]);
+		lz = (int)floorf(p[2]);
+		if(!td_nade_clip(lx, ly, lz))
+			continue;
+		px = (int)floorf(fpos[0]);
+		py = (int)floorf(fpos[1]);
+		pz = (int)floorf(fpos[2]);
+		if(lz != pz && ((lx == px && ly == py) || !td_nade_clip(lx, ly, pz))) {
+			v[2] = -v[2];
+		} else if(lx != px && ((ly == py && lz == pz) || !td_nade_clip(px, ly, lz))) {
+			v[0] = -v[0];
+		} else if(ly != py && ((lx == px && lz == pz) || !td_nade_clip(lx, py, lz))) {
+			v[1] = -v[1];
+		}
+		p[0] = fpos[0];
+		p[1] = fpos[1];
+		p[2] = fpos[2];
+		v[0] *= TD_NADE_BOUNCE;
+		v[1] *= TD_NADE_BOUNCE;
+		v[2] *= TD_NADE_BOUNCE;
+	}
+	out[0] = p[0];
+	out[1] = p[1];
+	out[2] = p[2];
+}
+
+/* The burst the server owes the throw: the people the blast reaches
+   pay the grenade's own toll - and a fellow defender never does, for
+   every defender stands on the thrower's own team, so the toll reads
+   the thrower's own body alone - the walkers pay it like any bite,
+   the ball like any shot with the number told to the hand that threw
+   it, and the world opens the cube the grenade's own packet unmakes
+   everywhere else, the floor and the core's ground excepted. */
+static void td_nade_explode(const td_thrown_nade* g) {
+	const float* pos = g->pos;
+	const int x = (int)floorf(pos[0]);
+	const int y = (int)floorf(pos[1]);
+	const int z = (int)floorf(pos[2]);
+	int k, dx, dy, dz;
+	if(!td_world_valid || x < 0 || x >= td_world_w || y < 0 || y >= td_world_h
+	   || z < 0 || z >= td_world_d)
+		return;
+	if(g->seat == 0) {
+		if(td_player.spawned && td_player.alive) {
+			const float who[3] = { td_player.body.pos.x, td_player.body.pos.y,
+			                       td_player.body.pos.z + 2.25f };
+			const int dmg = (int)td_boss_blast(pos, who, 1.0f);
+			if(dmg > 0)
+				td_set_player_hp(td_player.hp - dmg, TD_KILL_GRENADE,
+				                 pos[0], pos[1], pos[2]);
+		}
+	} else if(td_seats[g->seat] && td_seat_alive[g->seat]
+	          && td_seat_pos_known[g->seat]) {
+		const float who[3] = { td_seat_pos[g->seat][0], td_seat_pos[g->seat][1],
+		                       td_seat_pos[g->seat][2] + 2.25f };
+		const int dmg = (int)td_boss_blast(pos, who, 1.0f);
+		if(dmg > 0) {
+			td_seat_hp[g->seat] -= dmg;
+			if(td_seat_hp[g->seat] <= 0) {
+				unsigned char kill[5];
+				td_seat_alive[g->seat] = 0;
+				td_seat_hp[g->seat] = 0;
+				kill[0] = PACKET_KILLACTION_ID;
+				kill[1] = (unsigned char)g->seat;
+				kill[2] = (unsigned char)g->seat;
+				kill[3] = TD_KILL_GRENADE;
+				kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+				td_send_raw(kill, sizeof(kill));
+			} else {
+				unsigned char buf[1 + 1 + 1 + 12];
+				buf[0] = PACKET_SETHP_ID;
+				buf[1] = (unsigned char)td_seat_hp[g->seat];
+				buf[2] = 1;
+				td_put_vec3(buf + 3, pos[0], pos[1], pos[2]);
+				td_send_seat(g->seat, buf, sizeof(buf));
+			}
+		}
+	}
+	for(k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		td_zombie* z = &td_zombies[k];
+		float who[3];
+		int dmg;
+		if(!z->used || !z->alive)
+			continue;
+		who[0] = z->body.pos.x;
+		who[1] = z->body.pos.y;
+		who[2] = z->body.pos.z + 2.25f;
+		dmg = (int)td_boss_blast(pos, who, 1.0f);
+		if(dmg <= 0)
+			continue;
+		td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE);
+	}
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		td_boss* b = &td_bosses[k];
+		int dmg;
+		if(!b->used || !b->alive)
+			continue;
+		dmg = (int)td_boss_blast(pos, b->pos, 1.0f);
+		if(dmg <= 0)
+			continue;
+		td_boss_hurt(b, dmg, pos, g->seat);
+		td_boss_damage_send(g->seat, b, dmg, pos);
+	}
+	for(dx = -1; dx <= 1; ++dx)
+		for(dy = -1; dy <= 1; ++dy)
+			for(dz = -1; dz <= 1; ++dz) {
+				const int nx = x + dx, ny = y + dy, nz = z + dz;
+				if(nx < 0 || nx >= td_world_w || ny < 0 || ny >= td_world_h
+				   || nz < 0)
+					continue;
+				if(nz >= 62) /* the bedrock never travels on the wire */
+					continue;
+				if(td_core_column_cell(nx, ny, nz)
+				   || td_core_zone_cell(nx, ny, nz))
+					continue;
+				if(!td_horde_solid(nx, ny, nz))
+					continue;
+				libvxl_map_setair(&td_world, nx, ny, nz);
+				td_horde_map_edit(nx, ny, nz, 0);
+			}
+}
+
+/* One throw read whole: the word the wire already carries stays the
+   client's own show, and the server books the landing the same flight
+   every client walks - the host's pouch pays its hand, a fellow's
+   allowance the wire already reads, and the fuse never longer than
+   three seconds of it. */
+static void td_nade_book(int seat, const unsigned char* data, size_t len) {
+	float fuse, pos[3], vel[3], landing[3];
+	int best = -1;
+	double oldest = 0.0;
+	int k;
+	if(len < 1 + 1 + 4 + 12 + 12)
+		return;
+	memcpy(&fuse, data + 2, sizeof(fuse));
+	memcpy(pos, data + 6, sizeof(pos));
+	memcpy(vel, data + 18, sizeof(vel));
+	if(!isfinite(fuse) || !isfinite(pos[0]) || !isfinite(pos[1])
+	   || !isfinite(pos[2]) || !isfinite(vel[0]) || !isfinite(vel[1])
+	   || !isfinite(vel[2]))
+		return;
+	/* a fuse below zero is the rocket's own word, and no dress the
+	   store sells speaks it here */
+	if(fuse < 0.0f)
+		return;
+	if(seat == 0) {
+		const float l = sqrtf((vel[0] - td_player.body.vel.x)
+		                      * (vel[0] - td_player.body.vel.x)
+		                      + (vel[1] - td_player.body.vel.y)
+		                        * (vel[1] - td_player.body.vel.y)
+		                      + (vel[2] - td_player.body.vel.z)
+		                        * (vel[2] - td_player.body.vel.z));
+		if(td_player_grenades <= 0)
+			return;
+		--td_player_grenades;
+		if((pos[0] - td_player.body.pos.x) * (pos[0] - td_player.body.pos.x)
+		   + (pos[1] - td_player.body.pos.y) * (pos[1] - td_player.body.pos.y)
+		   + (pos[2] - td_player.body.pos.z) * (pos[2] - td_player.body.pos.z)
+		   > TD_NADE_THROW_NEAR * TD_NADE_THROW_NEAR) {
+			pos[0] = td_player.body.pos.x;
+			pos[1] = td_player.body.pos.y;
+			pos[2] = td_player.body.pos.z;
+		}
+		if(l > TD_NADE_SPEED_CAP) {
+			vel[0] = (vel[0] - td_player.body.vel.x) / l * TD_NADE_SPEED_CAP
+			          + td_player.body.vel.x;
+			vel[1] = (vel[1] - td_player.body.vel.y) / l * TD_NADE_SPEED_CAP
+			          + td_player.body.vel.y;
+			vel[2] = (vel[2] - td_player.body.vel.z) / l * TD_NADE_SPEED_CAP
+			          + td_player.body.vel.z;
+		}
+	} else {
+		if(!td_seats[seat] || !td_seat_alive[seat] || !td_seat_pos_known[seat])
+			return;
+		if((pos[0] - td_seat_pos[seat][0]) * (pos[0] - td_seat_pos[seat][0])
+		   + (pos[1] - td_seat_pos[seat][1]) * (pos[1] - td_seat_pos[seat][1])
+		   + (pos[2] - td_seat_pos[seat][2]) * (pos[2] - td_seat_pos[seat][2])
+		   > TD_NADE_THROW_NEAR * TD_NADE_THROW_NEAR) {
+			pos[0] = td_seat_pos[seat][0];
+			pos[1] = td_seat_pos[seat][1];
+			pos[2] = td_seat_pos[seat][2];
+		}
+	}
+	if(fuse > TD_NADE_MAX_FUSE)
+		fuse = TD_NADE_MAX_FUSE;
+	td_nade_simulate(pos, vel, fuse, landing);
+	for(k = 0; k < TD_NADE_IN_FLIGHT; ++k) {
+		if(!td_thrown_nades[k].used) {
+			best = k;
+			break;
+		}
+		if(best < 0 || td_thrown_nades[k].at < oldest) {
+			oldest = td_thrown_nades[k].at;
+			best = k;
+		}
+	}
+	if(best < 0)
+		return;
+	td_thrown_nades[best].used = 1;
+	td_thrown_nades[best].seat = seat;
+	td_thrown_nades[best].pos[0] = landing[0];
+	td_thrown_nades[best].pos[1] = landing[1];
+	td_thrown_nades[best].pos[2] = landing[2];
+	td_thrown_nades[best].at = td_world_time + (double)fuse;
+}
+
+/* The throws' own clock: the fuse each one books burns out here, the
+   burst paid one at a time, the oldest slot given up when all are in
+   flight. */
+static void td_nade_tick(double now) {
+	for(int k = 0; k < TD_NADE_IN_FLIGHT; ++k) {
+		if(!td_thrown_nades[k].used || now < td_thrown_nades[k].at)
+			continue;
+		td_thrown_nades[k].used = 0;
+		td_nade_explode(&td_thrown_nades[k]);
+	}
 }
 
 /* One step of every ball: the hunt the heat and the near hand out,
@@ -6227,6 +6598,7 @@ static void td_world_tick(void) {
 	/* the heads the ball spat keep their own clock too: the ride
 	   out, the fuse, the burst that bites the sentries */
 	td_head_tick(td_world_time);
+	td_nade_tick(td_world_time);
 	td_horde_host_tick();
 }
 
@@ -6876,10 +7248,12 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			break;
 		}
 		case PACKET_GRENADE_ID:
-			/* the throw the table sees whole; the burst stays this
-			   host's own silence for now */
+			/* the throw the table sees whole, and the burst the
+			   server speaks itself now: the flight booked on its
+			   own clock, the landing paid in full */
 			if(len >= 2)
 				td_relay_others(seat, data, len);
+			td_nade_book(seat, data, len);
 			break;
 		case PACKET_WEAPONINPUT_ID:
 			/* the trigger the fellows watch, and the one whose
@@ -7463,10 +7837,12 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 		case PACKET_GRENADE_ID:
 			/* the throw itself is shelved no more when fellows
 			   watch: the client animates its own arm, the table
-			   sees the flight whole - the burst this host does not
-			   speak stays a later stone (the craters) */
+			   sees the flight whole - and the burst the server
+			   speaks itself now, the craters and the toll the
+			   landing pays */
 			if(len >= 2 && td_seat_others())
 				td_relay_others(seat, data, len);
+			td_nade_book(0, data, len);
 			break;
 		default:
 			/* the rest of the client's word nobody answers here */
