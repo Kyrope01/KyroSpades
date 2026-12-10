@@ -3386,7 +3386,7 @@ assert td_c30.count('td_seat_hp[seat] = 100;') == 1  # the fall starts whole, on
 # guest's colour line names the seat, the host's names zero, and the
 # CI broke the day the seed landed on the wrong one
 assert 'td_seat_hp[seat] = 100;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
-assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 4  # the host's, the seat's, the crush's and the acid's
+assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 5  # the host's, the seat's, the crush's, the acid's and the blast's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept
 assert 'static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];' in td_c30
@@ -4122,7 +4122,8 @@ assert '#define TD_BOSS_PIECES 54' in td_c35
 assert '#define TD_BOSS_RADIUS 2.8f' in td_c35
 assert '#define TD_BOSS_HP 8000' in td_c35
 assert '#define TD_BOSS_BOLT_THROWER 254' in td_c35
-assert 'enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED };' in td_c35
+assert 'enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED, TD_BOSS_FURY,' in td_c35
+assert 'TD_BOSS_FLEE };' in td_c35
 assert 'static td_boss td_bosses[TD_BOSS_MAX];' in td_c35
 assert 'static int td_boss_ground(int x, int y, float bottom) {' in td_c35
 assert 'static void td_boss_spawn(const float* at) {' in td_c35
@@ -4157,12 +4158,10 @@ assert '"The balls sweep out with the wave."' in td_c35
 # the world's own closes: the wave sweeps the balls, the world's stop
 # and start both leave none standing
 assert td_c35.count('memset(td_bosses, 0, sizeof(td_bosses));') == 3
-# stone A's own borders: no fury, no flee, no boomer heads - the
-# identifiers the stones to come will add
-assert 'TD_BOSS_FURY' not in td_c35
-assert 'TD_BOSS_FLEE' not in td_c35
-assert 'boss_head' not in td_c35
-assert 'boss_dig' not in td_c35
+# stone B took the borders stone A drew: the fury and the flee now
+# stand in the enum beside the three phases the fight first asked,
+# and the boomer head rides the ball's own books - their pins live
+# in the stone B section below
 
 print('Boss stone A pins passed')
 
@@ -4191,7 +4190,7 @@ assert 'td_horde_map_edit(x, y, z, 0);' in td_c36
 # the chase leap on the source's own dice, and the arc it flies
 assert '43758.5453' in td_c36
 assert 'b->vel[2] = -TD_BOSS_LEAP_UP;' in td_c36
-assert td_c36.count('b->leaping = 1;') == 1
+assert td_c36.count('b->leaping = 1;') == 2  # the chase leap and the flee's own
 # the stuck press: two strokes a wall, then the flank
 assert 'if(b->stuck_for >= TD_BOSS_STUCK_BREAK) {' in td_c36
 assert 'b->avoid_x = -diry * side;' in td_c36
@@ -4260,3 +4259,133 @@ assert td_c37.count('td_acid_reset();') == 3
 assert 'memset(td_acid_spits, 0, sizeof(td_acid_spits));' in td_c37
 
 print('Boss acid pool pins passed')
+
+# td_c38: the boss stone's second half - the fury and the flee the fight's
+# own ledger asks, the boomer heads the fury spits, the sentries' hunt of
+# the ball and the ball's dig of their column, the boss waves the horde
+# stands, and the fellows' own rounds on the ball. All the source's own
+# numbers: the burst and its window, the shares each paid once, the mend's
+# own clock, the leap out along the border, the quarter-grenade burst.
+td_c38 = (root / 'src/td_server.c').read_text()
+assert '#define TD_BOSS_FURY_BURST 500.0f' in td_c38
+assert '#define TD_BOSS_FURY_WINDOW 3.0' in td_c38
+assert '#define TD_BOSS_FURY_TIME 15.0' in td_c38
+assert '#define TD_BOSS_FURY_SPIT_EVERY 1.0' in td_c38
+assert '#define TD_BOSS_FURY_SMOKE_EVERY 0.5' in td_c38
+assert '#define TD_BOSS_FURY_DIG_EVERY 0.6' in td_c38
+assert '#define TD_BOSS_FURY_KNOCK_SHARE 0.35f' in td_c38
+assert '#define TD_BOSS_HEAL_SHARE 0.30f' in td_c38
+assert '#define TD_BOSS_FLEE_SHARE 0.20f' in td_c38
+assert '#define TD_BOSS_HEAL_PHASES_MAX 2' in td_c38
+assert '#define TD_BOSS_HEAL_SECONDS 30.0' in td_c38
+assert '#define TD_BOSS_HEAL_SMOKE_EVERY 0.6' in td_c38
+assert '#define TD_BOSS_FLEE_LEAP_EVERY 1.8' in td_c38
+assert '#define TD_BOSS_EDGE_LOOK 8.0f' in td_c38
+assert '#define TD_BOSS_HEAD_THROWER 255' in td_c38
+assert '#define TD_BOSS_HEAD_ARM 1.0' in td_c38
+assert '#define TD_BOSS_HEAD_SPITS 16' in td_c38
+assert '#define TD_BOSS_HEAD_SCALE 0.25f' in td_c38
+assert '#define TD_BOSS_HEAD_BITE 2.0f' in td_c38
+assert '#define TD_BOSS_BLAST_K 4096.0f' in td_c38
+assert '#define TD_BOSS_BLAST_CUTOFF 16.0f' in td_c38
+assert '#define TD_BOSS_TURRET_TARGET_BASE 1000' in td_c38
+assert '#define TD_BOSS_TURRET_DIG_REACH 5.5f' in td_c38
+assert 'TD_BOSS_RANGED, TD_BOSS_FURY,' in td_c38
+assert 'TD_BOSS_FLEE };' in td_c38
+assert 'double next_head, next_smoke, next_heal_smoke;' in td_c38
+assert 'int fury_due, fury_said, heals_spent;' in td_c38
+assert 'double heal_acc, heal_due;' in td_c38
+assert 'double hurt_at[64];' in td_c38
+assert 'int hurt_head, hurt_n;' in td_c38
+assert 'float heat[TD_COOP_MAX + TD_TURRET_MAX];' in td_c38
+assert 'hurt_at[64]' in td_c38
+assert 'static const float shares[5] = { 0.80f, 0.60f, 0.50f,' in td_c38
+assert '0.40f, 0.30f };' in td_c38
+assert 'v0 *= TD_BOSS_FURY_KNOCK_SHARE;' in td_c38
+assert td_c38.count('b->fury_due = 1;') == 2
+assert '&& share <= TD_BOSS_FLEE_SHARE' in td_c38
+assert '&& b->heals_spent < TD_BOSS_HEAL_PHASES_MAX' in td_c38
+assert '++b->heals_spent;' in td_c38
+assert 'b->heal_due = (double)(b->hp_max - b->hp);' in td_c38
+assert 'static void td_head_spit_book(const float* pos, double at) {' in td_c38
+assert 'static void td_boss_head(const float* from, const float* aim) {' in td_c38
+assert 'td_head_spit_book(at_pos, td_world_time + (double)rode + TD_BOSS_HEAD_ARM);' in td_c38
+assert 'buf[1] = TD_BOSS_HEAD_THROWER;' in td_c38
+assert 'td_put_f32le(buf + 2, rode + (float)TD_BOSS_HEAD_ARM);' in td_c38
+assert 'static int td_boss_can_see(const float* a, const float* b) {' in td_c38
+assert 'static float td_boss_blast(const float* blast, const float* who, float scale) {' in td_c38
+assert 'static void td_blast_hurt(int seat, int dmg, const float* at) {' in td_c38
+assert 'static void td_boss_turret_bite(const float* at, float radius) {' in td_c38
+assert 'td_boss_turret_bite(pos, TD_BOSS_HEAD_BITE);' in td_c38
+assert 'static void td_head_explode(const float* pos) {' in td_c38
+assert 'static void td_head_tick(double now) {' in td_c38
+assert td_c38.count('td_head_tick(td_world_time);') == 1
+assert 'memset(td_head_spits, 0, sizeof(td_head_spits));' in td_c38
+assert '0xFF, 0x20, 0x20, 0xE8, 1, 2);' in td_c38
+assert td_c38.count('0xA8, 0xC8, 0xFF, 0xE8, 1, 2);') == 2
+assert 'static int b_heat_any(int turret_k) {' in td_c38
+assert 'if(!b_heat_any(k))' in td_c38
+assert 'static void td_turret_vs_boss(int k, td_turret* t, double now) {' in td_c38
+assert td_c38.count('td_turret_vs_boss(k, t, now);') == 1
+assert 'int boss_aim;' in td_c38
+assert '(t->aim >= 0 || t->boss_aim ? 1 : 0)' in td_c38
+assert 'sp = 6; sp < steps; ++sp' in td_c38
+assert '(int)(dist / 0.25f)' in td_c38
+assert 'from, TD_COOP_MAX + k);' in td_c38
+assert 'const int tk = tid[at] - TD_COOP_MAX;' in td_c38
+assert td_c38.count('TD_BOSS_TURRET_DIG_REACH') == 2
+assert td_c38.count('td_boss_stroke(td_turrets[tk].x,') == 1
+assert '|| b->phase == TD_BOSS_FLEE)' in td_c38
+assert td_c38.count('&& b->phase != TD_BOSS_FURY') == 2
+assert td_c38.count('!= TD_BOSS_FLEE)') == 1
+assert td_c38.count('b->phase == TD_BOSS_SEEK || b->phase == TD_BOSS_FURY)') == 1
+assert 'b->next_leap = now + TD_BOSS_FLEE_LEAP_EVERY;' in td_c38
+assert td_c38.count('TD_BOSS_EDGE_LOOK') == 7
+assert 'dirx = -ty;' in td_c38
+assert 'diry = tx;' in td_c38
+assert 'b->heal_due -= whole;' in td_c38
+assert 'static unsigned char td_seat_tool[TD_COOP_MAX];' in td_c38
+assert 'static unsigned char td_seat_primary[TD_COOP_MAX];' in td_c38
+assert 'static double td_seat_next_shot[TD_COOP_MAX];' in td_c38
+assert td_c38.count('td_seat_tool[seat] = TD_TOOL_WEAPON;') == 2
+assert td_c38.count('td_seat_primary[seat] = 0;') == 2
+assert td_c38.count('td_seat_next_shot[seat] = 0.0;') == 2
+assert td_c38.count('td_seat_next_shot[seat] = td_world_time;') == 1
+assert td_c38.count('td_seat_tool[seat] = data[2];') == 1
+assert 'static void td_boss_shot_seat(int seat) {' in td_c38
+assert 'dmg = td_guns[td_seat_weapon[seat] % 3].damage[0];' in td_c38
+assert 'td_boss_hurt(b, dmg, at, seat);' in td_c38
+assert 'td_boss_damage_send(seat, b, dmg, at);' in td_c38
+assert td_c38.count('td_boss_shot_seat(seat);') == 1
+assert td_c38.count('|| now < td_seat_next_shot[seat])') == 1
+assert 'static int td_ball_wave_count(int wave) {' in td_c38
+assert 'return wave / 10 - 1;' in td_c38
+assert 'static int td_boss_standing(void) {' in td_c38
+assert 'td_horde_ball_wave_next(td_ball_wave_count(td_horde_wave() + 1))' in td_c38
+assert td_c38.count('td_horde_balls_standing(td_boss_standing());') == 1
+assert 'td_horde_safety_fired() && !td_boss_standing()' in td_c38
+assert 'td_horde_ranked_corner(k % pool)' in td_c38
+assert 'td_horde_spawn_site(corner, &ax, &ay)' in td_c38
+assert 'at[2] = 0.0f;' in td_c38
+assert '"Wave %d: %d boss%s coming"' in td_c38
+assert 'balls > 1 ? "es" : ""' in td_c38
+td_c38_h = (root / 'src/td_horde.c').read_text()
+assert td_c38_h.count('static int h_ball_next = 0;') == 1
+assert td_c38_h.count('static int h_ball_now = 0;') == 1
+assert td_c38_h.count('static int h_hold = 0;') == 1
+assert td_c38_h.count('int n = h_ball_now > 0 ? 0 : td_horde_wave_zombies(h_wave);') == 1
+assert td_c38_h.count('h_ball_now = h_ball_next;') == 1
+assert td_c38_h.count('h_ball_next = 0;') == 4
+assert td_c38_h.count('h_deadline = h_ball_now > 0 ? -1.0') == 1
+assert td_c38_h.count('h_pending_n == 0 && h_up <= 0 && h_hold <= 0') == 1
+assert td_c38_h.count('void td_horde_ball_wave_next(int balls) {') == 1
+assert td_c38_h.count('void td_horde_balls_standing(int standing) {') == 1
+assert td_c38_h.count('int td_horde_spawn_site(int corner, int* x, int* y) {') == 1
+assert td_c38_h.count('*x = h_cfg.spawn_x[corner];') == 1
+assert td_c38_h.count('*y = h_cfg.spawn_y[corner];') == 1
+td_c38_hh = (root / 'src/td_horde.h').read_text()
+assert 'void td_horde_ball_wave_next(int balls);' in td_c38_hh
+assert 'void td_horde_balls_standing(int standing);' in td_c38_hh
+assert 'int td_horde_spawn_site(int corner, int* x, int* y);' in td_c38_hh
+
+print('Boss stone B pins passed')

@@ -314,6 +314,7 @@ typedef struct {
 	int x, y;          /* the pillar's own column */
 	int z;             /* the pillar's LOWER block; the upper is z - 1 */
 	int aim;           /* the walker it is on, -1 none */
+	int boss_aim;      /* the ball it turns to when no walker holds */
 	int locked;
 	unsigned char yaw_pack, pitch_pack;
 	double next_scan, next_fire;
@@ -386,6 +387,9 @@ static int td_seat_zc[TD_COOP_MAX];
 static int td_seat_zc_staked[TD_COOP_MAX];
 static unsigned char td_seat_store_level[TD_COOP_MAX][TD_STORE_ITEMS];
 static unsigned char td_seat_weapon[TD_COOP_MAX];
+static unsigned char td_seat_tool[TD_COOP_MAX];
+static unsigned char td_seat_primary[TD_COOP_MAX];
+static double td_seat_next_shot[TD_COOP_MAX];
 static int td_seat_ext_smoke[TD_COOP_MAX];
 static int td_seat_ext_pie[TD_COOP_MAX];
 static int td_seat_ext_teamplay[TD_COOP_MAX];
@@ -3227,7 +3231,7 @@ static void td_turret_state_send(double now) {
 		td_put_u16le(buf + pos, (unsigned)(unsigned short)t->y);
 		pos += 2;
 		buf[pos++] = (unsigned char)t->z;
-		buf[pos++] = (unsigned char)(t->aim >= 0 ? 1 : 0);
+		buf[pos++] = (unsigned char)(t->aim >= 0 || t->boss_aim ? 1 : 0);
 		buf[pos++] = t->yaw_pack;
 		buf[pos++] = t->pitch_pack;
 	}
@@ -3235,6 +3239,10 @@ static void td_turret_state_send(double now) {
 	td_turret_dirty = 0;
 	td_turret_resend_next = now + 5.0;
 }
+
+/* the ball's own hunt the works join when no walker holds their
+   aim: kept below, beside the ball's own book */
+static void td_turret_vs_boss(int k, td_turret* t, double now);
 
 /* The sentries' own beat: the ground under them checked, the walkers
    scanned for a quarter second apart, the gun fired on the beat its
@@ -3304,12 +3312,16 @@ static void td_turret_tick(double now) {
 					td_turret_dirty = 1;
 				}
 			}
+		} else {
+			td_turret_vs_boss(k, t, now);
 		}
 		if((t->aim >= 0) != was_locked || t->aim != was_aim)
 			td_turret_dirty = 1;
 	}
 	td_turret_state_send(now);
 }
+
+
 
 
 /* ------------------------------------------------------------------ */
@@ -3365,6 +3377,37 @@ static void td_turret_tick(double now) {
 #define TD_BOSS_AVOID_TIME 4.0
 #define TD_BOSS_CRUSH_KNOCK 0.22f
 #define TD_BOSS_JUMP_LIFT -0.36f
+/* the fury and the flee, the stone the fight's own ledger asks: the
+   burst that lights the fury, the shares of health its crossing
+   spends, the time the fury runs, the share of the shove it keeps */
+#define TD_BOSS_FURY_BURST 500.0f
+#define TD_BOSS_FURY_WINDOW 3.0
+#define TD_BOSS_FURY_TIME 15.0
+#define TD_BOSS_FURY_SPIT_EVERY 1.0
+#define TD_BOSS_FURY_SMOKE_EVERY 0.5
+#define TD_BOSS_FURY_DIG_EVERY 0.6
+#define TD_BOSS_FURY_KNOCK_SHARE 0.35f
+#define TD_BOSS_HEAL_SHARE 0.30f
+#define TD_BOSS_FLEE_SHARE 0.20f
+#define TD_BOSS_HEAL_PHASES_MAX 2
+#define TD_BOSS_HEAL_SECONDS 30.0
+#define TD_BOSS_HEAL_SMOKE_EVERY 0.6
+#define TD_BOSS_FLEE_LEAP_EVERY 1.8
+#define TD_BOSS_EDGE_LOOK 8.0f
+/* the boomer's head the fury throws: its wick on the landing, the
+   quarter of a grenade's burst it pays, the bite its burst takes on
+   the builder's works */
+#define TD_BOSS_HEAD_THROWER 255
+#define TD_BOSS_HEAD_ARM 1.0
+#define TD_BOSS_HEAD_SPITS 16
+#define TD_BOSS_HEAD_SCALE 0.25f
+#define TD_BOSS_HEAD_BITE 2.0f
+#define TD_BOSS_BLAST_K 4096.0f
+#define TD_BOSS_BLAST_CUTOFF 16.0f
+/* the hunt's own name for a gun: above every seat, so a turret's
+   heat is never a defender's own */
+#define TD_BOSS_TURRET_TARGET_BASE 1000
+#define TD_BOSS_TURRET_DIG_REACH 5.5f
 /* The acid the ball's own bolt leaves at its landing: the pool it
    paints, the beat the paint burns at, the melt that takes it one
    cell a crumble apart - all the source's own numbers. */
@@ -3381,7 +3424,8 @@ static void td_turret_tick(double now) {
 #define TD_ACID_BEDS 10
 #define TD_ACID_BED_FIRST (255 - TD_ACID_BEDS)
 
-enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED };
+enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED, TD_BOSS_FURY,
+	TD_BOSS_FLEE };
 
 /* One piece attached to the ball: the outfit it was cut from, which
    of the six parts it is, and its place on the ball as the wire's own
@@ -3413,7 +3457,13 @@ typedef struct {
 	float avoid_x, avoid_y;
 	float step_tx, step_ty;
 	int step_valid;
-	float heat[TD_COOP_MAX]; /* the hunt's own ledger, one entry a seat */
+	double next_head, next_smoke, next_heal_smoke;
+	int fury_due, fury_said, heals_spent;
+	double heal_acc, heal_due;
+	double hurt_at[64];       /* the fury's own window, the damage's clock */
+	int hurt_amt[64];
+	int hurt_head, hurt_n;
+	float heat[TD_COOP_MAX + TD_TURRET_MAX]; /* the hunt's own ledger, one entry a seat and a gun */
 	td_boss_piece pieces[TD_BOSS_PIECES];
 } td_boss;
 static td_boss td_bosses[TD_BOSS_MAX];
@@ -3441,6 +3491,14 @@ typedef struct {
 	unsigned colour;
 } td_acid_restore;
 static td_acid_spit td_acid_spits[TD_ACID_SPITS];
+/* the fury's own heads in flight: the landing the wick arms, the burst
+   the server owes the client's own show */
+typedef struct {
+	int used;
+	float pos[3];
+	double at;
+} td_head_spit;
+static td_head_spit td_head_spits[TD_BOSS_HEAD_SPITS];
 static td_acid_melt td_acid_melts[TD_ACID_MELTS];
 static td_acid_restore td_acid_restores[TD_ACID_RESTORES];
 static int td_acid_melts_n = 0;
@@ -3560,6 +3618,8 @@ static void td_acid_cell_painted(int x, int y, int z) {
 /* The acid's own broom: the bolts, the bookings and the beat clock,
    the world that stopped owing the paint nothing. */
 static void td_acid_reset(void) {
+	memset(td_head_spits, 0, sizeof(td_head_spits));
+
 	memset(td_acid_spits, 0, sizeof(td_acid_spits));
 	memset(td_acid_melts, 0, sizeof(td_acid_melts));
 	memset(td_acid_restores, 0, sizeof(td_acid_restores));
@@ -3994,6 +4054,209 @@ static void td_boss_spit(const float* from, const float* aim) {
 	td_send_raw(buf, sizeof(buf));
 }
 
+/* One head the fury threw, booked at the landing its wick arms: the
+   burst the client's own show flies, the debt the server keeps on
+   its own clock, the oldest slot given up when all are in flight. */
+static void td_head_spit_book(const float* pos, double at) {
+	int best = -1;
+	double oldest = 0.0;
+	for(int k = 0; k < TD_BOSS_HEAD_SPITS; ++k) {
+		if(!td_head_spits[k].used) {
+			best = k;
+			break;
+		}
+		if(best < 0 || td_head_spits[k].at < oldest) {
+			oldest = td_head_spits[k].at;
+			best = k;
+		}
+	}
+	if(best < 0)
+		return;
+	td_head_spits[best].used = 1;
+	td_head_spits[best].pos[0] = pos[0];
+	td_head_spits[best].pos[1] = pos[1];
+	td_head_spits[best].pos[2] = pos[2];
+	td_head_spits[best].at = at;
+}
+
+/* The fury's own throw: a boomer's head on the spitter's own bell, at
+   a face no slot holds, its fuse carrying the whole flight and the
+   wick both - the client's own grenade bursts its fuse out at zero,
+   so the wick rides the fuse too, and both sides burst as one. */
+static void td_boss_head(const float* from, const float* aim) {
+	float start[3];
+	float at_pos[3];
+	float vel[3];
+	float rode;
+	unsigned char buf[1 + 1 + 4 + 12 + 12];
+	start[0] = from[0];
+	start[1] = from[1];
+	start[2] = from[2];
+	if(!td_boss_arc(start, aim, at_pos, vel, &rode))
+		return;
+	td_head_spit_book(at_pos, td_world_time + (double)rode + TD_BOSS_HEAD_ARM);
+	buf[0] = PACKET_GRENADE_ID;
+	buf[1] = TD_BOSS_HEAD_THROWER;
+	td_put_f32le(buf + 2, rode + (float)TD_BOSS_HEAD_ARM);
+	td_put_vec3(buf + 6, start[0], start[1], start[2]);
+	td_put_vec3(buf + 18, vel[0], vel[1], vel[2]);
+	td_send_raw(buf, sizeof(buf));
+}
+
+/* The line the burst reads: the source's own walk, one step a voxel
+   boundary crossed, off the edge of the world no wall at all. */
+static int td_boss_can_see(const float* a, const float* b) {
+	const float ax = a[0] - 0.5f, ay = a[1] - 0.5f, az = a[2] - 0.5f;
+	const float bx = b[0] - 0.5f, by = b[1] - 0.5f, bz = b[2] - 0.5f;
+	int x = (int)floorf(ax), y = (int)floorf(ay), z = (int)floorf(az);
+	const int ex = (int)floorf(bx), ey = (int)floorf(by), ez = (int)floorf(bz);
+	const float dx = bx - ax, dy = by - ay, dz = bz - az;
+	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
+	const float inf = 1e30f;
+	float tdx, tdy, tdz, tx, ty, tz;
+	int budget, i;
+	if(x == ex && y == ey && z == ez)
+		return 1;
+	tdx = dx != 0.0f ? fabsf(1.0f / dx) : inf;
+	tdy = dy != 0.0f ? fabsf(1.0f / dy) : inf;
+	tdz = dz != 0.0f ? fabsf(1.0f / dz) : inf;
+	tx = dx != 0.0f ? ((dx > 0 ? (float)(x + 1) - ax : ax - (float)x) / fabsf(dx)) : inf;
+	ty = dy != 0.0f ? ((dy > 0 ? (float)(y + 1) - ay : ay - (float)y) / fabsf(dy)) : inf;
+	tz = dz != 0.0f ? ((dz > 0 ? (float)(z + 1) - az : az - (float)z) / fabsf(dz)) : inf;
+	budget = abs(ex - x) + abs(ey - y) + abs(ez - z);
+	for(i = 0; i < budget; ++i) {
+		if(tx <= ty && tx <= tz) { x += sx; tx += tdx; }
+		else if(ty <= tz)       { y += sy; ty += tdy; }
+		else                   { z += sz; tz += tdz; }
+		if(x < 0 || x >= td_world_w || y < 0 || y >= td_world_h)
+			continue;
+		if(z < 0)
+			continue;
+		if(z >= td_world_d)
+			return 0;
+		if(td_horde_solid(x, y, z))
+			return 0;
+		if(x == ex && y == ey && z == ez)
+			break;
+	}
+	return 1;
+}
+
+/* The blast's own damage, the grenade's own bell: a box of reach
+   tested before anything else, a wall between stopping all of it,
+   and the fall alone with the distance. */
+static float td_boss_blast(const float* blast, const float* who, float scale) {
+	const float dx = who[0] - blast[0];
+	const float dy = who[1] - blast[1];
+	const float dz = who[2] - blast[2];
+	const float cutoff = TD_BOSS_BLAST_CUTOFF * scale;
+	if(fabsf(dx) >= cutoff || fabsf(dy) >= cutoff || fabsf(dz) >= cutoff)
+		return 0.0f;
+	if(!td_boss_can_see(blast, who))
+		return 0.0f;
+	{
+		const float v = dx * dx + dy * dy + dz * dz;
+		if(v == 0.0f)
+			return 100.0f;
+		return TD_BOSS_BLAST_K * scale / v;
+	}
+}
+
+/* The burst's own bite on one body, the fall alone credited on the
+   wire's own book - no hand owns the head, a body it takes leaves
+   only the ragdoll's own fall behind. */
+static void td_blast_hurt(int seat, int dmg, const float* at) {
+	if(dmg <= 0)
+		return;
+	if(seat == 0) {
+		if(td_player.spawned && td_player.alive)
+			td_set_player_hp(td_player.hp - dmg, TD_KILL_FALL,
+			                 at[0], at[1], at[2]);
+		return;
+	}
+	if(!td_seats[seat] || !td_seat_alive[seat])
+		return;
+	td_seat_hp[seat] -= dmg;
+	if(td_seat_hp[seat] <= 0) {
+		unsigned char kill[5];
+		td_seat_alive[seat] = 0;
+		td_seat_hp[seat] = 0;
+		kill[0] = PACKET_KILLACTION_ID;
+		kill[1] = (unsigned char)seat;
+		kill[2] = 0;
+		kill[3] = TD_KILL_FALL;
+		kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+		td_send_raw(kill, sizeof(kill));
+		td_flush();
+	} else {
+		unsigned char buf[1 + 1 + 1 + 12];
+		buf[0] = PACKET_SETHP_ID;
+		buf[1] = (unsigned char)td_seat_hp[seat];
+		buf[2] = 1;
+		td_put_vec3(buf + 3, at[0], at[1], at[2]);
+		td_send_seat(seat, buf, sizeof(buf));
+	}
+}
+
+/* The builder's works pay the burst's own bite: a gun within the
+   reach pays in the blocks its column stands on - the host's own
+   upkeep takes it down the tick they stop standing. */
+static void td_boss_turret_bite(const float* at, float radius) {
+	const float r2 = radius * radius;
+	for(int k = 0; k < TD_TURRET_MAX; ++k) {
+		const td_turret* t = &td_turrets[k];
+		const float dx = (float)t->x + 0.5f - at[0];
+		const float dy = (float)t->y + 0.5f - at[1];
+		const float dz = (float)t->z + 0.5f - at[2];
+		if(!t->used)
+			continue;
+		if(dx * dx + dy * dy + dz * dz > r2)
+			continue;
+		td_boss_stroke(t->x, t->y, t->z, t->z - 1);
+	}
+}
+
+/* The head spends itself at the landing: a quarter of a grenade's
+   burst on the people, and of the world only the builder's guns
+   bitten - the visual is the client's own, the hurt the server's. */
+static void td_head_explode(const float* pos) {
+	const int x = (int)floorf(pos[0]);
+	const int y = (int)floorf(pos[1]);
+	const int z = (int)floorf(pos[2]);
+	int seat;
+	if(!td_world_valid || x < 0 || x >= td_world_w || y < 0 || y >= td_world_h
+	   || z < 0 || z >= td_world_d)
+		return;
+	if(td_player.spawned && td_player.alive) {
+		const float who[3] = { td_player.body.pos.x, td_player.body.pos.y,
+		                       td_player.body.pos.z + 2.25f };
+		td_blast_hurt(0, (int)td_boss_blast(pos, who, TD_BOSS_HEAD_SCALE), pos);
+	}
+	for(seat = 1; seat < TD_COOP_MAX; ++seat) {
+		float who[3];
+		if(!td_seats[seat] || !td_seat_alive[seat] || !td_seat_pos_known[seat])
+			continue;
+		who[0] = td_seat_pos[seat][0];
+		who[1] = td_seat_pos[seat][1];
+		who[2] = td_seat_pos[seat][2] + 2.25f;
+		td_blast_hurt(seat, (int)td_boss_blast(pos, who, TD_BOSS_HEAD_SCALE), pos);
+	}
+	td_boss_turret_bite(pos, TD_BOSS_HEAD_BITE);
+}
+
+/* The heads' own clock: the wick each one arms at the landing burns
+   out here, the burst the server owes paid one at a time. */
+static void td_head_tick(double now) {
+	for(int k = 0; k < TD_BOSS_HEAD_SPITS; ++k) {
+		if(!td_head_spits[k].used)
+			continue;
+		if(now < td_head_spits[k].at)
+			continue;
+		td_head_spits[k].used = 0;
+		td_head_explode(td_head_spits[k].pos);
+	}
+}
+
 /* The bite's own word to the body it took: a jump's lift and a
    stride's shove out of the skin, told to the client that owns the
    body alone - the shove is spent on the client's own velocity, and
@@ -4148,7 +4411,7 @@ static void td_boss_hurt(td_boss* b, int amount, const float* from, int attacker
 	if(amount <= 0 || !b->alive)
 		return;
 	b->hp -= amount;
-	if(attacker >= 0 && attacker < TD_COOP_MAX)
+	if(attacker >= 0 && attacker < TD_COOP_MAX + TD_TURRET_MAX)
 		b->heat[attacker] += (float)amount;
 	if(from) {
 		const float sdx = b->pos[0] - from[0];
@@ -4158,6 +4421,11 @@ static void td_boss_hurt(td_boss* b, int amount, const float* from, int attacker
 			float v0 = (float)amount * TD_BOSS_KNOCK_PER_HP / TD_BOSS_KNOCK_SPEND;
 			if(v0 > TD_BOSS_KNOCK_CAP)
 				v0 = TD_BOSS_KNOCK_CAP;
+			/* the fury resists: only its own share of the shove
+			   applies, so recoil does not toss the ball off its
+			   target */
+			if(b->phase == TD_BOSS_FURY)
+				v0 *= TD_BOSS_FURY_KNOCK_SHARE;
 			b->knock[0] += sdx / sl * v0;
 			b->knock[1] += sdy / sl * v0;
 			{
@@ -4175,6 +4443,135 @@ static void td_boss_hurt(td_boss* b, int amount, const float* from, int attacker
 	if(b->hp <= 0) {
 		b->hp = 0;
 		b->alive = 0; /* the wire owes the empty whole next */
+		return;
+	}
+	/* the fury's own triggers: a burst of damage inside its window, or
+	   a share of health crossed by damage alone - healing never
+	   re-arms a spent share and never lights the fury itself */
+	{
+		const int was = b->hp + amount;
+		int window = 0;
+		int i;
+		b->hurt_at[b->hurt_head] = td_world_time;
+		b->hurt_amt[b->hurt_head] = amount;
+		b->hurt_head = (b->hurt_head + 1) % 64;
+		if(b->hurt_n < 64)
+			++b->hurt_n;
+		while(b->hurt_n > 0 && td_world_time
+		      - b->hurt_at[(b->hurt_head - b->hurt_n + 64) % 64]
+		      > TD_BOSS_FURY_WINDOW)
+			--b->hurt_n;
+		for(i = 0; i < b->hurt_n; ++i)
+			window += b->hurt_amt[(b->hurt_head - b->hurt_n + i + 64) % 64];
+		if(b->phase == TD_BOSS_SEEK || b->phase == TD_BOSS_MELEE
+		   || b->phase == TD_BOSS_RANGED) {
+			if((float)window >= TD_BOSS_FURY_BURST)
+				b->fury_due = 1;
+		}
+		if(b->hp_max > 0) {
+			static const float shares[5] = { 0.80f, 0.60f, 0.50f,
+			                                0.40f, 0.30f };
+			const float was_share = (float)was / (float)b->hp_max;
+			const float now_share = (float)b->hp / (float)b->hp_max;
+			for(i = 0; i < 5; ++i) {
+				const int bit = 1 << i;
+				if(b->fury_said & bit)
+					continue;
+				if(now_share <= shares[i] && was_share > shares[i]) {
+					b->fury_said |= bit;
+					if(b->phase == TD_BOSS_SEEK
+					   || b->phase == TD_BOSS_MELEE
+					   || b->phase == TD_BOSS_RANGED)
+						b->fury_due = 1;
+				}
+			}
+		}
+	}
+}
+
+static void td_turret_vs_boss(int k, td_turret* t, double now) {
+	{
+		int boss_standing = 0;
+		int kb;
+		for(kb = 0; kb < TD_BOSS_MAX; ++kb)
+			if(td_bosses[kb].used && td_bosses[kb].alive)
+				boss_standing = 1;
+		if(!boss_standing) {
+				if(t->boss_aim) {
+					t->boss_aim = 0;
+					t->locked = 0;
+					td_turret_dirty = 1;
+				}
+			} else {
+				float mx, my, mz;
+				int boss_held = 0;
+				td_turret_muzzle(t, &mx, &my, &mz);
+				for(kb = 0; kb < TD_BOSS_MAX; ++kb) {
+					td_boss* b = &td_bosses[kb];
+					float dx, dy, dz, d2, dist;
+					int steps, sp, clear = 1;
+					if(!b->used || !b->alive)
+						continue;
+					dx = b->pos[0] - mx;
+					dy = b->pos[1] - my;
+					dz = b->pos[2] - mz;
+					d2 = dx * dx + dy * dy + dz * dz;
+					if(d2 > TD_TURRET_RANGE * TD_TURRET_RANGE)
+						continue;
+					if(now < t->next_fire) {
+						boss_held = 1;
+						break;
+					}
+					/* the line of it: a wall between stands the shot */
+					dist = sqrtf(d2);
+					steps = (int)(dist / 0.25f);
+					if(steps < 2)
+						steps = 2;
+					for(sp = 6; sp < steps; ++sp) {
+						const float u = (float)sp / (float)steps;
+						if(td_horde_solid(
+						       (int)floorf(mx + dx * u),
+						       (int)floorf(my + dy * u),
+						       (int)floorf(mz + dz * u))) {
+							clear = 0;
+							break;
+						}
+					}
+					if(!clear)
+						continue;
+					/* the works turn to it, and the state's own word
+					   carries the aim out */
+					t->yaw_pack = td_turret_yaw_pack(dx, dy);
+					t->pitch_pack = td_turret_pitch_pack(dx, dy, dz);
+					t->locked = 1;
+					t->boss_aim = 1;
+					boss_held = 1;
+					t->next_fire = now + td_turret_interval[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0];
+					{
+						float from[3];
+						from[0] = mx;
+						from[1] = my;
+						from[2] = mz;
+						td_boss_hurt(b, td_turret_damage[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0],
+						             from, TD_COOP_MAX + k);
+					}
+					{
+						unsigned char shot[3];
+						shot[0] = SMOKE_PACKET_ID;
+						shot[1] = SMOKE_SUB_TURRET_SHOT;
+						shot[2] = t->id;
+						td_send_raw(shot, sizeof(shot));
+						td_turret_dirty = 1;
+					}
+					break;
+				}
+			/* no ball held the aim: the works stand down */
+			if(!boss_held && t->boss_aim) {
+				t->boss_aim = 0;
+				t->locked = 0;
+				td_turret_dirty = 1;
+			}
+		}
 	}
 }
 
@@ -4337,11 +4734,21 @@ static void td_boss_damage_send(int seat, const td_boss* b, int damage,
 /* One step of every ball: the hunt the heat and the near hand out,
    the road in the horde's own field, the crush the reach serves, the
    bolt the stand-off throws, and the roll the wire draws it all by. */
+/* Whether any ball keeps heat on the gun named: the hunt's own
+   ledger read across every ball standing. */
+static int b_heat_any(int turret_k) {
+	for(int k = 0; k < TD_BOSS_MAX; ++k)
+		if(td_bosses[k].used && td_bosses[k].alive
+		   && td_bosses[k].heat[TD_COOP_MAX + turret_k] > 0.0f)
+			return 1;
+	return 0;
+}
+
 static void td_boss_tick(void) {
 	const double now = td_world_time;
 	const float dt = (float)TD_TICK;
-	float tpos[TD_COOP_MAX][3];
-	int tid[TD_COOP_MAX];
+	float tpos[TD_COOP_MAX + TD_TURRET_MAX][3];
+	int tid[TD_COOP_MAX + TD_TURRET_MAX];
 	int tn = 0;
 	int seat;
 	int k;
@@ -4367,6 +4774,22 @@ static void td_boss_tick(void) {
 		tpos[tn][2] = td_seat_pos[seat][2];
 		++tn;
 	}
+	/* the guns the ball has heat on hunt like defenders: their own
+	   column stands in for a body, the dig their bite */
+	for(k = 0; k < TD_TURRET_MAX; ++k) {
+		const td_turret* t = &td_turrets[k];
+		if(!t->used)
+			continue;
+		/* only a gun some ball keeps heat on joins the hunt: the
+		   dig is its bite, and no gun is hunted unprovoked */
+		if(!b_heat_any(k))
+			continue;
+		tid[tn] = TD_COOP_MAX + k;
+		tpos[tn][0] = (float)t->x + 0.5f;
+		tpos[tn][1] = (float)t->y + 0.5f;
+		tpos[tn][2] = (float)t->z + 0.5f;
+		++tn;
+	}
 	for(k = 0; k < TD_BOSS_MAX; ++k) {
 		td_boss* b = &td_bosses[k];
 		float dirx = 0.0f, diry = 0.0f;
@@ -4376,12 +4799,14 @@ static void td_boss_tick(void) {
 		float heat = 0.0f;
 		float hunt_d = 0.0f;
 		int in_reach = 0;
+		int turret_at = 0;
+		float share = 1.0f;
 		int s;
 		int i;
 		if(!b->used || !b->alive)
 			continue;
 		/* the hunt: the heat first, the nearest when no heat stands */
-		for(s = 0; s < TD_COOP_MAX; ++s) {
+		for(s = 0; s < TD_COOP_MAX + TD_TURRET_MAX; ++s) {
 			b->heat[s] -= TD_BOSS_AGGRO_DECAY * dt;
 			if(b->heat[s] < 0.0f)
 				b->heat[s] = 0.0f;
@@ -4398,6 +4823,8 @@ static void td_boss_tick(void) {
 				const float dx = tpos[i][0] - b->pos[0];
 				const float dy = tpos[i][1] - b->pos[1];
 				const float d2 = dx * dx + dy * dy;
+				if(tid[i] >= TD_COOP_MAX)
+					continue; /* a gun never stands in for a body */
 				if(at < 0 || d2 < bestd) {
 					bestd = d2;
 					at = i;
@@ -4408,7 +4835,36 @@ static void td_boss_tick(void) {
 			hunt_d = sqrtf((tpos[at][0] - b->pos[0]) * (tpos[at][0] - b->pos[0])
 			               + (tpos[at][1] - b->pos[1]) * (tpos[at][1] - b->pos[1]));
 		in_reach = at >= 0 && hunt_d > 0.001f;
+		turret_at = at >= 0 && tid[at] >= TD_COOP_MAX;
+		share = b->hp_max > 0 ? (float)b->hp / (float)b->hp_max : 1.0f;
 		b->chase = 0;
+		/* the flee gets its full mend: no threshold interrupts it
+		   halfway, and the fury never lights during a flee */
+		if(b->phase != TD_BOSS_FLEE && share > 0.0f
+		   && share <= TD_BOSS_FLEE_SHARE
+		   && b->heals_spent < TD_BOSS_HEAL_PHASES_MAX) {
+			/* a life allows only its own count of flee mends */
+			++b->heals_spent;
+			b->phase = TD_BOSS_FLEE;
+			b->phase_at = now;
+			b->next_leap = now;
+			b->next_smoke = now;
+			b->leaping = 0;
+			b->heal_acc = 0.0;
+			b->heal_due = (double)(b->hp_max - b->hp);
+			b->fury_due = 0;
+		} else if(b->fury_due && b->phase != TD_BOSS_FLEE
+		          && b->phase != TD_BOSS_FURY) {
+			/* the fury trigger: a burst within its window, or a
+			   share crossed by damage alone */
+			b->phase = TD_BOSS_FURY;
+			b->phase_at = now;
+			b->next_head = now + 0.5; /* a short breath before the first head */
+			b->next_smoke = now;
+			b->next_stroke = now;
+			b->next_heal_smoke = now;
+			b->fury_due = 0;
+		}
 		if(b->phase == TD_BOSS_SEEK && in_reach) {
 			b->phase = TD_BOSS_MELEE;
 			b->phase_at = now;
@@ -4483,6 +4939,168 @@ static void td_boss_tick(void) {
 				}
 			}
 		}
+		if(b->phase == TD_BOSS_FURY) {
+			if(now - b->phase_at >= TD_BOSS_FURY_TIME) {
+				/* the fury spent: the crush run takes it back, which
+				   hands itself to seek when nobody shows */
+				b->phase = TD_BOSS_MELEE;
+				b->phase_at = now;
+				b->melee_taken = 0;
+			} else {
+				if(in_reach) {
+					b->chase = 1;
+					dirx = (tpos[at][0] - b->pos[0]) / hunt_d;
+					diry = (tpos[at][1] - b->pos[1]) / hunt_d;
+					speed = TD_BOSS_MELEE_SPEED; /* the fury rides the crush run's speed */
+					/* one head a second beside the crush: the boomer's
+					   head in place of the acid bolt */
+					if(now >= b->next_head) {
+						b->next_head = now + TD_BOSS_FURY_SPIT_EVERY;
+						td_boss_head(b->pos, tpos[at]);
+					}
+					{
+						const float dz = fabsf(tpos[at][2] - b->pos[2]);
+						if(turret_at && hunt_d <= TD_BOSS_TURRET_DIG_REACH
+						   && dz <= 6.0f) {
+							/* the fury's bite on the builder's works:
+							   the gun's own column, at the crush's own
+							   beat, and the fury runs on */
+							if(now >= b->next_crush) {
+								const int tk = tid[at] - TD_COOP_MAX;
+								b->next_crush = now + TD_BOSS_CRUSH_EVERY;
+								if(tk >= 0 && tk < TD_TURRET_MAX
+								   && td_turrets[tk].used)
+									td_boss_stroke(td_turrets[tk].x,
+									               td_turrets[tk].y,
+									               td_turrets[tk].z,
+									               td_turrets[tk].z - 1);
+							}
+						} else if(!turret_at
+						          && hunt_d <= TD_BOSS_CRUSH_RANGE
+						          && dz <= 5.0f && now >= b->next_crush) {
+							b->next_crush = now + TD_BOSS_CRUSH_EVERY;
+							/* the crush connected: the fury ends and
+							   the crush run takes over */
+							if(td_boss_crush(b)) {
+								b->phase = TD_BOSS_MELEE;
+								b->phase_at = now;
+								b->melee_taken = 0;
+							}
+						}
+					}
+				}
+				/* red smoke at its own cadence throughout */
+				if(now >= b->next_smoke) {
+					float sat[3];
+					b->next_smoke = now + TD_BOSS_FURY_SMOKE_EVERY;
+					sat[0] = b->pos[0];
+					sat[1] = b->pos[1];
+					sat[2] = b->pos[2] - TD_BOSS_RADIUS;
+					td_boss_smoke(0, SMOKE_STYLE_CLOUD, sat, 3,
+					              0xFF, 0x20, 0x20, 0xE8, 1, 2);
+				}
+				/* the fury mends from its own share, the blue word
+				   of it at its own cadence while the phase runs */
+				if(share <= TD_BOSS_HEAL_SHARE && b->hp < b->hp_max) {
+					b->heal_acc += (double)b->hp_max / TD_BOSS_HEAL_SECONDS * dt;
+					{
+						const int whole = (int)b->heal_acc;
+						if(whole > 0) {
+							b->heal_acc -= whole;
+							b->hp = b->hp < b->hp_max - whole
+							        ? b->hp + whole : b->hp_max;
+						}
+					}
+					if(now >= b->next_heal_smoke) {
+						b->next_heal_smoke = now + TD_BOSS_HEAL_SMOKE_EVERY;
+						td_boss_smoke(0, SMOKE_STYLE_CLOUD, b->pos, 4,
+						              0xA8, 0xC8, 0xFF, 0xE8, 1, 2);
+					}
+				}
+			}
+		}
+		if(b->phase == TD_BOSS_FLEE) {
+			/* the full mend: everything lost entering the flee is
+			   given back, damage while it runs counts against the
+			   health alone, never against the mending's own heat */
+			if(b->hp < b->hp_max) {
+				b->heal_acc += (double)b->hp_max / TD_BOSS_HEAL_SECONDS * dt;
+				{
+					const int whole = (int)b->heal_acc;
+					if(whole > 0) {
+						b->heal_acc -= whole;
+						b->heal_due -= whole;
+						b->hp = b->hp < b->hp_max - whole
+						        ? b->hp + whole : b->hp_max;
+					}
+				}
+			}
+			if(now >= b->next_smoke) {
+				b->next_smoke = now + TD_BOSS_HEAL_SMOKE_EVERY;
+				td_boss_smoke(0, SMOKE_STYLE_CLOUD, b->pos, 4,
+				              0xA8, 0xC8, 0xFF, 0xE8, 1, 2);
+			}
+			if(b->hp >= b->hp_max || b->heal_due <= 0.0) {
+				/* the mend complete - or the heat spent on damage
+				   that kept coming: either way the fight resumes,
+				   with the health counted as it stands */
+				b->phase = TD_BOSS_SEEK;
+				b->phase_at = now;
+				b->leaping = 0;
+				b->step_valid = 0;
+			} else if(at >= 0 && hunt_d > 0.001f && !b->leaping) {
+				/* away from the nearest defender, on its own
+				   cadence of leaps */
+				dirx = (b->pos[0] - tpos[at][0]) / hunt_d;
+				diry = (b->pos[1] - tpos[at][1]) / hunt_d;
+				speed = TD_BOSS_PATH_SPEED;
+				/* map walls block the flee: where the way out would
+				   cross the edge band, the outward axis is zeroed
+				   and the flee slides along the border line */
+				if(td_world_valid) {
+					const float maxx = (float)td_world_w - TD_BOSS_EDGE_MARGIN;
+					const float maxy = (float)td_world_h - TD_BOSS_EDGE_MARGIN;
+					const float lookx = b->pos[0] + dirx * TD_BOSS_EDGE_LOOK;
+					const float looky = b->pos[1] + diry * TD_BOSS_EDGE_LOOK;
+					if(lookx < TD_BOSS_EDGE_MARGIN || lookx > maxx
+					   || looky < TD_BOSS_EDGE_MARGIN || looky > maxy) {
+						if(lookx < TD_BOSS_EDGE_MARGIN || lookx > maxx)
+							dirx = 0.0f;
+						if(looky < TD_BOSS_EDGE_MARGIN || looky > maxy)
+							diry = 0.0f;
+						{
+							const float l = sqrtf(dirx * dirx + diry * diry);
+							if(l > 0.001f) {
+								dirx /= l;
+								diry /= l;
+							} else {
+								/* facing the border head on: take the
+								   tangent, the side whose path stays
+								   inside the map */
+								const float tx = (b->pos[0] - tpos[at][0]) / hunt_d;
+								const float ty = (b->pos[1] - tpos[at][1]) / hunt_d;
+								dirx = -ty;
+								diry = tx;
+								if(b->pos[0] + dirx * TD_BOSS_EDGE_LOOK < TD_BOSS_EDGE_MARGIN
+								   || b->pos[0] + dirx * TD_BOSS_EDGE_LOOK > maxx
+								   || b->pos[1] + diry * TD_BOSS_EDGE_LOOK < TD_BOSS_EDGE_MARGIN
+								   || b->pos[1] + diry * TD_BOSS_EDGE_LOOK > maxy) {
+									dirx = ty;
+									diry = -tx;
+								}
+							}
+						}
+					}
+				}
+				if(now >= b->next_leap && b->vel[2] == 0.0f) {
+					b->next_leap = now + TD_BOSS_FLEE_LEAP_EVERY;
+					b->leaping = 1;
+					b->vel[0] = dirx * TD_BOSS_LEAP_SPEED;
+					b->vel[1] = diry * TD_BOSS_LEAP_SPEED;
+					b->vel[2] = -TD_BOSS_LEAP_UP; /* z down: upward is negative */
+				}
+			}
+		}
 		/* the flank the stuck press takes instead: after its breaker
 		   strokes went unanswered, the ball stops pressing the wall
 		   and follows its flank for a while, so the way around opens
@@ -4510,7 +5128,10 @@ static void td_boss_tick(void) {
 		}
 		/* the road in: the horde's own field, asked on its own cadence,
 		   rolled the way the pack walks it */
-		if(speed == 0.0f && b->phase == TD_BOSS_SEEK && !b->leaping) {
+		/* the road in, asked where the phases stand down: the seek's
+		   own road, and the fury's while nobody shows */
+		if(speed == 0.0f && !b->leaping
+		   && (b->phase == TD_BOSS_SEEK || b->phase == TD_BOSS_FURY)) {
 			if(now >= b->next_path_ask) {
 				b->next_path_ask = now + TD_BOSS_PATH_ASK;
 				{
@@ -4571,6 +5192,20 @@ static void td_boss_tick(void) {
 				b->pos[0] = nx;
 				b->pos[1] = ny;
 				moved = speed * dt;
+			} else if((b->phase == TD_BOSS_FURY
+			           || b->phase == TD_BOSS_FLEE)
+			          && now >= b->next_stroke) {
+				/* the breaker stroke over the ball's breadth - in the
+				   fury on the hunt, and in the flee between leaps:
+				   it clears walls on the way out */
+				const int cx = (int)floorf(nx);
+				const int cy = (int)floorf(ny);
+				const int z_to = (int)floorf(bottom - TD_BOSS_MAX_CLIMB);
+				int ddx, ddy;
+				b->next_stroke = now + TD_BOSS_FURY_DIG_EVERY;
+				for(ddx = -1; ddx <= 1; ++ddx)
+					for(ddy = -1; ddy <= 1; ++ddy)
+						td_boss_stroke(cx + ddx, cy + ddy, gz, z_to);
 			}
 		}
 		/* the stuck press: after two whole seconds against a face
@@ -4584,7 +5219,12 @@ static void td_boss_tick(void) {
 				b->stuck_for += dt;
 				if(b->stuck_for >= TD_BOSS_STUCK_BREAK) {
 					b->stuck_for = 0.0;
-					if(b->strokes_here < TD_BOSS_STUCK_STROKES) {
+					/* the fury and the flee answer a refusal with
+					   their own breaker stroke instead: the
+					   polite press is the other phases' own */
+					if(b->strokes_here < TD_BOSS_STUCK_STROKES
+					   && b->phase != TD_BOSS_FURY
+					   && b->phase != TD_BOSS_FLEE) {
 						const int sx = (int)floorf(b->pos[0] + dirx);
 						const int sy = (int)floorf(b->pos[1] + diry);
 						const int sgz = td_boss_ground(sx, sy,
@@ -4760,6 +5400,61 @@ static void td_boss_shot_host(void) {
 		at[2] = ez + dirz * proj;
 		td_boss_hurt(b, dmg, at, 0);
 		td_boss_damage_send(0, b, dmg, at);
+		break;
+	}
+}
+
+/* A fellow's own word on the ball: the same eye's ray, the seat's
+   own view, the gun the seat wore in - the purse owes no bonus to
+   a hand the store never charged, and the ninth sub tells the
+   shooter alone the number the server applied. */
+static void td_boss_shot_seat(int seat) {
+	const float ex = td_seat_pos[seat][0];
+	const float ey = td_seat_pos[seat][1];
+	const float ez = td_seat_pos[seat][2];
+	const float dirx = td_seat_ori[seat][0];
+	const float diry = td_seat_ori[seat][1];
+	const float dirz = td_seat_ori[seat][2];
+	int k;
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		td_boss* b = &td_bosses[k];
+		float ox, oy, oz, proj, miss2;
+		int steps;
+		int clear = 1;
+		float at[3];
+		int dmg;
+		if(!b->used || !b->alive)
+			continue;
+		ox = b->pos[0] - ex;
+		oy = b->pos[1] - ey;
+		oz = b->pos[2] - ez;
+		proj = ox * dirx + oy * diry + oz * dirz;
+		if(proj <= 0.0f)
+			continue;
+		miss2 = ox * ox + oy * oy + oz * oz - proj * proj;
+		if(miss2 > TD_BOSS_RADIUS * TD_BOSS_RADIUS)
+			continue;
+		steps = (int)(proj / 0.2f);
+		{
+			int st;
+			for(st = 1; st < steps; ++st) {
+				const float t = (float)st * 0.2f;
+				if(td_horde_solid((int)floorf(ex + dirx * t),
+				                  (int)floorf(ey + diry * t),
+				                  (int)floorf(ez + dirz * t))) {
+					clear = 0;
+					break;
+				}
+			}
+		}
+		if(!clear)
+			continue;
+		dmg = td_guns[td_seat_weapon[seat] % 3].damage[0];
+		at[0] = ex + dirx * proj;
+		at[1] = ey + diry * proj;
+		at[2] = ez + dirz * proj;
+		td_boss_hurt(b, dmg, at, seat);
+		td_boss_damage_send(seat, b, dmg, at);
 		break;
 	}
 }
@@ -5138,16 +5833,49 @@ static void td_clear_wave_host(void) {
 	(void)defeated;
 }
 
+/* Boss waves: from the twentieth wave, each further wave of ten
+   stands bosses in place of every walker the wave would
+   otherwise have raised - one at 20, two at 30, one more per
+   ten waves after that. */
+static int td_ball_wave_count(int wave) {
+	if(wave < 20 || wave % 10 != 0)
+		return 0;
+	return wave / 10 - 1;
+}
+
+/* The bosses still on their feet, as the horde reads them every
+   tick: a boss wave clears the tick its last boss dies, and a
+   boss wave just born keeps its hold. */
+static int td_boss_standing(void) {
+	int n = 0;
+	int k;
+	for(k = 0; k < TD_BOSS_MAX; ++k) {
+		if(td_bosses[k].used && td_bosses[k].alive)
+			++n;
+	}
+	return n;
+}
+
 static void td_horde_host_tick(void) {
 	const double now = td_world_time;
 	td_horde_spawn_at due[TD_H_MAX_ZOMBIES];
 
+	/* the boss count of the next wave, set before the wave spawns,
+	   for the spawning itself consumes it: a boss wave stands
+	   bosses alone - no walker walks it */
+	if(td_horde_phase() != TD_HORDE_WAVE)
+		td_horde_ball_wave_next(td_ball_wave_count(td_horde_wave() + 1));
+	/* the standing-boss count, published BEFORE the horde reads
+	   it in its tick: a count published after would read the
+	   not-yet-spawned bosses as zero, and the wave would clear
+	   under them */
+	td_horde_balls_standing(td_boss_standing());
 	td_horde_tick(now);
 
 	/* the safety net: the rare wave that neither falls nor wins would
 	   hold the game hostage - once the clock the wave was born holding
 	   runs out, the net takes it here */
-	if(td_horde_safety_fired()) {
+	if(td_horde_safety_fired() && !td_boss_standing()) {
 		td_send_chat("The safety net takes the wave: it stood too long.");
 		td_clear_wave_host();
 	}
@@ -5166,12 +5894,44 @@ static void td_horde_host_tick(void) {
 						for(int k = 0; k < TD_H_SITES; ++k)
 							td_pack_tail[k] = -1;
 						td_route_next = 0.0;
-						if(td_horde_placed() == 0) {
-							/* the walk priced every corner and none
-							   of them stands on it */
-							snprintf(text, sizeof(text), "Wave %d: no way in the walk can take", td_horde_wave());
-						} else {
-							snprintf(text, sizeof(text), "Wave %d: %d zombies coming", td_horde_wave(), td_horde_placed());
+						{
+							const int balls = td_ball_wave_count(td_horde_wave());
+							if(balls > 0) {
+								/* the bosses stand at the fronts' anchors,
+								   one per front, and the wave is the
+								   bosses' alone */
+								const int pool = td_horde_spawn_pool();
+								int k;
+								for(k = 0; k < balls; ++k) {
+									const int corner =
+										td_horde_ranked_corner(k % pool);
+									int ax = -1, ay = -1;
+									float at[3];
+									if(!td_horde_corner_anchor(corner, &ax, &ay)
+									   && !td_horde_spawn_site(corner, &ax, &ay))
+										continue; /* neither door nor corner */
+									/* z handed to the sky: the spawn itself
+									   grounds the ball on the column's own
+									   top surface */
+									at[0] = (float)ax + 0.5f;
+									at[1] = (float)ay + 0.5f;
+									at[2] = 0.0f;
+									td_boss_spawn(at);
+								}
+								/* the whole owed at once, so a latecomer
+								   sees the wave's own balls */
+								td_boss_full_next = 0.0;
+								snprintf(text, sizeof(text),
+								         "Wave %d: %d boss%s coming",
+								         td_horde_wave(), balls,
+								         balls > 1 ? "es" : "");
+							} else if(td_horde_placed() == 0) {
+								/* the walk priced every corner and none
+								   of them stands on it */
+								snprintf(text, sizeof(text), "Wave %d: no way in the walk can take", td_horde_wave());
+							} else {
+								snprintf(text, sizeof(text), "Wave %d: %d zombies coming", td_horde_wave(), td_horde_placed());
+							}
 						}
 						td_send_chat(text);
 					}
@@ -5407,6 +6167,26 @@ static void td_world_tick(void) {
 		   purchase and the rise are the only words that refill */
 	}
 
+	/* the fellows' own rounds, cast the same beat the host's are:
+	   the seat alive, standing somewhere the table knows, its
+	   gun held and its trigger down, each on its own gun's clock */
+	{
+		int seat;
+		for(seat = 1; seat < TD_COOP_MAX; ++seat) {
+			const td_gun_spec* gun;
+			if(!td_seats[seat] || !td_seat_alive[seat]
+			   || !td_seat_pos_known[seat])
+				continue;
+			if(td_seat_tool[seat] != TD_TOOL_WEAPON
+			   || !td_seat_primary[seat]
+			   || now < td_seat_next_shot[seat])
+				continue;
+			gun = &td_guns[td_seat_weapon[seat] % 3];
+			td_seat_next_shot[seat] = now + gun->delay;
+			td_boss_shot_seat(seat);
+		}
+	}
+
 	/* the sentries' own beat, then the horde's, after the world's step */
 	td_turret_tick(now);
 	/* the ball rolls between the sentries and the pack: its own beat,
@@ -5415,6 +6195,9 @@ static void td_world_tick(void) {
 	/* the acid the ball spat keeps its own clock, the bolts it owes
 	   bursting and the paint melting whoever still stands in it */
 	td_acid_tick(td_world_time);
+	/* the heads the ball spat keep their own clock too: the ride
+	   out, the fuse, the burst that bites the sentries */
+	td_head_tick(td_world_time);
 	td_horde_host_tick();
 }
 
@@ -5451,6 +6234,11 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 		memcpy(td_seat_name[seat], body + header, name_len);
 		td_seat_name[seat][name_len] = 0;
 		td_seat_weapon[seat] = data[3] > 2 ? 0 : data[3];
+		/* the hand the seat rises with: the gun held first, the
+		   trigger at rest, the shot's clock empty */
+		td_seat_tool[seat] = TD_TOOL_WEAPON;
+		td_seat_primary[seat] = 0;
+		td_seat_next_shot[seat] = 0.0;
 		/* the purse opens at the seat's own first rise, the same
 		   opening stake the host's purse gets */
 		if(!td_seat_zc_staked[seat]) {
@@ -6065,9 +6853,25 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_relay_others(seat, data, len);
 			break;
 		case PACKET_WEAPONINPUT_ID:
-			/* the trigger the fellows watch */
-			if(len >= 3)
+			/* the trigger the fellows watch, and the one whose
+			   edge starts the seat's own shot clock - the
+			   rounds themselves are cast in the world's beat,
+			   the wire still carries the word whole */
+			if(len >= 3) {
+				const unsigned f = data[2];
+				if((f & 1) && !td_seat_primary[seat]
+				   && td_seat_tool[seat] == TD_TOOL_WEAPON)
+					td_seat_next_shot[seat] = td_world_time;
+				td_seat_primary[seat] = (unsigned char)(f & 1);
 				td_relay_others_unreliable(seat, data, len);
+			}
+			break;
+		case PACKET_SETTOOL_ID:
+			/* the hand the seat holds: the client steps its own
+			   view, the wire never carries the word - the
+			   world keeps it for the rounds the seat casts */
+			if(len >= 3 && data[2] <= 3)
+				td_seat_tool[seat] = data[2];
 			break;
 		case PACKET_POSITIONDATA_ID:
 			/* the seat's own word of where it stands: the teeth's
@@ -6743,6 +7547,9 @@ static void* td_server_thread(void* arg) {
 							td_seat_zc_staked[seat] = 0;
 							memset(td_seat_store_level[seat], 0, sizeof(td_seat_store_level[seat]));
 							td_seat_weapon[seat] = 0;
+							td_seat_tool[seat] = TD_TOOL_WEAPON;
+							td_seat_primary[seat] = 0;
+							td_seat_next_shot[seat] = 0.0;
 							td_seat_ext_smoke[seat] = 0;
 							td_seat_ext_pie[seat] = 0;
 							td_seat_ext_teamplay[seat] = 0;

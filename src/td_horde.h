@@ -135,6 +135,15 @@ void td_horde_on_core_damaged(int amount);
    waits, mends the core, moves a Defeat to the Intermission. */
 void td_horde_clear_wave(double now);
 
+/* Boss waves: the host sets the boss count of the next wave before it
+   starts, and reports the bosses standing every tick - a boss wave
+   spawns no walkers of its own and clears only when its bosses are
+   down. The corner's own site is the fallback the host spawns the
+   bosses at when the scout held no door there. */
+void td_horde_ball_wave_next(int balls);
+void td_horde_balls_standing(int standing);
+int td_horde_spawn_site(int corner, int* x, int* y);
+
 /* The fronts the wave `wave` comes on, and their ranked corners. */
 int td_horde_fronts(int wave);
 int td_horde_ranked_corner(int rank);

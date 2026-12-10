@@ -47,6 +47,10 @@ static td_horde_config h_cfg;
 static int h_phase = TD_HORDE_PREP, h_wave = 0, h_up = 0, h_placed = 0, h_core_hp = 0;
 static double h_phase_until = 0.0, h_deadline = -1.0, h_field_at = 0.0;
 static int h_net_fired = 0, h_dirty = 0, h_scouted = 0;
+static int h_ball_next = 0; /* boss count of the next wave, set by the host */
+static int h_ball_now = 0;  /* boss count of the running wave */
+static int h_hold = 0;     /* bosses the host reports standing; the wave does
+                              not clear while one still stands */
 
 static int h_anchor_x[TD_H_SITES], h_anchor_y[TD_H_SITES], h_anchor_z[TD_H_SITES];
 static int h_rank[TD_H_SITES], h_roam_x[TD_H_SITES], h_roam_y[TD_H_SITES];
@@ -1306,7 +1310,7 @@ static void h_place_wave(double now) {
 	if(h_cfg.spawn_named)
 		h_draw_lot(h_wave);
 	{
-		int n = td_horde_wave_zombies(h_wave);
+		int n = h_ball_now > 0 ? 0 : td_horde_wave_zombies(h_wave);
 		int nc = td_horde_wave_points(h_wave);
 		int ranks = 0, i;
 		if(h_cfg.spawn_named) {
@@ -1495,8 +1499,16 @@ static void h_place_wave(double now) {
 static void h_begin_wave(double now) {
 	++h_wave;
 	h_phase = TD_HORDE_WAVE;
+	/* take the boss count set for this wave, then clear it for
+	   the next one */
+	h_ball_now = h_ball_next;
+	h_ball_next = 0;
 	h_net_fired = 0;
-	h_deadline = h_cfg.wave_safety_seconds > 0.0 ? now + h_cfg.wave_safety_seconds : -1.0;
+	/* a boss wave loads no net: it ends when the last boss
+	   dies, or on /clearwave, never on the clock */
+	h_deadline = h_ball_now > 0 ? -1.0
+	    : (h_cfg.wave_safety_seconds > 0.0
+	           ? now + h_cfg.wave_safety_seconds : -1.0);
 	h_place_wave(now);
 }
 
@@ -1576,6 +1588,7 @@ void td_horde_clear_wave(double now) {
 	h_core_hp = h_cfg.core_hp;
 	h_net_fired = 0;
 	h_deadline = -1.0;
+	h_ball_now = 0;
 	if(h_phase == TD_HORDE_DEFEAT) {
 		h_phase = TD_HORDE_INTERMISSION;
 		h_phase_until = now + h_cfg.intermission_seconds;
@@ -1712,11 +1725,29 @@ int td_horde_placed(void) {
 }
 
 int td_horde_wave_cleared(void) {
-	return h_pending_n == 0 && h_up <= 0;
+	return h_pending_n == 0 && h_up <= 0 && h_hold <= 0;
 }
 
 int td_horde_safety_fired(void) {
 	return h_net_fired;
+}
+
+void td_horde_ball_wave_next(int balls) {
+	h_ball_next = balls;
+}
+
+void td_horde_balls_standing(int standing) {
+	h_hold = standing;
+}
+
+int td_horde_spawn_site(int corner, int* x, int* y) {
+	if(corner < 0 || corner >= TD_H_SITES)
+		return 0;
+	if(x)
+		*x = h_cfg.spawn_x[corner];
+	if(y)
+		*y = h_cfg.spawn_y[corner];
+	return 1;
 }
 
 double td_horde_phase_left(double now) {
@@ -1782,6 +1813,9 @@ int td_horde_start(const td_horde_config* cfg, td_horde_column_fn load, void* ct
 	h_pending_n = 0;
 	h_net_fired = 0;
 	h_deadline = -1.0;
+	h_ball_next = 0;
+	h_ball_now = 0;
+	h_hold = 0;
 	h_phase_until = 0.0; /* unarmed: the host's restart(now) arms the prep */
 	h_field_at = 0.0;
 	h_on = 1;
@@ -1828,6 +1862,9 @@ void td_horde_restart(double now) {
 	h_pending_n = 0;
 	h_net_fired = 0;
 	h_deadline = -1.0;
+	h_ball_next = 0;
+	h_ball_now = 0;
+	h_hold = 0;
 	h_phase_until = now + h_cfg.prep_seconds;
 	h_recompute();
 }
