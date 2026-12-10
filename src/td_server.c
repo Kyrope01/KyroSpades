@@ -114,6 +114,65 @@
 #define TD_PACKET_CRUSH_KICK_ID 40 /* the client's own word for the bite's kick */
 #define TD_OUTFIT_ZOMBIE 64
 
+/* The specials of the horde, the source's own stand: one brute a
+   kind, its face the outfit number the client draws it by, its fall
+   paying its bounty above the grunt rate, the wave it first stands
+   on, and the plan that grows it - a percentile a chance kind rolls
+   a place a wave, a count kind standing one on its first wave and
+   climbing from its grow wave. The boomer owns no place in the
+   plan: it walks only the rounds its tuning gives it whole. The
+   tank wears the plain Zombie set as a placeholder, until its own
+   model stands. */
+enum {
+	TD_SPECIAL_SPITTER,
+	TD_SPECIAL_TANK,
+	TD_SPECIAL_HEALER,
+	TD_SPECIAL_LEAPER,
+	TD_SPECIAL_BREAKER,
+	TD_SPECIAL_BOOMER,
+	TD_SPECIAL_COUNT
+};
+typedef struct {
+	const char* name;
+	int outfit;
+	int bounty;
+	int first_wave;
+	int chance;
+	int chance_grow;
+	int rolls_wave;
+	int rolls_every;
+	int every_wave;
+	int grow_wave;
+	int grow_every;
+	int grows_to;
+	int keeps;
+} td_special_tuning;
+static const td_special_tuning td_specials[TD_SPECIAL_COUNT] = {
+	{"Spitter", 65, 5, 3, 0, 0, 0, 0, 0, 4, 1, 0, 100},
+	{"Tank", 69, 10, 3, 0, 0, 0, 0, 0, 3, 1, 0, 20},
+	{"Healer", 67, 8, 10, 0, 0, 0, 0, 0, 10, 3, 0, 100},
+	{"Leaper", 66, 6, 7, 40, 4, 10, 3, 0, 0, 0, 0, 100},
+	{"Breaker", 68, 7, 8, 60, 0, 0, 0, 0, 0, 0, 0, 100},
+	{"Boomer", 70, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+};
+/* The breath of the Spitter, the tuning the source stands: how often
+   a spit may leave it, the span it picks its person from and the
+   floor inside it no arc owes its target, the pace the arc rides at,
+   and the stand it keeps - the acid works from its own ground, and
+   a landing more than a breath's reach afoot of its aim reports a
+   wall on the way, and the stand is worth nothing until the walker
+   has moved to a line the acid can fly again. */
+#define TD_SPIT_EVERY 2.5
+#define TD_SPIT_RANGE 30
+#define TD_SPIT_MIN 3
+#define TD_SPIT_SPEED 10.0f
+#define TD_SPIT_OFF_SHUT 3.0f
+#define TD_SPIT_HOLD 30.0f
+/* The specials a wave stands queue here, one or more brutes taking
+   the due treads of the wave beside the grunts; the wave's own size
+   is the ceiling the queue never needs past. */
+#define TD_SPECIAL_DUE_MAX TD_H_MAX_ZOMBIES
+
 /* The kill types and the tools, the wire's own words. */
 #define TD_KILL_WEAPON 0
 #define TD_KILL_HEADSHOT 1
@@ -322,6 +381,13 @@ typedef struct {
 	td_physics_input input;
 	int ahead_id;      /* the one it follows, -1 the head of its line */
 	int spawn_corner;  /* the front it rose on, -1 a rover */
+	int special;       /* the brute it is, -1 the plain tread */
+	int off_ledger;    /* stood by a hand: the wave keeps no count of it */
+	int outfit;        /* the face the wire knows it by, 0 the plain Zombie */
+	int bounty;        /* Zedcreds above the grunt rate its fall pays */
+	double next_spit;  /* the spitter's clock: when its next breath may leave */
+	int spit_warned;   /* the plume lit for the spit about to fly */
+	float spit_off;    /* how far the last breath fell from its aim */
 	unsigned net_input;
 	int swing_shown;
 	double swing_until;
@@ -1593,14 +1659,14 @@ static td_zombie* td_zombie_slot(void) {
    outfits, the plain Zombie the aosprotocol's fourteenth theme
    numbers 64 - the client draws ZombieGrunt1 to 3 by player id, so a
    horde has three faces. */
-static void td_dress_zombie(int id) {
-	unsigned char outfit[4];
-	outfit[0] = TD_PACKET_SETOUTFIT_ID;
-	outfit[1] = 0; /* Set Outfit */
-	outfit[2] = (unsigned char)id;
-	outfit[3] = TD_OUTFIT_ZOMBIE;
+static void td_dress_zombie(int id, int outfit) {
+	unsigned char outfit_buf[4];
+	outfit_buf[0] = TD_PACKET_SETOUTFIT_ID;
+	outfit_buf[1] = 0; /* Set Outfit */
+	outfit_buf[2] = (unsigned char)id;
+	outfit_buf[3] = (unsigned char)(outfit ? outfit : TD_OUTFIT_ZOMBIE);
 	if(td_ext_outfit)
-		td_send_raw(outfit, sizeof(outfit));
+		td_send_raw(outfit_buf, sizeof(outfit_buf));
 }
 
 /* The walker's rise: the wire's own whole word - the CreatePlayer
@@ -1608,10 +1674,16 @@ static void td_dress_zombie(int id) {
    are drawn by, its face for the clients that know faces - and the
    body the physics seats where the wave placed it. Its line: the
    tail of its corner, single file the source keeps. */
-static void td_spawn_zombie(const td_horde_spawn_at* at) {
-	unsigned char create[1 + 3 + 12 + 7];
+static void td_spawn_zombie(const td_horde_spawn_at* at, int special,
+                            int off_ledger) {
+	unsigned char create[1 + 3 + 12 + 16];
 	unsigned char tool[3];
 	td_zombie* z = td_zombie_slot();
+	const td_special_tuning* st =
+		(special >= 0 && special < TD_SPECIAL_COUNT)
+		? &td_specials[special] : NULL;
+	const char* name = st ? st->name : "Zombie";
+	size_t name_n = strlen(name);
 	size_t pos = 0;
 	td_zombie* tail = NULL;
 	float x = (float)at->x + 0.5F;
@@ -1625,6 +1697,10 @@ static void td_spawn_zombie(const td_horde_spawn_at* at) {
 	z->alive = 1;
 	z->hp = 100;
 	z->id = TD_ZOMBIE_ID_FIRST + (int)(z - td_zombies);
+	z->special = st ? special : -1;
+	z->off_ledger = off_ledger ? 1 : 0;
+	z->outfit = st ? st->outfit : 0;
+	z->bounty = st ? st->bounty : 0;
 	z->spawn_corner = at->corner >= 0 ? at->corner : -1;
 	if(z->spawn_corner >= 0 && z->spawn_corner < TD_H_SITES) {
 		if(td_pack_tail[z->spawn_corner] >= 0) {
@@ -1662,8 +1738,8 @@ static void td_spawn_zombie(const td_horde_spawn_at* at) {
 	create[pos++] = 1; /* the horde's own team */
 	td_put_vec3(create + pos, x, y, zpos);
 	pos += 12;
-	memcpy(create + pos, "Zombie", 6);
-	pos += 6;
+	memcpy(create + pos, name, name_n);
+	pos += name_n;
 	create[pos++] = 0;
 	td_send_raw(create, pos);
 
@@ -1672,7 +1748,7 @@ static void td_spawn_zombie(const td_horde_spawn_at* at) {
 	tool[2] = TD_TOOL_SPADE;
 	td_send_raw(tool, sizeof(tool));
 
-	td_dress_zombie(z->id);
+	td_dress_zombie(z->id, z->outfit);
 	td_flush();
 }
 
@@ -1698,11 +1774,12 @@ static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type) {
 	double delay = 2.0;
 	if(!z->used || !z->alive)
 		return;
-	td_horde_on_zombie_killed();
+	if(!z->off_ledger)
+		td_horde_on_zombie_killed();
 	/* a walker down pays its bounty to the hand that felled it, and
 	   nothing to a fall of its own */
 	if(killer_id >= 0)
-		td_zc += TD_STORE_PER_KILL;
+		td_zc += TD_STORE_PER_KILL + z->bounty;
 	{
 		const int fallen_ahead = z->ahead_id;
 		for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
@@ -2416,6 +2493,44 @@ static void td_zombie_bite(td_zombie* p) {
 /* the steer: the walk of the walking dead                              */
 /* ------------------------------------------------------------------ */
 
+/* The person the stand names: the nearest living one, host or guest,
+   their place in the world and their distance out flat. The band the
+   caller asks of them, none stands further than it. */
+static int td_spitter_nearest(const td_zombie* z, float* pos, float* od,
+                              float max_d) {
+	int found = 0;
+	int seat;
+	if(td_player.spawned && td_player.alive) {
+		const float dx = td_player.body.pos.x - z->body.pos.x;
+		const float dy = td_player.body.pos.y - z->body.pos.y;
+		const float d = sqrtf(dx * dx + dy * dy);
+		if(d <= max_d) {
+			found = 1;
+			pos[0] = td_player.body.pos.x;
+			pos[1] = td_player.body.pos.y;
+			pos[2] = td_player.body.pos.z;
+			*od = d;
+		}
+	}
+	for(seat = 1; seat < TD_COOP_MAX; ++seat) {
+		float dx, dy, d;
+		if(!td_seats[seat] || !td_seat_alive[seat]
+		   || !td_seat_pos_known[seat])
+			continue;
+		dx = td_seat_pos[seat][0] - z->body.pos.x;
+		dy = td_seat_pos[seat][1] - z->body.pos.y;
+		d = sqrtf(dx * dx + dy * dy);
+		if(d <= max_d && (!found || d < *od)) {
+			found = 1;
+			pos[0] = td_seat_pos[seat][0];
+			pos[1] = td_seat_pos[seat][1];
+			pos[2] = td_seat_pos[seat][2];
+			*od = d;
+		}
+	}
+	return found;
+}
+
 /* One walker's mind for one tick, the source's own steer with the
    brute minds left for their own stone: the prints of the heels, the
    pack's single file, the strayed read, the unstick's clocks, the
@@ -2504,6 +2619,30 @@ static void td_steer_zombie(td_zombie* p) {
 			p->input.mf = 1;
 		}
 		return;
+	}
+
+	/* The stand of the spitter: the acid works from its own ground,
+	   and while a person stands inside the band and the last line
+	   flew true, the walker keeps the distance it was made to keep -
+	   a plain walk back out to the edge the band draws, the arc and
+	   the pool the only weapons this brute carries. A breath the
+	   walls shut out (a landing past the reach a clean line owes)
+	   hands the walker back to the road, for a stand without a line
+	   in flight holds nothing. The pack's own road it walks beside
+	   this stand, until the hunt's own stone lands. */
+	if(p->special == TD_SPECIAL_SPITTER
+	   && p->spit_off <= TD_SPIT_OFF_SHUT) {
+		float pos[3];
+		float d;
+		if(td_spitter_nearest(p, pos, &d, TD_SPIT_HOLD)
+		   && d > 1e-3F && d < TD_SPIT_HOLD) {
+			p->body.ori.x = (p->body.pos.x - pos[0]) / d;
+			p->body.ori.y = (p->body.pos.y - pos[1]) / d;
+			p->body.ori.z = 0.0F;
+			p->input.mf = 1;
+			p->input.sprint = 0;
+			return;
+		}
 	}
 
 	ahead = p->ahead_id >= 0 ? td_zombie_by_id(p->ahead_id) : NULL;
@@ -4387,6 +4526,265 @@ static void td_boss_spit(const float* from, const float* aim) {
 	td_put_vec3(buf + 6, start[0], start[1], start[2]);
 	td_put_vec3(buf + 18, vel[0], vel[1], vel[2]);
 	td_send_raw(buf, sizeof(buf));
+}
+
+/* The spitter's own arc: no hide to clear, the breath leaves the
+   head itself, and the flight is the source's own - solved onto the
+   ground the aim stands on, the pace the tuning rides at, a wall met
+   along the way taking the landing where it stands, and a flight
+   that met no world at all served the top of the solid under it,
+   for no pool holds in the open sky. The reading written home is
+   the landing's own fall from the aim it was owed. */
+static void td_spitter_arc(const float* from, const float* aim,
+                           float* at_pos, float* vel, float* rode,
+                           float* off) {
+	const float pace = TD_SPIT_SPEED > 1.0f ? TD_SPIT_SPEED : 1.0f;
+	const int depth = td_world_valid ? td_world_d : 64;
+	float av[3];
+	float flight;
+	float dx, dy, d;
+	int touched = 0;
+	int tick;
+	dx = aim[0] - from[0];
+	dy = aim[1] - from[1];
+	d = sqrtf(dx * dx + dy * dy);
+	flight = d / pace;
+	if(flight < TD_BOSS_SPIT_MIN_FLIGHT)
+		flight = TD_BOSS_SPIT_MIN_FLIGHT;
+	if(flight > TD_BOSS_SPIT_MAX_FLIGHT)
+		flight = TD_BOSS_SPIT_MAX_FLIGHT;
+	vel[0] = (aim[0] - from[0]) / (flight * TD_BOSS_NADE_UNITS);
+	vel[1] = (aim[1] - from[1]) / (flight * TD_BOSS_NADE_UNITS);
+	vel[2] = (aim[2] - from[2]) / (flight * TD_BOSS_NADE_UNITS) - 0.5f * flight;
+	at_pos[0] = from[0];
+	at_pos[1] = from[1];
+	at_pos[2] = from[2];
+	av[0] = vel[0];
+	av[1] = vel[1];
+	av[2] = vel[2];
+	*rode = flight;
+	for(tick = 1; tick <= 240; ++tick) {
+		const float left = flight - (float)(tick - 1) * TD_BOSS_NADE_TICK;
+		float last[3];
+		if(left <= 0.0f)
+			break;
+		last[0] = at_pos[0];
+		last[1] = at_pos[1];
+		last[2] = at_pos[2];
+		av[2] += TD_BOSS_NADE_TICK;
+		at_pos[0] += av[0] * TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+		at_pos[1] += av[1] * TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+		at_pos[2] += av[2] * TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+		if(td_horde_solid((int)floorf(at_pos[0]), (int)floorf(at_pos[1]),
+		                  (int)floorf(at_pos[2]))) {
+			at_pos[0] = last[0];
+			at_pos[1] = last[1];
+			at_pos[2] = last[2];
+			*rode = (float)tick * TD_BOSS_NADE_TICK;
+			touched = 1;
+			break;
+		}
+	}
+	if(!touched) {
+		/* a flight that met no world was aimed at a body mid leap:
+		   the column under it answers and the top of its solid
+		   takes the landing the arc just missed by a stride */
+		const int gx = (int)floorf(at_pos[0]);
+		const int gy = (int)floorf(at_pos[1]);
+		int gz = (int)floorf(at_pos[2]) + 1;
+		while(gz < depth && !td_horde_solid(gx, gy, gz))
+			++gz;
+		if(gz < depth)
+			at_pos[2] = (float)gz;
+	}
+	{
+		const float ox = at_pos[0] - aim[0];
+		const float oy = at_pos[1] - aim[1];
+		const float oz = at_pos[2] - aim[2];
+		*off = sqrtf(ox * ox + oy * oy + oz * oz);
+	}
+}
+
+/* The breath of the spitter: one person picked from the band each
+   bell, the plume a second before the bolt flies, and the arc and
+   the pool the only weapons it carries. The aim is the ground the
+   person stands on, not the head the ring reads - a burst solved
+   onto the head pops in the open air beside them, and the pool
+   paints nothing. The clock ran out with nobody in the band: the
+   breath it owed keeps its plume unlit, and the warning is rearmed
+   that the window to come lights its own. */
+static void td_spitter_tick(td_zombie* z) {
+	const double now = td_world_time;
+	float aim[3];
+	float src[3];
+	float at_pos[3];
+	float vel[3];
+	float rode;
+	float off;
+	float pos[3];
+	float d;
+
+	if(z->special != TD_SPECIAL_SPITTER)
+		return;
+	/* a second before the breath blows: bright green particles off
+	   the head, that a spit about to fly is announced before it
+	   leaves. Only a person in the band lights it. */
+	if(!z->spit_warned && now >= z->next_spit - 1.0
+	   && now < z->next_spit
+	   && td_spitter_nearest(z, pos, &d, (float)TD_SPIT_RANGE)
+	   && d >= (float)TD_SPIT_MIN) {
+		float at[3];
+		z->spit_warned = 1;
+		at[0] = z->body.pos.x;
+		at[1] = z->body.pos.y;
+		at[2] = z->body.pos.z + 0.5f;
+		td_boss_smoke(0, SMOKE_STYLE_SPRAY, at, 1,
+		              0x00, 0xFF, 0x00, 0xFF, 10, 3);
+	}
+	if(now < z->next_spit)
+		return;
+	if(!td_spitter_nearest(z, pos, &d, (float)TD_SPIT_RANGE)
+	   || d < (float)TD_SPIT_MIN) {
+		z->spit_warned = 0;
+		return;
+	}
+	/* the arc is owed the ground the person stands on, not the head
+	   the ring reads: a burst solved onto the head pops in the open
+	   air beside them, and the pool paints nothing. The source reads
+	   the place a half second back; this port owes no history and
+	   reads the place as it stands. */
+	aim[0] = pos[0];
+	aim[1] = pos[1];
+	aim[2] = (float)((int)floorf(pos[2] + 2.25f) + 1.5f);
+	src[0] = z->body.pos.x;
+	src[1] = z->body.pos.y;
+	src[2] = z->body.pos.z + 0.4f;
+	td_spitter_arc(src, aim, at_pos, vel, &rode, &off);
+	z->spit_off = off;
+	/* the client flies the fuse; the server books the landing the
+	   burst owes it, the whole pool the paint lays at it */
+	td_acid_spit_book(at_pos, now + (double)rode);
+	{
+		unsigned char buf[1 + 1 + 4 + 12 + 12];
+		buf[0] = PACKET_GRENADE_ID;
+		buf[1] = TD_BOSS_BOLT_THROWER; /* a face no slot holds: the
+		                                 client draws the spitball */
+		td_put_f32le(buf + 2, rode);
+		td_put_vec3(buf + 6, src[0], src[1], src[2]);
+		td_put_vec3(buf + 18, vel[0], vel[1], vel[2]);
+		td_send_raw(buf, sizeof(buf));
+	}
+	z->next_spit = now + TD_SPIT_EVERY;
+	z->spit_warned = 0;
+}
+
+/* A brute placed by a person, not by the wave: it walks and bites
+   all the same, yet the wave keeps its ledger without it. Spawned
+   where the waves spawn - a site drawn of the pool at random, its
+   own floor first and one of its square around, then the next site
+   of the pool the same way, until a floor the stand accepts. That
+   floor is the one the wave stands its walkers on - never a perch
+   over it, never a room under. A testing tool first: names the
+   kinds when the word names none. */
+static void td_brute_command(int seat, const char* line) {
+	char word[16];
+	const char* rest = line + 6;
+	int kind = -1;
+	int k;
+
+	while(*rest == ' ' || *rest == '\t')
+		++rest;
+	for(k = 0; k < 15 && rest[k]; ++k)
+		word[k] = rest[k];
+	while(k > 0 && (word[k - 1] == ' ' || word[k - 1] == '\t'))
+		--k;
+	word[k] = 0;
+	for(k = 0; k < TD_SPECIAL_COUNT; ++k) {
+		const td_special_tuning* s = &td_specials[k];
+		char lowered[16];
+		int c;
+		for(c = 0; s->name[c] && c < 15; ++c)
+			lowered[c] = (s->name[c] >= 'A' && s->name[c] <= 'Z')
+				? (char)(s->name[c] - 'A' + 'a') : s->name[c];
+		lowered[c] = 0;
+		if(strcmp(word, lowered) == 0)
+			kind = k;
+	}
+	if(kind < 0) {
+		char text[96];
+		int n = 0;
+		n += snprintf(text + n, sizeof(text) - (size_t)n, "usage: /brute <");
+		for(k = 0; k < TD_SPECIAL_COUNT; ++k) {
+			const td_special_tuning* s = &td_specials[k];
+			char lowered[16];
+			int c;
+			for(c = 0; s->name[c] && c < 15; ++c)
+				lowered[c] = (s->name[c] >= 'A' && s->name[c] <= 'Z')
+					? (char)(s->name[c] - 'A' + 'a') : s->name[c];
+			lowered[c] = 0;
+			n += snprintf(text + n, sizeof(text) - (size_t)n, "%s%s",
+			              k ? (k + 1 < TD_SPECIAL_COUNT ? ", " : " or ")
+			                : "",
+			              lowered);
+		}
+		snprintf(text + n, sizeof(text) - (size_t)n, ">");
+		td_send_seat_chat(seat, text);
+		return;
+	}
+	if(!td_horde_running()) {
+		td_send_seat_chat(seat, "The waves alone stand a brute.");
+		return;
+	}
+	{
+		const int pool = td_horde_spawn_pool();
+		const unsigned base = pool > 0 ? td_rng() % (unsigned)pool : 0u;
+		int sx = 0, sy = 0, sz = -1;
+		int j;
+		for(j = 0; j < pool && sz < 0; ++j) {
+			const int corner = td_horde_ranked_corner(
+				(int)((base + (unsigned)j) % (unsigned)pool));
+			int x0 = -1, y0 = -1;
+			int dx, dy;
+			if(!td_horde_corner_anchor(corner, &x0, &y0)
+			   && !td_horde_spawn_site(corner, &x0, &y0))
+				continue;   /* neither door nor corner */
+			for(dx = -2; dx <= 2 && sz < 0; ++dx)
+				for(dy = -2; dy <= 2; ++dy) {
+					const int f = td_horde_stand_floor(x0 + dx, y0 + dy);
+					if(f >= 0) {
+						sx = x0 + dx;
+						sy = y0 + dy;
+						sz = f;
+						break;
+					}
+				}
+		}
+		if(sz < 0) {
+			td_send_seat_chat(seat, "No wave site stands a floor.");
+			return;
+		}
+		{
+			td_horde_spawn_at at;
+			char text[96];
+			char lowered[16];
+			int c;
+			at.x = sx;
+			at.y = sy;
+			at.z = sz;
+			at.at = td_world_time;
+			at.corner = -1;
+			td_spawn_zombie(&at, kind, 1);
+			for(c = 0; td_specials[kind].name[c] && c < 15; ++c)
+				lowered[c] = (td_specials[kind].name[c] >= 'A'
+				              && td_specials[kind].name[c] <= 'Z')
+					? (char)(td_specials[kind].name[c] - 'A' + 'a')
+					: td_specials[kind].name[c];
+			lowered[c] = 0;
+			snprintf(text, sizeof(text), "The %s stands with the waves.",
+			         lowered);
+			td_send_seat_chat(seat, text);
+		}
+	}
 }
 
 /* One head the fury threw, booked at the landing its wick arms: the
@@ -6573,6 +6971,72 @@ static int td_boss_standing(void) {
 	return n;
 }
 
+/* The specials a wave stands, drawn at its start from the tuning
+   tables: one or more brutes queue here and take the due treads of
+   the wave, one by one, beside the grunts. Only the kinds whose own
+   stone has landed join the plan - each brute flips its kind on as
+   its stone stands - so a wave never walks a mind the port owes
+   nothing to yet. */
+static int td_special_due[TD_SPECIAL_DUE_MAX];
+static int td_special_due_n = 0;
+static const int td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 0, 0, 0};
+
+/* The plan itself, the source's own arithmetic: the chance kinds roll
+   a percentile a place a wave, the percentile itself climbing a notch
+   a wave, and the rolls growing by the tuning; the count kinds stand
+   one on their first wave and each every_wave after it, and every
+   wave from the grow_wave on, one more standing each grow_every,
+   held at the cap the tuning says, when it says one at all. A wave
+   that cannot walk holds no brutes. */
+static void td_plan_specials(void) {
+	const int wave = td_horde_wave();
+	int k;
+	td_special_due_n = 0;
+	if(td_horde_placed() == 0)
+		return;   /* no way in: a wave that cannot walk holds no brutes */
+	for(k = 0; k < TD_SPECIAL_COUNT; ++k) {
+		const td_special_tuning* s = &td_specials[k];
+		int want = 0;
+		if(!td_special_live[k])
+			continue;
+		if(k == TD_SPECIAL_BOOMER)
+			continue;   /* it comes with its own rounds, never a plan */
+		if(wave < s->first_wave)
+			continue;
+		if(s->chance > 0) {
+			int pct = s->chance + s->chance_grow * (wave - s->first_wave);
+			int rolls = 1;
+			int roll;
+			if(pct > 100)
+				pct = 100; /* the percentile climbs no past the hundred */
+			if(s->rolls_wave > 0 && s->rolls_every > 0
+			   && wave >= s->rolls_wave)
+				rolls = 2 + (wave - s->rolls_wave) / s->rolls_every;
+			for(roll = 0; roll < rolls; ++roll)
+				if((int)(td_rng() % 100u) < pct)
+					++want;
+		} else {
+			const int stands = (s->grow_wave > 0 && wave >= s->grow_wave)
+				|| s->every_wave <= 0
+				|| (wave - s->first_wave) % s->every_wave == 0;
+			if(stands) {
+				want = 1;
+				if(s->grow_wave > 0 && wave >= s->grow_wave
+				   && s->grow_every > 0) {
+					/* the climb counts its steps from the wave the
+					   growth itself begins, and a grows_to of zero
+					   says the climb never tops out */
+					want = 1 + (wave - s->grow_wave) / s->grow_every;
+					if(s->grows_to > 0 && want > s->grows_to)
+						want = s->grows_to;
+				}
+			}
+		}
+		for(int j = 0; j < want && td_special_due_n < TD_SPECIAL_DUE_MAX; ++j)
+			td_special_due[td_special_due_n++] = k;
+	}
+}
+
 static void td_horde_host_tick(void) {
 	const double now = td_world_time;
 	td_horde_spawn_at due[TD_H_MAX_ZOMBIES];
@@ -6647,6 +7111,7 @@ static void td_horde_host_tick(void) {
 								   of them stands on it */
 								snprintf(text, sizeof(text), "Wave %d: no way in the walk can take", td_horde_wave());
 							} else {
+								td_plan_specials();
 								snprintf(text, sizeof(text), "Wave %d: %d zombies coming", td_horde_wave(), td_horde_placed());
 							}
 						}
@@ -6723,8 +7188,33 @@ static void td_horde_host_tick(void) {
 	{
 		int n;
 		while((n = td_horde_take_due(due, TD_H_MAX_ZOMBIES, now)) > 0) {
-			for(int k = 0; k < n; ++k)
-				td_spawn_zombie(&due[k]);
+			for(int k = 0; k < n; ++k) {
+				/* a brute of the queue stands for a grunt: it takes
+				   this tread itself, the place a grunt was to walk -
+				   a walker of the wave either way, and never a wave
+				   grown fat by its own specials. The healer alone
+				   waits a heel: when the tread leads a corner's line
+				   it stands for a grunt instead, for the road keeps
+				   its own guide, and the healer joins the pack its
+				   shadow finds. */
+				if(td_special_due_n > 0) {
+					const int kind = td_special_due[0];
+					const int corner = due[k].corner;
+					const int lead = corner >= 0
+						&& td_pack_tail[corner] < 0;
+					if(kind == TD_SPECIAL_HEALER && lead) {
+						td_spawn_zombie(&due[k], -1, 0);
+					} else {
+						int j;
+						td_spawn_zombie(&due[k], kind, 0);
+						--td_special_due_n;
+						for(j = 0; j < td_special_due_n; ++j)
+							td_special_due[j] = td_special_due[j + 1];
+					}
+				} else {
+					td_spawn_zombie(&due[k], -1, 0);
+				}
+			}
 		}
 	}
 	td_free_dead_zombies();
@@ -6801,6 +7291,7 @@ static void td_world_tick(void) {
 		if(!z->used || !z->alive)
 			continue;
 		td_steer_zombie(z);
+		td_spitter_tick(z);
 		/* what a player's own client would tell everybody, the horde
 		   tells for it: the clients animate its walk by it */
 		{
@@ -7607,9 +8098,11 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			else if((n == 3 && memcmp(line, "/va", 3) == 0)
 			        || (n == 11 && memcmp(line, "/mapadvance", 11) == 0))
 				td_map_advance_command(seat);
+			else if(n >= 6 && memcmp(line, "/brute", 6) == 0)
+				td_brute_command(seat, line);
 			else if(line[0] == '/')
 				td_send_seat_chat(seat,
-					"Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty, /kill, /core, /va");
+					"Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty, /kill, /core, /va, /brute");
 			else
 				td_relay_others(seat, data, len);
 			td_flush();
@@ -7721,7 +8214,10 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 							outfit[0] = TD_PACKET_SETOUTFIT_ID;
 							outfit[1] = 0; /* Set Outfit */
 							outfit[2] = (unsigned char)td_zombies[k].id;
-							outfit[3] = TD_OUTFIT_ZOMBIE;
+							if(td_zombies[k].outfit)
+								outfit[3] = (unsigned char)td_zombies[k].outfit;
+							else
+								outfit[3] = TD_OUTFIT_ZOMBIE;
 							td_send_seat(seat, outfit, sizeof(outfit));
 						}
 				}
@@ -7984,8 +8480,10 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			else if((n == 3 && memcmp(line, "/va", 3) == 0)
 			        || (n == 11 && memcmp(line, "/mapadvance", 11) == 0))
 				td_map_advance_command(0);
+			else if(n >= 6 && memcmp(line, "/brute", 6) == 0)
+				td_brute_command(0, line);
 			else if(line[0] == '/')
-				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty, /kill, /core, /va");
+				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty, /kill, /core, /va, /brute");
 			else
 				/* plain talk rides on to the rest of the table */
 				td_relay_others(seat, data, len);
@@ -8431,6 +8929,7 @@ void td_server_stop(void) {
 	td_player_grenades = 3;
 	td_player_blocks = 50;
 	td_difficulty = TD_DIFFICULTY_NORMAL; /* the stand resets with the world */
+	td_special_due_n = 0; /* the plan the world owed closes with it */
 	{
 		int s;
 		memset(td_seat_zc, 0, sizeof(td_seat_zc));

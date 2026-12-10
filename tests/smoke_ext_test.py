@@ -4478,7 +4478,7 @@ assert td_c42.count('static void td_kill_command(int seat) {') == 1
 assert td_c42.count('td_kill_player(-1, TD_KILL_FALL);') == 2
 assert td_c42.count('memcmp(line, "/kill", 5) == 0') == 2
 assert td_c42.count('memcmp(line, "/core", 5) == 0') == 2
-assert td_c42.count(', /difficulty, /kill, /core, /va");') == 2
+assert td_c42.count(', /difficulty, /kill, /core, /va, /brute");') == 2
 assert td_c42.count('td_kill_command(seat);') == 1
 assert td_c42.count('td_kill_command(0);') == 1
 assert td_c42.count('static int td_core_land(int x, int y) {') == 1
@@ -4520,7 +4520,7 @@ assert td_c43.count('memcmp(line, "/va", 3) == 0') == 2
 assert td_c43.count('memcmp(line, "/mapadvance", 11) == 0') == 2
 assert td_c43.count('td_map_advance_command(seat);') == 1
 assert td_c43.count('td_map_advance_command(0);') == 1
-assert td_c43.count(', /difficulty, /kill, /core, /va");') == 2
+assert td_c43.count(', /difficulty, /kill, /core, /va, /brute");') == 2
 assert td_c43_hud.count('static const char* towerdefense_map_advance_next(void) {') == 1
 assert td_c43_hud.count('td_server_set_map_advance_hook(towerdefense_map_advance_next);') == 1
 assert td_c43_hud.count('towerdefense_selected = idx + 1;') == 1
@@ -4533,3 +4533,84 @@ assert td_c43.index('static const char* (*td_map_advance_hook)(void);') < td_c43
 assert td_c43_hud.index('towerdefense_map_advance_next(void) {') < td_c43_hud.index('static void hud_towerdefense_init')
 
 print('Map advance word pins passed')
+
+
+td_c44 = (root / 'src/td_server.c').read_text()
+td_c44_horde = (root / 'src/td_horde.c').read_text()
+td_c44_horde_h = (root / 'src/td_horde.h').read_text()
+# the specials' own stand, the source's six tuning rows verbatim
+assert td_c44.count('TD_SPECIAL_SPITTER,') == 1
+assert td_c44.count('TD_SPECIAL_COUNT') >= 3
+assert td_c44.count('{"Spitter", 65, 5, 3, 0, 0, 0, 0, 0, 4, 1, 0, 100},') == 1
+assert td_c44.count('{"Tank", 69, 10, 3, 0, 0, 0, 0, 0, 3, 1, 0, 20},') == 1
+assert td_c44.count('{"Healer", 67, 8, 10, 0, 0, 0, 0, 0, 10, 3, 0, 100},') == 1
+assert td_c44.count('{"Leaper", 66, 6, 7, 40, 4, 10, 3, 0, 0, 0, 0, 100},') == 1
+assert td_c44.count('{"Breaker", 68, 7, 8, 60, 0, 0, 0, 0, 0, 0, 0, 100},') == 1
+assert td_c44.count('{"Boomer", 70, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},') == 1
+# the spitter's breath, the tuning the source stands
+assert td_c44.count('#define TD_SPIT_EVERY 2.5') == 1
+assert td_c44.count('#define TD_SPIT_RANGE 30') == 1
+assert td_c44.count('#define TD_SPIT_MIN 3') == 1
+assert td_c44.count('#define TD_SPIT_SPEED 10.0f') == 1
+assert td_c44.count('#define TD_SPIT_OFF_SHUT 3.0f') == 1
+assert td_c44.count('#define TD_SPIT_HOLD 30.0f') == 1
+# the plan: the queue, the live kinds (the spitter's stone alone landed),
+# the arithmetic, and the call at the wave's own word
+assert td_c44.count('static int td_special_due[TD_SPECIAL_DUE_MAX];') == 1
+assert td_c44.count('static int td_special_due_n = 0;') == 1
+assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 0, 0, 0}') == 1
+assert td_c44.count('static void td_plan_specials(void) {') == 1
+assert td_c44.count('td_plan_specials();') == 1
+assert td_c44.count('k == TD_SPECIAL_BOOMER') == 1
+assert td_c44.count('td_special_due_n < TD_SPECIAL_DUE_MAX') == 1
+assert td_c44.index('static void td_plan_specials(void) {') < td_c44.index('td_plan_specials();')
+# the brute wears its own face, pays its own bounty, and a hand-placed
+# one moves no count of the wave's ledger
+assert td_c44.count('td_dress_zombie(int id, int outfit)') == 1
+assert td_c44.count('z->special = st ? special : -1;') == 1
+assert td_c44.count('z->off_ledger = off_ledger ? 1 : 0;') == 1
+assert td_c44.count('z->outfit = st ? st->outfit : 0;') == 1
+assert td_c44.count('z->bounty = st ? st->bounty : 0;') == 1
+assert td_c44.count('if(!z->off_ledger)') == 1
+assert td_c44.count('td_horde_on_zombie_killed();') >= 1
+assert td_c44.count('TD_STORE_PER_KILL + z->bounty;') == 1
+# a latecomer sees the true faces of the wave in progress
+assert td_c44.count('td_zombies[k].outfit') == 2
+# the tread a brute stands for: the healer alone waits a heel
+assert td_c44.count('td_spawn_zombie(&due[k], kind, 0);') == 1
+assert td_c44.count('TD_SPECIAL_HEALER && lead') == 1
+# the spitter's own stand and breath
+assert td_c44.count('static int td_spitter_nearest') == 1
+assert td_c44.count('static void td_spitter_arc(') == 1
+assert td_c44.count('static void td_spitter_tick(td_zombie* z) {') == 1
+assert td_c44.count('td_spitter_tick(z);') == 1
+assert td_c44.count('p->spit_off <= TD_SPIT_OFF_SHUT') == 1
+assert td_c44.count('(p->body.pos.x - pos[0]) / d') == 1
+assert td_c44.count('(int)floorf(pos[2] + 2.25f) + 1.5f') == 1
+assert td_c44.count('td_acid_spit_book(at_pos, now + (double)rode)') == 1
+assert td_c44.count('the client draws the spitball') == 1
+assert td_c44.count('td_boss_smoke(0, SMOKE_STYLE_SPRAY, at, 1,') == 1
+assert td_c44.index('static int td_spitter_nearest') < td_c44.index('static void td_steer_zombie(td_zombie* p) {')
+assert td_c44.index('static void td_spitter_tick(td_zombie* z) {') < td_c44.index('td_spitter_tick(z);')
+# the word that stands a brute by hand, host and guest alike
+assert td_c44.count('static void td_brute_command(int seat, const char* line) {') == 1
+assert td_c44.count('usage: /brute <') == 1
+assert td_c44.count('The waves alone stand a brute.') == 1
+assert td_c44.count('No wave site stands a floor.') == 1
+assert td_c44.count('The %s stands with the waves.') == 1
+assert td_c44.count('memcmp(line, "/brute", 6) == 0') == 2
+assert td_c44.count('td_brute_command(seat, line);') == 1
+assert td_c44.count('td_brute_command(0, line);') == 1
+assert td_c44.count('td_spawn_zombie(&at, kind, 1);') == 1
+assert td_c44.count(', /va, /brute");') == 2
+assert td_c44.index('static void td_brute_command(int seat, const char* line) {') < td_c44.index('td_brute_command(seat, line);')
+# the stand the horde owes its floors and its pool
+assert td_c44_horde_h.count('int td_horde_spawn_pool(void);') == 1
+assert td_c44_horde_h.count('int td_horde_ranked_corner(int rank);') == 1
+assert td_c44_horde_h.count('int td_horde_corner_anchor(int corner, int* x, int* y);') == 1
+assert td_c44_horde_h.count('int td_horde_stand_floor(int x, int y);') == 1
+assert td_c44_horde.count('int td_horde_spawn_pool(void) {') == 1
+# the plan closes with the world it belonged to
+assert td_c44.count('td_special_due_n = 0;') == 3
+
+print('Spitter brute pins passed')
