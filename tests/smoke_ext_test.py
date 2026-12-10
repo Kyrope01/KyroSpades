@@ -4389,3 +4389,16 @@ assert 'void td_horde_balls_standing(int standing);' in td_c38_hh
 assert 'int td_horde_spawn_site(int corner, int* x, int* y);' in td_c38_hh
 
 print('Boss stone B pins passed')
+
+# td_c39: the boss purse scales to the heads the field holds
+td_c39 = (root / 'src/td_server.c').read_text()
+assert '#define TD_BOSS_HEAD_FACTOR 2.5' in td_c39
+assert td_c39.count('static int td_boss_field_heads(void) {') == 1
+assert td_c39.count('if(td_player.spawned && td_player.team != TD_TEAM_SPECTATOR)') >= 1
+assert td_c39.count('td_boss_field_heads();') == 1
+assert td_c39.count('if(td_seats[seat] && td_seat_team[seat] != TD_TEAM_SPECTATOR)') == 1
+assert td_c39.count('purse *= TD_BOSS_HEAD_FACTOR;') == 1
+assert td_c39.count('b->hp = b->hp_max = (int)(purse + 0.5);') == 1
+assert 'b->hp = b->hp_max = TD_BOSS_HP;' not in td_c39
+
+print('Boss headcount purse pins passed')

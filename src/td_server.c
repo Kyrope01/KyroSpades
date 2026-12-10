@@ -3337,6 +3337,7 @@ static void td_turret_tick(double now) {
 #define TD_BOSS_PIECES 54
 #define TD_BOSS_RADIUS 2.8f
 #define TD_BOSS_HP 8000
+#define TD_BOSS_HEAD_FACTOR 2.5
 #define TD_BOSS_PATH_SPEED 3.2f
 #define TD_BOSS_CHASE_SPEED 4.6f
 #define TD_BOSS_MELEE_SPEED 9.36f
@@ -4332,6 +4333,23 @@ static int td_boss_crush(const td_boss* b) {
 	return took;
 }
 
+/* The heads the field holds, as the ball's own purse reads them:
+   the host and every fellow sat on a playing team, the bench never
+   counted, the fallen still standing in the count - a ball a crowd
+   faces carries the crowd's own purse. */
+static int td_boss_field_heads(void) {
+	int heads = 0;
+	int seat;
+	if(td_player.spawned && td_player.team != TD_TEAM_SPECTATOR)
+		++heads;
+	for(seat = 1; seat < TD_COOP_MAX; ++seat)
+		if(td_seats[seat] && td_seat_team[seat] != TD_TEAM_SPECTATOR)
+			++heads;
+	if(heads < 1)
+		heads = 1;
+	return heads;
+}
+
 /* The ball's own composition: one exemplar of each outfit's six
    pieces, fifty-four in all, scattered over the sphere by area, the
    source's own seeded dice - every boss composes differently, and the
@@ -4367,7 +4385,18 @@ static void td_boss_spawn(const float* at) {
 	b->used = 1;
 	b->alive = 1;
 	b->id = id;
-	b->hp = b->hp_max = TD_BOSS_HP;
+	{
+		/* the purse the crowd asks: the base price, and the head
+	   factor folded in once for every further head the field holds
+	   - the wire told the ceiling its two bytes hold, the server
+	   keeps the whole purse in its own books */
+		double purse = (double)TD_BOSS_HP;
+		int heads = td_boss_field_heads();
+		int h;
+		for(h = 1; h < heads; ++h)
+			purse *= TD_BOSS_HEAD_FACTOR;
+		b->hp = b->hp_max = (int)(purse + 0.5);
+	}
 	b->avoid_side = 1; /* the flank taken first, flipped at each refusal */
 	b->pos[0] = at[0];
 	b->pos[1] = at[1];
