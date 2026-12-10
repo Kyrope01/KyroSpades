@@ -249,6 +249,14 @@ static const td_store_item td_store_catalog[TD_STORE_ITEMS] = {
 #define TD_TURRET_REFUND_PCT 70
 static const int td_turret_damage[3] = {2, 5, 5};
 static const double td_turret_interval[3] = {0.17, 0.17, 0.066};
+/* the stand's own levers, the /difficulty word's: the guns' bite and
+   the wave's pay, worn as asked - the tuning as written at normal */
+#define TD_DIFFICULTY_EASY_TURRET 1.4f
+#define TD_DIFFICULTY_EASY_WAVE 2.0f
+#define TD_DIFFICULTY_HARD_TURRET 0.8f
+#define TD_DIFFICULTY_HARD_WAVE 0.5f
+enum { TD_DIFFICULTY_NORMAL, TD_DIFFICULTY_EASY, TD_DIFFICULTY_HARD };
+static int td_difficulty = TD_DIFFICULTY_NORMAL;
 static const int td_turret_upgrade[2] = {10, 30};
 static const unsigned td_turret_colour[3] = {0x00BE00u, 0x008C00u, 0x005000u};
 
@@ -3303,7 +3311,7 @@ static void td_turret_tick(double now) {
 					unsigned char shot[3];
 					t->next_fire = now + td_turret_interval[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0];
 					td_hurt_zombie(&td_zombies[t->aim],
-					                 td_zombies[t->aim].hp - td_turret_damage[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0],
+					                 td_zombies[t->aim].hp - td_difficulty_turret_damage(t->level),
 					                 TD_KILL_WEAPON);
 					shot[0] = SMOKE_PACKET_ID;
 					shot[1] = SMOKE_SUB_TURRET_SHOT;
@@ -4598,7 +4606,7 @@ static void td_turret_vs_boss(int k, td_turret* t, double now) {
 						from[0] = mx;
 						from[1] = my;
 						from[2] = mz;
-						td_boss_hurt(b, td_turret_damage[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0],
+						td_boss_hurt(b, td_difficulty_turret_damage(t->level),
 						             from, TD_COOP_MAX + k);
 					}
 					{
@@ -6344,7 +6352,10 @@ static void td_horde_host_tick(void) {
 					/* the pay of the wave: a bonus that climbs with it,
 					   the purse the richer for the wave it stood */
 					{
-						const int bonus = TD_STORE_WAVE_BONUS + td_horde_wave();
+						const int bonus =
+						    (int)((float)(TD_STORE_WAVE_BONUS
+						                  + td_horde_wave())
+						          * td_difficulty_wave_pay() + 0.5f);
 						int s;
 						td_zc += bonus;
 						for(s = 1; s < TD_COOP_MAX; ++s) {
@@ -7167,6 +7178,69 @@ static void td_teamplay_relay(int seat, const unsigned char* data, size_t len) {
    wire's own word, relayed whole. The gameplay still answers the
    host's hand alone this stone: the purse, the horde's aim and the
    sentries give each defender their own with the next one. */
+/* The difficulty's own two levers, read where the guns bite and the
+   wave pays: the tuning as written, worn to the stand. */
+static float td_difficulty_turret_scale(void) {
+	if(td_difficulty == TD_DIFFICULTY_EASY)
+		return TD_DIFFICULTY_EASY_TURRET;
+	if(td_difficulty == TD_DIFFICULTY_HARD)
+		return TD_DIFFICULTY_HARD_TURRET;
+	return 1.0f;
+}
+
+static float td_difficulty_wave_pay(void) {
+	if(td_difficulty == TD_DIFFICULTY_EASY)
+		return TD_DIFFICULTY_EASY_WAVE;
+	if(td_difficulty == TD_DIFFICULTY_HARD)
+		return TD_DIFFICULTY_HARD_WAVE;
+	return 1.0f;
+}
+
+/* One shot's hurt, the table's own number worn to the stand. */
+static int td_difficulty_turret_damage(int level) {
+	const int idx = level >= 1 && level <= 3 ? level - 1 : 0;
+	return (int)((float)td_turret_damage[idx] * td_difficulty_turret_scale()
+	             + 0.5f);
+}
+
+/* /difficulty easy|normal|hard, said to the whole table: the stand's
+   two levers worn as the word asks, the tables' own numbers read
+   through them from the moment the word lands. The score book the
+   word fouls in the source has no page here: nothing stands to
+   deactivate. */
+static void td_difficulty_command(int seat, const char* line) {
+	const char* word = line + 11; /* past "/difficulty" */
+	char buf[16];
+	size_t n = strlen(word);
+	size_t i;
+	const char* said;
+	while(n > 0 && word[n - 1] == ' ')
+		--n;
+	if(n >= sizeof(buf)) {
+		td_send_seat_chat(seat,
+			"The stand reads nothing: /difficulty easy, /difficulty normal, /difficulty hard");
+		return;
+	}
+	for(i = 0; i < n; ++i)
+		buf[i] = word[i];
+	buf[n] = '\0';
+	if(strcmp(buf, "easy") == 0) {
+		td_difficulty = TD_DIFFICULTY_EASY;
+		said = "Difficulty: easy - the guns bite 40% harder, the wave pays double.";
+	} else if(strcmp(buf, "normal") == 0) {
+		td_difficulty = TD_DIFFICULTY_NORMAL;
+		said = "Difficulty: normal - the fight as it always stood.";
+	} else if(strcmp(buf, "hard") == 0) {
+		td_difficulty = TD_DIFFICULTY_HARD;
+		said = "Difficulty: hard - the guns bite 20% softer, the wave pays half.";
+	} else {
+		td_send_seat_chat(seat,
+			"The stand reads nothing: /difficulty easy, /difficulty normal, /difficulty hard");
+		return;
+	}
+	td_send_chat(said);
+}
+
 static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 	switch(data[0]) {
 		case PACKET_VERSIONSEND_ID: {
@@ -7239,9 +7313,12 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				snprintf(text, sizeof(text), "%d Zedcreds in hand.",
 				         td_seat_zc[seat]);
 				td_send_seat_chat(seat, text);
-			} else if(line[0] == '/')
+			} else if(n >= 11
+			         && memcmp(line, "/difficulty", 11) == 0)
+				td_difficulty_command(seat, line);
+			else if(line[0] == '/')
 				td_send_seat_chat(seat,
-					"Commands here: /clearwave, /dosh, /boss, /money, /buy");
+					"Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty");
 			else
 				td_relay_others(seat, data, len);
 			td_flush();
@@ -7607,8 +7684,10 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 				char text[64];
 				snprintf(text, sizeof(text), "%d Zedcreds in hand.", td_zc);
 				td_send_chat(text);
-			} else if(line[0] == '/')
-				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy");
+			} else if(n >= 11 && memcmp(line, "/difficulty", 11) == 0)
+				td_difficulty_command(0, line);
+			else if(line[0] == '/')
+				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty");
 			else
 				/* plain talk rides on to the rest of the table */
 				td_relay_others(seat, data, len);
@@ -8053,6 +8132,7 @@ void td_server_stop(void) {
 	td_max_hp_bonus = 0;
 	td_player_grenades = 3;
 	td_player_blocks = 50;
+	td_difficulty = TD_DIFFICULTY_NORMAL; /* the stand resets with the world */
 	{
 		int s;
 		memset(td_seat_zc, 0, sizeof(td_seat_zc));

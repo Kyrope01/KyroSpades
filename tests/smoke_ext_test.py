@@ -3127,7 +3127,7 @@ assert '%d more Zedcreds in hand.' in td_c22
 assert 'td_dosh_command(line, 0);' in td_c22
 assert 'memcmp(line, "/dosh", 5)' in td_c22
 assert 'strcmp(line, "/money") == 0 || strcmp(line, "/credits") == 0' in td_c22
-assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy' in td_c22
+assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty' in td_c22
 
 # td_c23: the fallen rise again on the host's own clock. The first
 # resurrection waited for an EXISTINGPLAYER the client never sends - a
@@ -3201,7 +3201,7 @@ assert 'if(item->effect == TD_STORE_TURRET) {' in td_c24
 # the price is one however the word arrives: base and step by guns owned
 assert 'price = TD_TURRET_PRICE_BASE + TD_TURRET_PRICE_STEP * owned;' in td_c24
 # the seat's own words now name the builder's own gun
-assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy' in td_c24
+assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty' in td_c24
 # a stopped world stands the sentries down with it
 assert 'memset(td_turrets, 0, sizeof(td_turrets));' in td_c24
 
@@ -4081,8 +4081,8 @@ assert 'reason = data + 24;' in td_c33
 # /clearwave: the cheat word, both roads
 assert td_c33.count('td_clear_wave_host();') == 3  # the safety net and the two command roads
 assert 'strcmp(line, "/clearwave") == 0' in td_c33
-assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy' in td_c33
-assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy' in td_c33
+assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty' in td_c33
+assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty' in td_c33
 # the wheel's word and the ping's clock stand down with the seats they rode in on
 assert 'memset(td_seat_ext_pie, 0, sizeof(td_seat_ext_pie));' in td_c33
 assert 'memset(td_seat_ext_teamplay, 0, sizeof(td_seat_ext_teamplay));' in td_c33
@@ -4438,3 +4438,28 @@ assert 'the burst stays this' not in td_c40
 assert 'stays a later stone (the craters)' not in td_c40
 
 print('Thrower burst pins passed')
+
+
+td_c41 = (root / 'src/td_server.c').read_text()
+assert td_c41.count('#define TD_DIFFICULTY_EASY_TURRET 1.4f') == 1
+assert td_c41.count('#define TD_DIFFICULTY_EASY_WAVE 2.0f') == 1
+assert td_c41.count('#define TD_DIFFICULTY_HARD_TURRET 0.8f') == 1
+assert td_c41.count('#define TD_DIFFICULTY_HARD_WAVE 0.5f') == 1
+assert td_c41.count('enum { TD_DIFFICULTY_NORMAL, TD_DIFFICULTY_EASY, TD_DIFFICULTY_HARD };') == 1
+assert td_c41.count('static int td_difficulty = TD_DIFFICULTY_NORMAL;') == 1
+assert td_c41.count('static float td_difficulty_turret_scale(void) {') == 1
+assert td_c41.count('static float td_difficulty_wave_pay(void) {') == 1
+assert td_c41.count('static int td_difficulty_turret_damage(int level) {') == 1
+assert td_c41.count('static void td_difficulty_command(int seat, const char* line) {') == 1
+assert td_c41.count('Difficulty: easy - the guns bite 40% harder, the wave pays double.') == 1
+assert td_c41.count('Difficulty: normal - the fight as it always stood.') == 1
+assert td_c41.count('Difficulty: hard - the guns bite 20% softer, the wave pays half.') == 1
+assert td_c41.count('The stand reads nothing: /difficulty easy, /difficulty normal, /difficulty hard') == 2
+assert td_c41.count("memcmp(line, \"/difficulty\", 11) == 0") == 2
+assert td_c41.count('td_difficulty_turret_damage(t->level)') == 2
+assert td_c41.count('* td_difficulty_wave_pay() + 0.5f') == 1
+assert td_c41.count('td_difficulty = TD_DIFFICULTY_NORMAL; /* the stand resets with the world */') == 1
+assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty' in td_c41
+assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty' in td_c41
+
+print('Difficulty stand pins passed')
