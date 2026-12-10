@@ -4157,11 +4157,55 @@ assert '"The balls sweep out with the wave."' in td_c35
 # the world's own closes: the wave sweeps the balls, the world's stop
 # and start both leave none standing
 assert td_c35.count('memset(td_bosses, 0, sizeof(td_bosses));') == 3
-# stone A's own borders: no fury, no flee, no boomer heads, no breaker
-# strokes yet - the identifiers the stones to come will add
+# stone A's own borders: no fury, no flee, no boomer heads - the
+# identifiers the stones to come will add
 assert 'TD_BOSS_FURY' not in td_c35
 assert 'TD_BOSS_FLEE' not in td_c35
 assert 'boss_head' not in td_c35
 assert 'boss_dig' not in td_c35
 
 print('Boss stone A pins passed')
+
+# td_c36: the base fight's own parity with the source: the chase leap
+# and its breaker strokes, the stuck press and the flank it takes, the
+# crush kick the client spends on its own velocity, the tell in the
+# source's own numbers, and the whole a latecomer is owed at the claim.
+td_c36 = (root / 'src/td_server.c').read_text()
+assert '#define TD_BOSS_LEAP_SPEED 9.0f' in td_c36
+assert '#define TD_BOSS_LEAP_UP 12.0f' in td_c36
+assert '#define TD_BOSS_LEAP_EVERY 3.0' in td_c36
+assert '#define TD_BOSS_LEAP_CHANCE 0.5' in td_c36
+assert '#define TD_BOSS_STROKE_EVERY 0.6' in td_c36
+assert '#define TD_BOSS_STUCK_BREAK 2.0' in td_c36
+assert '#define TD_BOSS_STUCK_STROKES 2' in td_c36
+assert '#define TD_BOSS_AVOID_TIME 4.0' in td_c36
+assert '#define TD_BOSS_CRUSH_KNOCK 0.22f' in td_c36
+assert '#define TD_BOSS_JUMP_LIFT -0.36f' in td_c36
+assert '#define TD_PACKET_CRUSH_KICK_ID 40' in td_c36
+# the breaker stroke: the band off the world and the wire both, the
+# core's own column and zone held, a face no slot holds on the action
+assert 'static void td_boss_stroke(int x, int y, int z_from, int z_to) {' in td_c36
+assert 'td_core_column_cell(x, y, z) || td_core_zone_cell(x, y, z)' in td_c36
+assert 'buf[1] = TD_BOSS_BOLT_THROWER; /* a face no slot holds */' in td_c36
+assert 'td_horde_map_edit(x, y, z, 0);' in td_c36
+# the chase leap on the source's own dice, and the arc it flies
+assert '43758.5453' in td_c36
+assert 'b->vel[2] = -TD_BOSS_LEAP_UP;' in td_c36
+assert td_c36.count('b->leaping = 1;') == 1
+# the stuck press: two strokes a wall, then the flank
+assert 'if(b->stuck_for >= TD_BOSS_STUCK_BREAK) {' in td_c36
+assert 'b->avoid_x = -diry * side;' in td_c36
+# the bite's kick: told to the body's own client alone, the source's
+# own numbers - the shove along the bearing, the jump's lift
+assert 'static void td_boss_crush_kick(int seat, const td_boss* b) {' in td_c36
+assert td_c36.count('td_put_f32le(buf + 9, TD_BOSS_JUMP_LIFT);') == 1
+assert td_c36.count('td_boss_crush_kick(0, b);') == 1
+assert td_c36.count('td_boss_crush_kick(seat, b);') == 1
+# the whole a latecomer is owed at the claim itself
+assert 'static int td_boss_full_pack(unsigned char* buf) {' in td_c36
+assert td_c36.count('td_boss_full_send_seat(seat);') == 1
+# the tell in the source's own numbers, and not the port's first guess
+assert '0x00, 0xFF, 0x00, 0xFF, 1, 1);' in td_c36
+assert '0x00, 0xFF, 0x00, 0xFF, 15, 5);' not in td_c36
+
+print('Boss leap, breaker and kick pins passed')
