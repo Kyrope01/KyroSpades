@@ -33,16 +33,16 @@ core_hp3 | Core plating III | +25 max core health. | 50
 turret1 | Sentry: SMG | A level 1 pillar. | 5
 turret2 | Sentry: MG | Raise to level 2. | 10
 turret3 | Sentry: Minigun | Raise to level 3. | 30
-rifle_lvl1 | M14 Battle Rifle | Old school and reliable, but damage is lackluster. | 0
-rifle_lvl2 | Ballista | This bolt action rifle kicks like a mule. | 100
-rifle_lvl3 | Rifolver | This peculiar weapon can fire its ten rounds with perfect accuracy. | 150
-smg_lvl1 | MP5K | Sturdy and battle proven, but damage is lackluster. | 0
-smg_lvl2 | AK-47 | The well known assault rifle. Recoil makes it hard to handle. | 100
-smg_lvl3 | M4 Magpul | Modern AR, low recoil and extended mag. | 150
-shotgun_lvl2 | SPAS-12 | A colorful classic. | 60
-shotgun_lvl3 | Remington | The best combat shotgun money can buy. | 120
+rifle_lvl1 | Rifle Level 1 | Old school and reliable, but damage is lackluster. | 0
+rifle_lvl2 | Rifle Level 2 | This Deagle kicks like a mule. | 100
+rifle_lvl3 | Rifle Level 3 | An experimental soviet rifle from the cold-war era. | 150
+smg_lvl1 | SMG Level 1 | Sturdy and battle proven, but damage is lackluster. | 0
+smg_lvl2 | SMG Level 2 | The well known assault rifle. Recoil makes it hard to handle. | 100
+smg_lvl3 | SMG Level 3 | Modern AR, low recoil and extended mag. | 150
+shotgun_lvl2 | Shotgun Level 2 | A classic. | 60
+shotgun_lvl3 | Shotgun Level 3 | The best combat shotgun money can buy. | 120
 spade_lvl2 | Bastard Sword | This evil sword is fit to fight the evil horde. | 30
 spade_lvl3 | Lightsaber | Just a lightsaber, doesn't come with Force powers. | 60
 rpg | RPG-7 | The classic rocket launcher. Careful not blowing yourself up. | 120
-rifle_lvl4 | SV99 Forest Camo | 50 cal. Full auto. Perfection. | 200
-smg_lvl4 | M134 Minigun | Wage absolute devastation, if you can handle the recoil. | 200
+rifle_lvl4 | Rifle Level 4 | 50 cal. Full auto. Perfection. | 200
+smg_lvl4 | SMG Level 4 | The Minigun. Wage absolute devastation, if you can handle the recoil. | 200
