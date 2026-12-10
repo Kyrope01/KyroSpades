@@ -430,6 +430,8 @@ typedef struct {
 	double bomb_at;    /* the boomer's wick: -1 unlit, else the burst's moment */
 	double bomb_beat_at; /* the next blink of the wick's own count */
 	int bomb_red;      /* the shade the blink stands on */
+	double hide_dust;  /* the tank's hide: the share of a hurt too small
+	                       to land whole, kept until it gathers one */
 	unsigned net_input;
 	int swing_shown;
 	double swing_until;
@@ -2478,6 +2480,18 @@ static int td_zombie_hp(const td_zombie* z) {
 static void td_hurt_zombie(td_zombie* z, int hp_value, int kill_type) {
 	if(!z->used || !z->alive)
 		return;
+	/* The tank's hide: each hurt leaves it standing a share of
+	   itself, and the rounds a volley pays whole come a tenth at a
+	   time, gathering on the hide until a whole rounds off. A heal
+	   reads the other way and passes through untouched. */
+	if(z->special == TD_SPECIAL_TANK && hp_value < z->hp) {
+		const double owed = z->hide_dust
+		    + (double)(z->hp - hp_value)
+		      * (double)td_specials[TD_SPECIAL_TANK].keeps / 100.0;
+		const int whole = (int)owed;
+		z->hide_dust = owed - (double)whole;
+		hp_value = z->hp - whole;
+	}
 	if(hp_value <= 0) {
 		td_kill_zombie(z, 0, kill_type);
 		return;
@@ -7645,7 +7659,7 @@ static int td_boss_standing(void) {
    nothing to yet. */
 static int td_special_due[TD_SPECIAL_DUE_MAX];
 static int td_special_due_n = 0;
-static const int td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 1, 0, 0};
+static const int td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0};
 
 /* The plan itself, the source's own arithmetic: the chance kinds roll
    a percentile a place a wave, the percentile itself climbing a notch

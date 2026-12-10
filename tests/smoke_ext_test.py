@@ -4558,7 +4558,7 @@ assert td_c44.count('#define TD_SPIT_HOLD 30.0f') == 1
 # the arithmetic, and the call at the wave's own word
 assert td_c44.count('static int td_special_due[TD_SPECIAL_DUE_MAX];') == 1
 assert td_c44.count('static int td_special_due_n = 0;') == 1
-assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 1, 0, 0}') == 1
+assert td_c44.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0}') == 1  # spitter, tank and leaper live
 assert td_c44.count('static void td_plan_specials(void) {') == 1
 assert td_c44.count('td_plan_specials();') == 1
 assert td_c44.count('k == TD_SPECIAL_BOOMER') == 1
@@ -4641,7 +4641,7 @@ assert td_c45.count('z->hunts = (int)(td_rng() % 100u) < TD_LEAPER_HUNT_CHANCE ?
 assert td_c45.count('z->leap_ready = td_world_time + 2.0;') == 1
 assert td_c45.count('if(special == TD_SPECIAL_LEAPER) {') == 1
 # the plan grows a kind: the leaper's stone has landed
-assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 0, 0, 1, 0, 0}') == 1
+assert td_c45.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0}') == 1  # spitter, tank and leaper live
 # the press: the hunter never walks the pack's road
 assert td_c45.count('if(p->special == TD_SPECIAL_LEAPER && p->hunts) {') == 1
 assert td_c45.count('td_leap_tick(p, pos, vel);') == 1
@@ -4739,3 +4739,24 @@ assert td_c46.count('if(!z->hunts && z->special != TD_SPECIAL_BOOMER)') == 1
 assert td_c46.count('bd <= TD_BOOMER_CHASE * TD_BOOMER_CHASE)') == 1
 
 print('Boomer blast pins passed')
+
+
+td_c47 = (root / 'src/td_server.c').read_text()
+# the tank's hide: the share a volley pays in rounds, booked whole a
+# whole at a time - the walker carries the dust itself
+assert td_c47.count('double hide_dust;') == 1
+# the hide reads inside the hurt, before the fall: each hit leaves it
+# standing a fifth of itself, and the dust gathers until a whole
+# rounds off - a heal passes through untouched
+assert td_c47.count('if(z->special == TD_SPECIAL_TANK && hp_value < z->hp) {') == 1
+assert td_c47.count('* (double)td_specials[TD_SPECIAL_TANK].keeps / 100.0;') == 1
+assert td_c47.count('const int whole = (int)owed;') == 1
+assert td_c47.count('z->hide_dust = owed - (double)whole;') == 1
+assert td_c47.count('hp_value = z->hp - whole;') == 1
+assert td_c47.index('if(z->special == TD_SPECIAL_TANK && hp_value < z->hp) {') < td_c47.index('td_kill_zombie(z, 0, kill_type);')
+# the tank stands with the waves: the plan grows it from its third,
+# one more a wave, held at the twenty its keeps cap rides
+assert td_c47.count('{"Tank", 69, 10, 3, 0, 0, 0, 0, 0, 3, 1, 0, 20},') == 1
+assert td_c47.count('td_special_live[TD_SPECIAL_COUNT] = {1, 1, 0, 1, 0, 0}') == 1
+
+print('Tank hide pins passed')
