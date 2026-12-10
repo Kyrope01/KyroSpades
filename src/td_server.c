@@ -3365,6 +3365,21 @@ static void td_turret_tick(double now) {
 #define TD_BOSS_AVOID_TIME 4.0
 #define TD_BOSS_CRUSH_KNOCK 0.22f
 #define TD_BOSS_JUMP_LIFT -0.36f
+/* The acid the ball's own bolt leaves at its landing: the pool it
+   paints, the beat the paint burns at, the melt that takes it one
+   cell a crumble apart - all the source's own numbers. */
+#define TD_ACID_SPITS 16
+#define TD_ACID_MELTS 256
+#define TD_ACID_RESTORES 64
+#define TD_ACID_POOL 1
+#define TD_ACID_BEAT 0.5
+#define TD_ACID_MELT 5.0
+#define TD_ACID_CRUMBLE 0.12
+#define TD_ACID_HURT 15
+#define TD_ACID_COLOUR 0x5AFF3Cu
+#define TD_ACID_PAINTER 254
+#define TD_ACID_BEDS 10
+#define TD_ACID_BED_FIRST (255 - TD_ACID_BEDS)
 
 enum { TD_BOSS_SEEK, TD_BOSS_MELEE, TD_BOSS_RANGED };
 
@@ -3405,6 +3420,33 @@ static td_boss td_bosses[TD_BOSS_MAX];
 static double td_boss_full_next = 0.0;
 static double td_boss_move_next = 0.0;
 static int td_boss_sent_any = 0;
+
+/* One bolt the wire flies for the client: its landing is the server's
+   own debt, booked to burst when the fuse the client rides runs out.
+   A melt booked for a cell the paint holds, a restore booked for the
+   bedrock's own face owed back, the paint's own beat clock, and the
+   round-robin hand the acid's smoke beds go out by. */
+typedef struct {
+	int used;
+	float pos[3];
+	double at;
+} td_acid_spit;
+typedef struct {
+	int x, y, z;
+	double at;
+} td_acid_melt;
+typedef struct {
+	int x, y, z;
+	double at;
+	unsigned colour;
+} td_acid_restore;
+static td_acid_spit td_acid_spits[TD_ACID_SPITS];
+static td_acid_melt td_acid_melts[TD_ACID_MELTS];
+static td_acid_restore td_acid_restores[TD_ACID_RESTORES];
+static int td_acid_melts_n = 0;
+static int td_acid_restores_n = 0;
+static double td_acid_beat_at = 0.0;
+static int td_acid_smoke_next = 0;
 
 /* The top surface z of the column under a bottom at world z, the
    source's own read: a run the bottom is inside is the ground however
@@ -3484,6 +3526,364 @@ static void td_boss_stroke(int x, int y, int z_from, int z_to) {
 		   && z >= 0 && z < td_world_d)
 			libvxl_map_setair(&td_world, x, y, z);
 		td_horde_map_edit(x, y, z, 0);
+	}
+}
+
+/* The acid's own face, said the way the paint asks: the colour
+   before the blocks that wear it, so the builds paint green. */
+static void td_acid_colour_said(unsigned colour) {
+	unsigned char buf[1 + 1 + 3];
+	buf[0] = PACKET_SETCOLOR_ID;
+	buf[1] = TD_ACID_PAINTER;
+	buf[2] = (unsigned char)(colour & 0xFFu);         /* blue */
+	buf[3] = (unsigned char)((colour >> 8) & 0xFFu);  /* green */
+	buf[4] = (unsigned char)((colour >> 16) & 0xFFu); /* red */
+	td_send_raw(buf, sizeof(buf));
+}
+
+/* A cell of the pool painted: a build aired over its own place, the
+   world's own map kept true for whoever loads late. */
+static void td_acid_cell_painted(int x, int y, int z) {
+	unsigned char buf[1 + 1 + 1 + 12];
+	buf[0] = PACKET_BLOCKACTION_ID;
+	buf[1] = TD_ACID_PAINTER;
+	buf[2] = TD_BUILD_BLOCK;
+	td_put_u32le(buf + 3, (uint32_t)x);
+	td_put_u32le(buf + 7, (uint32_t)y);
+	td_put_u32le(buf + 11, (uint32_t)z);
+	td_send_raw(buf, sizeof(buf));
+	if(td_world_valid && x >= 0 && x < td_world_w && y >= 0 && y < td_world_h
+	   && z >= 0 && z < td_world_d)
+		libvxl_map_set(&td_world, x, y, z, 0x7F000000u | TD_ACID_COLOUR);
+}
+
+/* The acid's own broom: the bolts, the bookings and the beat clock,
+   the world that stopped owing the paint nothing. */
+static void td_acid_reset(void) {
+	memset(td_acid_spits, 0, sizeof(td_acid_spits));
+	memset(td_acid_melts, 0, sizeof(td_acid_melts));
+	memset(td_acid_restores, 0, sizeof(td_acid_restores));
+	td_acid_melts_n = 0;
+	td_acid_restores_n = 0;
+	td_acid_beat_at = 0.0;
+	td_acid_smoke_next = 0;
+}
+
+/* One bolt booked to burst: the client flies the fuse, the server
+   owes the landing, and the oldest booking gives way when the list
+   the wire flies is full. */
+static void td_acid_spit_book(const float* at, double when) {
+	int k;
+	int pick = -1;
+	double oldest = 0.0;
+	for(k = 0; k < TD_ACID_SPITS; ++k)
+		if(!td_acid_spits[k].used) {
+			pick = k;
+			break;
+		}
+	if(pick < 0) {
+		for(k = 0; k < TD_ACID_SPITS; ++k)
+			if(pick < 0 || td_acid_spits[k].at < oldest) {
+				pick = k;
+				oldest = td_acid_spits[k].at;
+			}
+	}
+	td_acid_spits[pick].used = 1;
+	td_acid_spits[pick].pos[0] = at[0];
+	td_acid_spits[pick].pos[1] = at[1];
+	td_acid_spits[pick].pos[2] = at[2];
+	td_acid_spits[pick].at = when;
+}
+
+/* The pool's bite on one body: a share of a grenade hurt, the fall
+   alone credited on the wire - no hand owns the acid, a body it takes
+   leaves only the ragdoll's own fall behind. */
+static void td_acid_hurt(int seat, const float* at) {
+	if(seat == 0) {
+		if(td_player.spawned && td_player.alive)
+			td_set_player_hp(td_player.hp - TD_ACID_HURT, TD_KILL_FALL,
+			                 at[0], at[1], at[2]);
+		return;
+	}
+	if(!td_seats[seat] || !td_seat_alive[seat])
+		return;
+	td_seat_hp[seat] -= TD_ACID_HURT;
+	if(td_seat_hp[seat] <= 0) {
+		unsigned char kill[5];
+		td_seat_alive[seat] = 0;
+		td_seat_hp[seat] = 0;
+		kill[0] = PACKET_KILLACTION_ID;
+		kill[1] = (unsigned char)seat;
+		kill[2] = 0;
+		kill[3] = TD_KILL_FALL;
+		kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+		td_send_raw(kill, sizeof(kill));
+		td_flush();
+	} else {
+		unsigned char buf[1 + 1 + 1 + 12];
+		buf[0] = PACKET_SETHP_ID;
+		buf[1] = (unsigned char)td_seat_hp[seat];
+		buf[2] = 1;
+		td_put_vec3(buf + 3, at[0], at[1], at[2]);
+		td_send_seat(seat, buf, sizeof(buf));
+	}
+}
+
+/* The burst of the ball's own bolt: the pool the paint lays, the two
+   beds of vapour the landing owes - the burst's own cloud, thinned
+   inside a blink, and the ground's held the whole of the melt - and
+   the hurt of standing where the spit struck. The melt is booked a
+   cell a crumble apart, so the ground gives way cell by cell rather
+   than in one collapse of the paint, and the bedrock is painted but
+   never taken: its own face is owed back at the melt. */
+static void td_acid_explode(const float* pos) {
+	const int x = (int)floorf(pos[0]);
+	const int y = (int)floorf(pos[1]);
+	const int z = (int)floorf(pos[2]);
+	const int bed = TD_ACID_BED_FIRST + td_acid_smoke_next * 2;
+	int pool_x[18];
+	int pool_y[18];
+	int pool_z[18];
+	int pool_n = 0;
+	int laid = 0;
+	int dx, dy, dz;
+	int seat;
+	float smoke_at[3];
+	td_acid_smoke_next = (td_acid_smoke_next + 1) % (TD_ACID_BEDS / 2);
+	if(!td_world_valid || x < 0 || x >= td_world_w || y < 0 || y >= td_world_h
+	   || z < 0 || z >= td_world_d)
+		return;
+	smoke_at[0] = (float)x + 0.5f;
+	smoke_at[1] = (float)y + 0.5f;
+	smoke_at[2] = (float)z;
+	td_boss_smoke(bed, SMOKE_STYLE_CLOUD, smoke_at, 2,
+	              0x5A, 0xFF, 0x3C, 0xE8, 7, 4);
+	for(dx = -TD_ACID_POOL; dx <= TD_ACID_POOL; ++dx)
+		for(dy = -TD_ACID_POOL; dy <= TD_ACID_POOL; ++dy)
+			for(dz = 0; dz <= 1; ++dz) {
+				const int cx = x + dx;
+				const int cy = y + dy;
+				const int cz = z + dz;
+				if(!td_horde_solid(cx, cy, cz))
+					continue;
+				if(td_core_column_cell(cx, cy, cz))
+					continue;
+				if(td_core_zone_cell(cx, cy, cz))
+					continue;
+				if(pool_n < 18) {
+					pool_x[pool_n] = cx;
+					pool_y[pool_n] = cy;
+					pool_z[pool_n] = cz;
+					++pool_n;
+				}
+			}
+	if(pool_n == 0)
+		return;
+	td_acid_colour_said(TD_ACID_COLOUR);
+	for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+		int fx, fy, fz;
+		int k;
+		int in_pool = 0;
+		if(seat == 0) {
+			if(!td_player.spawned || !td_player.alive)
+				continue;
+			fx = (int)floorf(td_player.body.pos.x);
+			fy = (int)floorf(td_player.body.pos.y);
+			fz = (int)floorf(td_player.body.pos.z + 2.25f);
+		} else {
+			if(!td_seats[seat] || !td_seat_alive[seat]
+			   || !td_seat_pos_known[seat])
+				continue;
+			fx = (int)floorf(td_seat_pos[seat][0]);
+			fy = (int)floorf(td_seat_pos[seat][1]);
+			fz = (int)floorf(td_seat_pos[seat][2] + 2.25f);
+		}
+		for(k = 0; k < pool_n; ++k) {
+			if(pool_x[k] != fx || pool_y[k] != fy)
+				continue;
+			if(pool_z[k] != fz && pool_z[k] != fz + 1)
+				continue;
+			in_pool = 1;
+			break;
+		}
+		if(in_pool)
+			td_acid_hurt(seat, pos);
+	}
+	smoke_at[2] = (float)z - 0.35f;
+	td_boss_smoke(bed + 1, SMOKE_STYLE_GROUND, smoke_at, 2,
+	              0x5A, 0xFF, 0x3C, 0xE8,
+	              (unsigned)(TD_ACID_MELT * 10.0), 8);
+	{
+		int k;
+		for(k = 0; k < pool_n; ++k) {
+			const double at = td_world_time + TD_ACID_MELT
+			    + (double)laid * TD_ACID_CRUMBLE;
+			++laid;
+			if(pool_z[k] >= 62) {
+				const unsigned was = libvxl_map_get(&td_world, pool_x[k],
+				                                    pool_y[k], pool_z[k]);
+				int r;
+				int booked = 0;
+				for(r = 0; r < td_acid_restores_n; ++r) {
+					if(td_acid_restores[r].x != pool_x[k]
+					   || td_acid_restores[r].y != pool_y[k]
+					   || td_acid_restores[r].z != pool_z[k])
+						continue;
+					if(at > td_acid_restores[r].at)
+						td_acid_restores[r].at = at;
+					booked = 1;
+					break;
+				}
+				/* a second pool over its own paint keeps the first
+				   booking - the true colour was already sent */
+				if(!booked && was != (0x7F000000u | TD_ACID_COLOUR)
+				   && td_acid_restores_n < TD_ACID_RESTORES) {
+					td_acid_restore* r =
+					    &td_acid_restores[td_acid_restores_n];
+					r->x = pool_x[k];
+					r->y = pool_y[k];
+					r->z = pool_z[k];
+					r->at = at;
+					r->colour = was;
+					++td_acid_restores_n;
+				}
+			} else if(td_acid_melts_n < TD_ACID_MELTS) {
+				td_acid_melt* m = &td_acid_melts[td_acid_melts_n];
+				m->x = pool_x[k];
+				m->y = pool_y[k];
+				m->z = pool_z[k];
+				m->at = at;
+				++td_acid_melts_n;
+			} else {
+				/* the list full: the oldest booking gives way */
+				memmove(&td_acid_melts[0], &td_acid_melts[1],
+				        sizeof(td_acid_melt) * (size_t)(TD_ACID_MELTS - 1));
+				td_acid_melts[TD_ACID_MELTS - 1].x = pool_x[k];
+				td_acid_melts[TD_ACID_MELTS - 1].y = pool_y[k];
+				td_acid_melts[TD_ACID_MELTS - 1].z = pool_z[k];
+				td_acid_melts[TD_ACID_MELTS - 1].at = at;
+			}
+			td_acid_cell_painted(pool_x[k], pool_y[k], pool_z[k]);
+		}
+	}
+}
+
+/* The paint's own clock: the bolts come due and burst, the melts come
+   due a cell a pass of the tick - the block leaves by the acid's own
+   hand, the map edit told to the march and the loading clients the
+   way any dig is - the bedrock's own face comes back the same
+   cadence, and the beat burns whoever stands their ground inside the
+   paint, a melt gone past its clock biting nobody. */
+static void td_acid_tick(double now) {
+	int i;
+	int seat;
+	for(i = 0; i < TD_ACID_SPITS; ++i)
+		if(td_acid_spits[i].used && now >= td_acid_spits[i].at) {
+			td_acid_spits[i].used = 0;
+			td_acid_explode(td_acid_spits[i].pos);
+		}
+	for(i = 0; i < td_acid_melts_n; ) {
+		const td_acid_melt* m = &td_acid_melts[i];
+		if(now < m->at) {
+			++i;
+			continue;
+		}
+		if(td_horde_solid(m->x, m->y, m->z) && m->z < 62
+		   && !td_core_column_cell(m->x, m->y, m->z)
+		   && !td_core_zone_cell(m->x, m->y, m->z)) {
+			unsigned char buf[1 + 1 + 1 + 12];
+			buf[0] = PACKET_BLOCKACTION_ID;
+			buf[1] = TD_ACID_PAINTER;
+			buf[2] = TD_DESTROY_BLOCK;
+			td_put_u32le(buf + 3, (uint32_t)m->x);
+			td_put_u32le(buf + 7, (uint32_t)m->y);
+			td_put_u32le(buf + 11, (uint32_t)m->z);
+			td_send_raw(buf, sizeof(buf));
+			if(td_world_valid && m->x >= 0 && m->x < td_world_w
+			   && m->y >= 0 && m->y < td_world_h && m->z >= 0
+			   && m->z < td_world_d)
+				libvxl_map_setair(&td_world, m->x, m->y, m->z);
+			td_horde_map_edit(m->x, m->y, m->z, 0);
+		}
+		memmove(&td_acid_melts[i], &td_acid_melts[i + 1],
+		        sizeof(td_acid_melt)
+		            * (size_t)(td_acid_melts_n - 1 - i));
+		--td_acid_melts_n;
+	}
+	for(i = 0; i < td_acid_restores_n; ) {
+		const td_acid_restore* r = &td_acid_restores[i];
+		if(now < r->at) {
+			++i;
+			continue;
+		}
+		if(td_world_valid && r->x >= 0 && r->x < td_world_w
+		   && r->y >= 0 && r->y < td_world_h && r->z >= 0
+		   && r->z < td_world_d && td_horde_solid(r->x, r->y, r->z)
+		   && libvxl_map_get(&td_world, r->x, r->y, r->z)
+		          == (0x7F000000u | TD_ACID_COLOUR)) {
+			libvxl_map_set(&td_world, r->x, r->y, r->z, r->colour);
+			td_acid_colour_said(r->colour);
+			td_acid_cell_painted(r->x, r->y, r->z);
+		}
+		memmove(&td_acid_restores[i], &td_acid_restores[i + 1],
+		        sizeof(td_acid_restore)
+		            * (size_t)(td_acid_restores_n - 1 - i));
+		--td_acid_restores_n;
+	}
+	if(now < td_acid_beat_at)
+		return;
+	td_acid_beat_at = now + TD_ACID_BEAT;
+	for(seat = 0; seat < TD_COOP_MAX; ++seat) {
+		int fx, fy, fz;
+		int k;
+		int in_pool = 0;
+		if(seat == 0) {
+			if(!td_player.spawned || !td_player.alive)
+				continue;
+			fx = (int)floorf(td_player.body.pos.x);
+			fy = (int)floorf(td_player.body.pos.y);
+			fz = (int)floorf(td_player.body.pos.z + 2.25f);
+		} else {
+			if(!td_seats[seat] || !td_seat_alive[seat]
+			   || !td_seat_pos_known[seat])
+				continue;
+			fx = (int)floorf(td_seat_pos[seat][0]);
+			fy = (int)floorf(td_seat_pos[seat][1]);
+			fz = (int)floorf(td_seat_pos[seat][2] + 2.25f);
+		}
+		for(k = 0; k < td_acid_melts_n && !in_pool; ++k) {
+			const td_acid_melt* m = &td_acid_melts[k];
+			if(now >= m->at)
+				continue;
+			if(m->x != fx || m->y != fy)
+				continue;
+			if(m->z != fz && m->z != fz + 1)
+				continue;
+			in_pool = 1;
+		}
+		for(k = 0; k < td_acid_restores_n && !in_pool; ++k) {
+			const td_acid_restore* r = &td_acid_restores[k];
+			if(now >= r->at)
+				continue;
+			if(r->x != fx || r->y != fy)
+				continue;
+			if(r->z != fz && r->z != fz + 1)
+				continue;
+			in_pool = 1;
+		}
+		if(in_pool) {
+			float at[3];
+			if(seat == 0) {
+				at[0] = td_player.body.pos.x;
+				at[1] = td_player.body.pos.y;
+				at[2] = td_player.body.pos.z;
+			} else {
+				at[0] = td_seat_pos[seat][0];
+				at[1] = td_seat_pos[seat][1];
+				at[2] = td_seat_pos[seat][2];
+			}
+			td_acid_hurt(seat, at);
+		}
 	}
 }
 
@@ -3583,6 +3983,9 @@ static void td_boss_spit(const float* from, const float* aim) {
 	start[2] = from[2];
 	if(!td_boss_arc(start, aim, at_pos, vel, &rode))
 		return;
+	/* the client flies the fuse; the server books the landing the
+	   burst owes it, the whole pool the paint lays at it */
+	td_acid_spit_book(at_pos, td_world_time + (double)rode);
 	buf[0] = PACKET_GRENADE_ID;
 	buf[1] = TD_BOSS_BOLT_THROWER;
 	td_put_f32le(buf + 2, rode);
@@ -4718,6 +5121,9 @@ static void td_clear_wave_host(void) {
 				++balls_down;
 		memset(td_bosses, 0, sizeof(td_bosses));
 		td_boss_full_next = 0.0;
+		/* the paint the wave's balls laid goes with them: no bolt
+		   owed, no pool left burning */
+		td_acid_reset();
 		if(balls_down > 0)
 			td_send_chat(balls_down > 1
 			             ? "The balls sweep out with the wave."
@@ -5006,6 +5412,9 @@ static void td_world_tick(void) {
 	/* the ball rolls between the sentries and the pack: its own beat,
 	   after the guns that shoot it, before the pack it walks among */
 	td_boss_tick();
+	/* the acid the ball spat keeps its own clock, the bolts it owes
+	   bursting and the paint melting whoever still stands in it */
+	td_acid_tick(td_world_time);
 	td_horde_host_tick();
 }
 
@@ -6468,6 +6877,7 @@ void td_server_stop(void) {
 	memset(td_bosses, 0, sizeof(td_bosses));
 	td_boss_full_next = td_boss_move_next = 0.0;
 	td_boss_sent_any = 0;
+	td_acid_reset();
 	td_release_map();
 }
 
@@ -6644,6 +7054,7 @@ int td_server_start(const char* map_path) {
 	memset(td_bosses, 0, sizeof(td_bosses));
 	td_boss_full_next = td_boss_move_next = 0.0;
 	td_boss_sent_any = 0;
+	td_acid_reset();
 	memset(td_seats, 0, sizeof(td_seats));
 	td_world_time = 0.0;
 	td_tick_last = 0.0;

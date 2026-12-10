@@ -3386,7 +3386,7 @@ assert td_c30.count('td_seat_hp[seat] = 100;') == 1  # the fall starts whole, on
 # guest's colour line names the seat, the host's names zero, and the
 # CI broke the day the seed landed on the wrong one
 assert 'td_seat_hp[seat] = 100;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
-assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 3  # the host's, the seat's and the crush's
+assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 4  # the host's, the seat's, the crush's and the acid's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept
 assert 'static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];' in td_c30
@@ -4209,3 +4209,54 @@ assert '0x00, 0xFF, 0x00, 0xFF, 1, 1);' in td_c36
 assert '0x00, 0xFF, 0x00, 0xFF, 15, 5);' not in td_c36
 
 print('Boss leap, breaker and kick pins passed')
+
+# td_c37: the acid the ball's bolt leaves at its landing - the pool it
+# paints, the vapour the landing owes, the hurt of standing in it, and
+# the melt that takes the paint cell by cell, the bedrock's own face
+# owed back. All the source's own numbers, the fall alone credited.
+td_c37 = (root / 'src/td_server.c').read_text()
+assert '#define TD_ACID_SPITS 16' in td_c37
+assert '#define TD_ACID_MELTS 256' in td_c37
+assert '#define TD_ACID_RESTORES 64' in td_c37
+assert '#define TD_ACID_POOL 1' in td_c37
+assert '#define TD_ACID_BEAT 0.5' in td_c37
+assert '#define TD_ACID_MELT 5.0' in td_c37
+assert '#define TD_ACID_CRUMBLE 0.12' in td_c37
+assert '#define TD_ACID_HURT 15' in td_c37
+assert '#define TD_ACID_COLOUR 0x5AFF3Cu' in td_c37
+assert '#define TD_ACID_PAINTER 254' in td_c37
+assert '#define TD_ACID_BED_FIRST (255 - TD_ACID_BEDS)' in td_c37
+# the bolt booked to burst when the client's fuse runs out
+assert 'static void td_acid_spit_book(const float* at, double when) {' in td_c37
+assert td_c37.count('td_acid_spit_book(at_pos, td_world_time + (double)rode);') == 1
+# the paint's own words: the colour said first, then the builds that
+# wear it, the melt leaving by the same hand
+assert 'static void td_acid_colour_said(unsigned colour) {' in td_c37
+assert td_c37.count('buf[1] = TD_ACID_PAINTER;') == 3
+assert 'libvxl_map_set(&td_world, x, y, z, 0x7F000000u | TD_ACID_COLOUR);' in td_c37
+# the burst: the pool's own guards (the core's column and zone held),
+# the two beds of vapour on the round-robin hand, the landing's hurt
+assert 'static void td_acid_explode(const float* pos) {' in td_c37
+assert 'if(td_core_column_cell(cx, cy, cz))' in td_c37
+assert 'TD_ACID_BED_FIRST + td_acid_smoke_next * 2' in td_c37
+assert '(td_acid_smoke_next + 1) % (TD_ACID_BEDS / 2)' in td_c37
+assert td_c37.count('td_boss_smoke(bed') == 2
+assert '0x5A, 0xFF, 0x3C, 0xE8, 7, 4)' in td_c37
+assert '(unsigned)(TD_ACID_MELT * 10.0), 8);' in td_c37
+assert 'static void td_acid_hurt(int seat, const float* at) {' in td_c37
+assert 'td_set_player_hp(td_player.hp - TD_ACID_HURT, TD_KILL_FALL,' in td_c37
+assert td_c37.count('fz = (int)floorf(td_player.body.pos.z + 2.25f);') == 2
+# the bedrock painted but never taken: its own face booked back, a
+# second pool over its own paint keeping the first booking
+assert 'r->colour = was;' in td_c37
+assert 'was != (0x7F000000u | TD_ACID_COLOUR)' in td_c37
+# the clock: the bolts burst, the melts come due a cell a pass, the
+# beat burns whoever stands in the paint, all on the world's own tick
+assert 'static void td_acid_tick(double now) {' in td_c37
+assert td_c37.count('td_acid_tick(td_world_time);') == 1
+# the resets: the wave's sweep, the world's stop and its start all
+# leave no bolt owed and no pool burning
+assert td_c37.count('td_acid_reset();') == 3
+assert 'memset(td_acid_spits, 0, sizeof(td_acid_spits));' in td_c37
+
+print('Boss acid pool pins passed')
