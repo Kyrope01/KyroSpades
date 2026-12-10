@@ -1854,6 +1854,19 @@ void td_horde_map_edit(int x, int y, int z, int solid) {
 	h_dirty = 1;
 }
 
+/* The core's own word: the column walks to a new cell and everything
+   that follows it follows at once - the field the legs walk is staled
+   the same way an edit of the map stales it, so the dead turn to it at
+   their own next reading. */
+void td_horde_move_core(int x, int y, int top_z) {
+	if(!h_on)
+		return;
+	h_cfg.core_x = x;
+	h_cfg.core_y = y;
+	h_cfg.core_top_z = top_z;
+	h_dirty = 1;
+}
+
 void td_horde_restart(double now) {
 	h_phase = TD_HORDE_PREP;
 	h_wave = 0;

@@ -125,6 +125,8 @@
 #define TD_TOOL_WEAPON 2
 #define TD_BUILD_BLOCK 0
 #define TD_DESTROY_BLOCK 1
+/* The hand the core's own works wear on the wire, the guns' own id. */
+#define TD_CORE_PAINTER 254
 #define TD_TEAM_SPECTATOR 255 /* the bench's own word, the client's TEAM_SPECTATOR */
 
 /* The guns, the source's own stock tier: delay, clip, stock, and the
@@ -1004,6 +1006,227 @@ static void td_build_core(void) {
 	td_core_valid = 1;
 }
 
+/* The land the core's word trusts: a column whose ground stands on the
+   bedrock, layer 62 solid - never a perch over air, never a room's
+   ceiling. The word's own nearest land, read the source's way: the ring
+   alone, its every cell, the rows above and below first, the sides'
+   ends after. */
+static int td_core_land(int x, int y) {
+	return td_world_valid && x >= 0 && x < td_world_w
+	       && y >= 0 && y < td_world_h
+	       && libvxl_map_get(&td_world, x, y, 62) != 0;
+}
+
+static void td_nearest_land(int* x, int* y) {
+	int cx = *x < 2 ? 2 : (*x > 509 ? 509 : *x);
+	int cy = *y < 2 ? 2 : (*y > 509 ? 509 : *y);
+	*x = cx;
+	*y = cy;
+	if(td_core_land(cx, cy))
+		return;
+	for(int r = 1; r <= 509; ++r) {
+		for(int dx = -r; dx <= r; ++dx) {
+			const int px = cx + dx;
+			if(px < 0 || px > 511)
+				continue;
+			if(cy - r >= 0 && td_core_land(px, cy - r)) {
+				*x = px;
+				*y = cy - r;
+				return;
+			}
+			if(cy + r <= 511 && td_core_land(px, cy + r)) {
+				*x = px;
+				*y = cy + r;
+				return;
+			}
+		}
+		for(int dy = -r + 1; dy <= r - 1; ++dy) {
+			const int py = cy + dy;
+			if(py < 0 || py > 511)
+				continue;
+			if(cx - r >= 0 && td_core_land(cx - r, py)) {
+				*x = cx - r;
+				*y = py;
+				return;
+			}
+			if(cx + r <= 511 && td_core_land(cx + r, py)) {
+				*x = cx + r;
+				*y = py;
+				return;
+			}
+		}
+	}
+}
+
+/* The column of the old column: whatever of it stands is taken down and
+   the wire told, so a core that moved mid game leaves no stub behind.
+   The where of a fresh one is named by the caller; this only erases. */
+static void td_erase_core_column(void) {
+	const int x = td_core_x, y = td_core_y;
+	for(int k = 1; k <= td_core_height; ++k) {
+		const int z = td_core_ground_z - k;
+		if(!td_world_valid || x < 0 || x >= td_world_w
+		   || y < 0 || y >= td_world_h || z < 0 || z >= td_world_d)
+			continue;
+		if(libvxl_map_get(&td_world, x, y, z)) {
+			unsigned char buf[1 + 1 + 1 + 12];
+			buf[0] = PACKET_BLOCKACTION_ID;
+			buf[1] = TD_CORE_PAINTER;
+			buf[2] = TD_DESTROY_BLOCK;
+			td_put_u32le(buf + 3, (uint32_t)x);
+			td_put_u32le(buf + 7, (uint32_t)y);
+			td_put_u32le(buf + 11, (uint32_t)z);
+			td_send_raw(buf, sizeof(buf));
+			libvxl_map_setair(&td_world, x, y, z);
+			td_horde_map_edit(x, y, z, 0);
+		}
+	}
+}
+
+/* The column itself, built the start's own way: where the foot is named
+   - the word's third number, or the map's own cell - two violet blocks
+   upon it, the rock below its ground; where it is not, three upon the
+   real ground at the cell the word walked to. */
+static void td_build_core_column(int foot_z) {
+	uint32_t top[2];
+	int ground = 0;
+	if(foot_z >= 1 && foot_z <= 62)
+		ground = foot_z + 1;
+	else if(td_core_x == td_map_core_x && td_core_y == td_map_core_y
+	        && td_map_core_z >= 1 && td_map_core_z <= 62)
+		ground = td_map_core_z + 1;
+	td_core_height = ground ? 2 : 3;
+	if(!ground) {
+		if(!libvxl_map_gettop(&td_world, td_core_x, td_core_y, top))
+			return; /* open air or water: nothing stands */
+		ground = (int)top[1];
+	}
+	td_core_ground_z = ground;
+	td_core_top_z = ground - td_core_height;
+	td_core_valid = 1;
+	for(int k = 1; k <= td_core_height; ++k) {
+		const int z = td_core_ground_z - k;
+		if(z < 0 || z >= td_world_d)
+			continue;
+		libvxl_map_set(&td_world, td_core_x, td_core_y, z, 0x7F3080FFu);
+	}
+}
+
+/* The same, said on the wire: the blocks the column is, worn in the
+   core's colour, the works placed as the guns are placed - in front of
+   the eyes a SetColor, so the colour is said before the blocks that
+   wear it, and a client still loading keeps both. */
+static void td_air_core_column(void) {
+	unsigned char colour[1 + 1 + 3];
+	unsigned char buf[1 + 1 + 1 + 12];
+	colour[0] = PACKET_SETCOLOR_ID;
+	colour[1] = TD_CORE_PAINTER;
+	colour[2] = 0xFF; /* blue */
+	colour[3] = 0x80; /* green */
+	colour[4] = 0x30; /* red */
+	td_send_raw(colour, sizeof(colour));
+	for(int k = 1; k <= td_core_height; ++k) {
+		const int z = td_core_ground_z - k;
+		if(!td_world_valid || z < 0 || z >= td_world_d)
+			continue;
+		if(!libvxl_map_get(&td_world, td_core_x, td_core_y, z))
+			continue;
+		buf[0] = PACKET_BLOCKACTION_ID;
+		buf[1] = TD_CORE_PAINTER;
+		buf[2] = TD_BUILD_BLOCK;
+		td_put_u32le(buf + 3, (uint32_t)td_core_x);
+		td_put_u32le(buf + 7, (uint32_t)td_core_y);
+		td_put_u32le(buf + 11, (uint32_t)z);
+		td_send_raw(buf, sizeof(buf));
+		td_horde_map_edit(td_core_x, td_core_y, z, 1);
+	}
+}
+
+/* The core's own word: /core x y [z] stands it at a new cell, however
+   the game runs - the old column goes, the fresh one is read off the
+   ground there the same way the first was, and everything that follows
+   the core follows at once: the zombies' field walks to it at its own
+   next reading (the same debounce an edit of the map has), the flag the
+   clients draw moves on the smoke's fifth word, and the dig and blast
+   vetoes keep whatever the column is now. A third number names the
+   layer the core's foot block stands in - 61, say, on the bedrock of a
+   cave - and with it the column stands two blocks tall, the same
+   reading the map's own z has; without it, the walk to land decides. */
+static void td_core_command(int seat, const char* line) {
+	double ns[16];
+	int nn = 0;
+	const char* p = line + 5;
+	char* end;
+	int x, y, foot_z = 0;
+	char text[96];
+
+	if(!td_horde_running()) {
+		td_send_seat_chat(seat,
+		                  "The core only stands in a tower defense world.");
+		return;
+	}
+	for(;;) {
+		double v;
+		while(*p == ' ' || *p == '\t')
+			++p;
+		if(!*p)
+			break;
+		v = strtod(p, &end);
+		if(end == p) {
+			v = 0.0; /* the source's strtod wears a word as nought */
+			while(*p && *p != ' ' && *p != '\t')
+				++p;
+		} else {
+			p = end;
+		}
+		if(nn < 16)
+			ns[nn++] = v;
+	}
+	if(nn < 2 || isnan(ns[0]) || isnan(ns[1])) {
+		td_send_seat_chat(seat,
+		                  "usage: /core x y [z] (the cell; z, the layer its foot stands in)");
+		return;
+	}
+	x = (int)ns[0];
+	y = (int)ns[1];
+	if(nn >= 3 && ns[2] >= 1.0 && ns[2] <= 62.0)
+		foot_z = (int)ns[2];
+	if(foot_z) {
+		/* A named layer is trusted where it stands; the walk to land
+		   reads the surface, and the foot of a core in a room is not
+		   sitting on it. */
+		if(x < 2)
+			x = 2;
+		if(x > 509)
+			x = 509;
+		if(y < 2)
+			y = 2;
+		if(y > 509)
+			y = 509;
+	} else {
+		td_nearest_land(&x, &y);
+	}
+	if(x == td_core_x && y == td_core_y) {
+		snprintf(text, sizeof(text),
+		         "The core already stands at %d, %d.", x, y);
+		td_send_seat_chat(seat, text);
+		return;
+	}
+	td_erase_core_column();
+	td_core_x = x;
+	td_core_y = y;
+	td_core_valid = 0;
+	td_build_core_column(foot_z);
+	td_air_core_column();
+	td_horde_move_core(td_core_x, td_core_y,
+	                   td_core_valid ? td_core_top_z : -1);
+	td_send_core();
+	snprintf(text, sizeof(text), "The core stands at %d, %d.", x, y);
+	td_send_chat(text);
+	log_info("the core moved to %d, %d by %s's word", x, y,
+	         seat == 0 ? td_player.name : td_seat_name[seat]);
+}
+
 /* ------------------------------------------------------------------ */
 /* the map transfer and the state that ends it                          */
 /* ------------------------------------------------------------------ */
@@ -1482,6 +1705,31 @@ static void td_kill_player(int killer_id, int kill_type) {
 	/* the seat rises again on the host's own clock, the reference's
 	   own way: the client counts the coin, the server keeps the word */
 	td_respawn_at = td_world_time + TD_RESPAWN_SECONDS;
+}
+
+/* The /kill word: one's own hand on one's own coin, a fall the wire
+   tells the same way the acid's tells. Nothing is said - the dead owe
+   no words. */
+static void td_kill_command(int seat) {
+	if(seat == 0) {
+		if(td_player.alive)
+			td_kill_player(-1, TD_KILL_FALL);
+		return;
+	}
+	if(!td_seats[seat] || !td_seat_alive[seat])
+		return;
+	{
+		unsigned char kill[5];
+		td_seat_alive[seat] = 0;
+		td_seat_hp[seat] = 0;
+		kill[0] = PACKET_KILLACTION_ID;
+		kill[1] = (unsigned char)seat;
+		kill[2] = 0;
+		kill[3] = TD_KILL_FALL;
+		kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+		td_send_raw(kill, sizeof(kill));
+		td_flush();
+	}
 }
 
 /* A fellow's own hurts: the same teeth the host feels, told to that
@@ -7316,9 +7564,13 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			} else if(n >= 11
 			         && memcmp(line, "/difficulty", 11) == 0)
 				td_difficulty_command(seat, line);
+			else if(n == 5 && memcmp(line, "/kill", 5) == 0)
+				td_kill_command(seat);
+			else if(n >= 5 && memcmp(line, "/core", 5) == 0)
+				td_core_command(seat, line);
 			else if(line[0] == '/')
 				td_send_seat_chat(seat,
-					"Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty");
+					"Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty, /kill, /core");
 			else
 				td_relay_others(seat, data, len);
 			td_flush();
@@ -7686,8 +7938,12 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 				td_send_chat(text);
 			} else if(n >= 11 && memcmp(line, "/difficulty", 11) == 0)
 				td_difficulty_command(0, line);
+			else if(n == 5 && memcmp(line, "/kill", 5) == 0)
+				td_kill_command(0);
+			else if(n >= 5 && memcmp(line, "/core", 5) == 0)
+				td_core_command(0, line);
 			else if(line[0] == '/')
-				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty");
+				td_send_chat("Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficulty, /kill, /core");
 			else
 				/* plain talk rides on to the rest of the table */
 				td_relay_others(seat, data, len);

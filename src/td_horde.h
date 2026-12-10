@@ -113,6 +113,11 @@ void td_horde_tick(double now);
    recomputes it at the field period). */
 void td_horde_map_edit(int x, int y, int z, int solid);
 
+/* The core's word moved the column: the field the legs walk turns to
+   the new cell at its own next reading, the same debounce an edit of
+   the map has. */
+void td_horde_move_core(int x, int y, int top_z);
+
 /* The phases and the counts, as the host reads them. */
 int td_horde_phase(void);
 int td_horde_wave(void);

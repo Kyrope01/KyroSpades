@@ -4468,3 +4468,40 @@ assert 'Commands here: /clearwave, /dosh, /boss, /turret, /money, /buy, /difficu
 assert 'Commands here: /clearwave, /dosh, /boss, /money, /buy, /difficulty' in td_c41
 
 print('Difficulty stand pins passed')
+
+
+td_c42 = (root / 'src/td_server.c').read_text()
+td_c42_horde = (root / 'src/td_horde.c').read_text()
+td_c42_horde_h = (root / 'src/td_horde.h').read_text()
+assert td_c42.count('#define TD_CORE_PAINTER 254') == 1
+assert td_c42.count('static void td_kill_command(int seat) {') == 1
+assert td_c42.count('td_kill_player(-1, TD_KILL_FALL);') == 2
+assert td_c42.count('memcmp(line, "/kill", 5) == 0') == 2
+assert td_c42.count('memcmp(line, "/core", 5) == 0') == 2
+assert td_c42.count(', /difficulty, /kill, /core");') == 2
+assert td_c42.count('td_kill_command(seat);') == 1
+assert td_c42.count('td_kill_command(0);') == 1
+assert td_c42.count('static int td_core_land(int x, int y) {') == 1
+assert td_c42.count('libvxl_map_get(&td_world, x, y, 62) != 0') == 1
+assert td_c42.count('static void td_nearest_land(int* x, int* y) {') == 1
+assert td_c42.count('static void td_erase_core_column(void) {') == 1
+assert td_c42.count('static void td_build_core_column(int foot_z) {') == 1
+assert td_c42.count('static void td_air_core_column(void) {') == 1
+assert td_c42.count('0x7F3080FFu);') == 3
+assert td_c42.count('static void td_core_command(int seat, const char* line) {') == 1
+assert td_c42.count('The core only stands in a tower defense world.') == 1
+assert td_c42.count('usage: /core x y [z] (the cell; z, the layer its foot stands in)') == 1
+assert td_c42.count('The core already stands at %d, %d.') == 1
+assert td_c42.count('The core stands at %d, %d.') == 1
+assert td_c42.count("the core moved to %d, %d by %s's word") == 1
+assert td_c42.count('td_horde_move_core(td_core_x, td_core_y,') == 1
+# the levers of tour 113 taught the lesson: every helper stands above its
+# first read, or the builds wear an implicit declaration under -Werror
+assert td_c42.index('static void td_core_command(int seat, const char* line) {') < td_c42.index('td_core_command(seat, line)')
+assert td_c42.index('static void td_kill_command(int seat) {') < td_c42.index('td_kill_command(seat);')
+assert td_c42_horde.count('void td_horde_move_core(int x, int y, int top_z) {') == 1
+assert td_c42_horde.count('h_dirty = 1;') == 2
+assert td_c42_horde_h.count('void td_horde_move_core(int x, int y, int top_z);') == 1
+assert 'td_horde_move_core' in td_c42_horde_h
+
+print('Kill and core words pins passed')
