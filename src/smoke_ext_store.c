@@ -318,12 +318,12 @@ static float dress_scale_one[sizeof(store_dresses) / sizeof(*store_dresses)];
    scales every one of them together). */
 static const float dress_scale_defaults[sizeof(store_dresses) / sizeof(*store_dresses)] = {
     1.0F,    /* RifleLvl1 */
-    1.0F,    /* RifleLvl2 */
+    1.15F,   /* RifleLvl2 */
     5.0F,    /* RifleLvl3 */
     1.0F,    /* RifleLvl4 */
     1.0F,    /* SMGLvl1 */
     1.0F,    /* SMGLvl2 */
-    0.85F,   /* SMGLvl3 */
+    0.51F,   /* SMGLvl3 */
     1.0F,    /* SMGLvl4 */
     0.3F,    /* ShotgunLvl2 */
     1.2F,    /* ShotgunLvl3 */

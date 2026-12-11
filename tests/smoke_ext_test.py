@@ -4761,6 +4761,27 @@ assert 'stays a later stone (the craters)' not in td_c40
 print('Thrower burst pins passed')
 
 
+# td_c40b: the crater's own voice. The burst once dug the server's
+# world twenty-seven cells deep but never said a word on the wire, so
+# every client kept the blocks the blast had taken - the grenade that
+# seemed to break nothing while the server's own ground stood open.
+# The dig now rides the same word every dig rides: one destroy a
+# cell, the thrower's own hand, the blocks the server took and only
+# those.
+td_c40b = (root / 'src/td_server.c').read_text()
+assert td_c40b.count('unsigned char dug[1 + 1 + 1 + 12];') == 1
+assert td_c40b.count('dug[2] = TD_DESTROY_BLOCK;') == 1
+assert td_c40b.count('dug[1] = (unsigned char)g->seat;') == 1
+# the voice stands inside the blast's own dig, and nowhere else
+assert td_c40b.index('static void td_nade_explode(') \
+    < td_c40b.index('unsigned char dug[1 + 1 + 1 + 12];')
+assert td_c40b.index('unsigned char dug[1 + 1 + 1 + 12];') \
+    < td_c40b.index('static void td_nade_book(')
+assert td_c40b.count('td_put_u32le(dug + 11, (uint32_t)nz);') == 1
+assert td_c40b.count('td_send_raw(dug, sizeof(dug));') == 1
+print('Nade crater voice pins passed')
+
+
 td_c41 = (root / 'src/td_server.c').read_text()
 assert td_c41.count('#define TD_DIFFICULTY_EASY_TURRET 1.4f') == 1
 assert td_c41.count('#define TD_DIFFICULTY_EASY_WAVE 2.0f') == 1
@@ -5429,7 +5450,8 @@ assert 'return dress_scale_all * dress_scale_defaults[dress];' in td_c53_s
 # the fits the code itself hands the dresses, one a dress
 assert 'static const float dress_scale_defaults[' in td_c53_s
 assert '5.0F,    /* RifleLvl3 */' in td_c53_s
-assert '0.85F,   /* SMGLvl3 */' in td_c53_s
+assert '1.15F,   /* RifleLvl2 */' in td_c53_s
+assert '0.51F,   /* SMGLvl3 */' in td_c53_s
 assert '0.3F,    /* ShotgunLvl2 */' in td_c53_s
 assert '1.2F,    /* ShotgunLvl3 */' in td_c53_s
 assert '1.2F,    /* GrenadeRPG */' in td_c53_s

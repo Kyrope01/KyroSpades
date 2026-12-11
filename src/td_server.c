@@ -7544,6 +7544,22 @@ static void td_nade_explode(const td_thrown_nade* g) {
 					continue;
 				libvxl_map_setair(&td_world, nx, ny, nz);
 				td_horde_map_edit(nx, ny, nz, 0);
+				{
+					/* the crater's own voice: the blast once dug the
+					   world in silence, and every client kept the
+					   blocks it took - the dig now rides the same
+					   word every dig rides, one destroy a cell, the
+					   thrower's own hand, the blocks the server took
+					   and only those */
+					unsigned char dug[1 + 1 + 1 + 12];
+					dug[0] = PACKET_BLOCKACTION_ID;
+					dug[1] = (unsigned char)g->seat;
+					dug[2] = TD_DESTROY_BLOCK;
+					td_put_u32le(dug + 3, (uint32_t)nx);
+					td_put_u32le(dug + 7, (uint32_t)ny);
+					td_put_u32le(dug + 11, (uint32_t)nz);
+					td_send_raw(dug, sizeof(dug));
+				}
 			}
 }
 
