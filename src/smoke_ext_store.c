@@ -312,18 +312,44 @@ static time_t dress_scale_at = 0;
 static float dress_scale_all = 1.0F;
 static float dress_scale_one[sizeof(store_dresses) / sizeof(*store_dresses)];
 
+/* The fits the code itself hands the dresses, the fitter's own
+   defaults: each dress's size is said here, worn before any line of
+   scale.txt says another (a dress's own line overrules, a bare number
+   scales every one of them together). */
+static const float dress_scale_defaults[sizeof(store_dresses) / sizeof(*store_dresses)] = {
+    1.0F,    /* RifleLvl1 */
+    1.0F,    /* RifleLvl2 */
+    5.0F,    /* RifleLvl3 */
+    1.0F,    /* RifleLvl4 */
+    1.0F,    /* SMGLvl1 */
+    1.0F,    /* SMGLvl2 */
+    0.85F,   /* SMGLvl3 */
+    1.0F,    /* SMGLvl4 */
+    0.6F,    /* ShotgunLvl2 */
+    1.2F,    /* ShotgunLvl3 */
+    1.0F,    /* SpadeLvl2 */
+    1.0F,    /* SpadeLvl3 */
+    1.2F,    /* GrenadeRPG */
+};
+
 static float dress_scale(int dress) {
     if(dress_scale_one[dress] > 0.0F)
         return dress_scale_one[dress];
-    return dress_scale_all;
+    return dress_scale_all * dress_scale_defaults[dress];
 }
 
 static void dress_reload(int dress) {
     char path[96];
+    const float fit = dress_scale(dress);
     snprintf(path, sizeof(path), "TowerDefense/kv6/WeaponMods/%s/%s",
              store_dresses[dress].folder, store_dresses[dress].file);
     kv6_reload(&dress_models[dress], path,
-               dress_stock(store_dresses[dress].gun)->scale * dress_scale(dress));
+               dress_stock(store_dresses[dress].gun)->scale * fit);
+    /* the fitter's own word, so a size the eye does not see is read
+       in the console instead of guessed at */
+    if(fit != 1.0F)
+        log_info("Mode store: %s dress wears %.2f",
+                 store_dresses[dress].folder, fit);
 }
 
 static void dress_scale_poll(void) {

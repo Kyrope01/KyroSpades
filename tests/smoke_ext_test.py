@@ -5104,9 +5104,20 @@ td_c53_s = (root / 'src/smoke_ext_store.c').read_text()
 assert 'TowerDefense/kv6/WeaponMods/scale.txt' in td_c53_s
 assert 'static float dress_scale(int dress) {' in td_c53_s
 assert 'dress_scale_one[dress] > 0.0F' in td_c53_s
-assert 'return dress_scale_all;' in td_c53_s
+assert 'return dress_scale_all;' not in td_c53_s  # the default fits are worn under the fitter's own word
+assert 'return dress_scale_all * dress_scale_defaults[dress];' in td_c53_s
+# the fits the code itself hands the dresses, one a dress
+assert 'static const float dress_scale_defaults[' in td_c53_s
+assert '5.0F,    /* RifleLvl3 */' in td_c53_s
+assert '0.85F,   /* SMGLvl3 */' in td_c53_s
+assert '0.6F,    /* ShotgunLvl2 */' in td_c53_s
+assert '1.2F,    /* ShotgunLvl3 */' in td_c53_s
+assert '1.2F,    /* GrenadeRPG */' in td_c53_s
+# the fitter says its word in the console, so a size the eye does not see is read
+assert 'log_info("Mode store: %s dress wears %.2f",' in td_c53_s
 assert 'static void dress_reload(int dress) {' in td_c53_s
-assert 'dress_stock(store_dresses[dress].gun)->scale * dress_scale(dress)' in td_c53_s
+assert 'dress_stock(store_dresses[dress].gun)->scale * fit' in td_c53_s
+assert 'const float fit = dress_scale(dress);' in td_c53_s
 assert 'static void dress_scale_poll(void) {' in td_c53_s
 assert 'time(NULL)' in td_c53_s
 assert td_c53_s.count('unsigned char* bytes;') == 2  # the catalogue's read and the fitter's, the loader's own unsigned hand
