@@ -231,6 +231,7 @@ static const td_special_tuning td_specials[TD_SPECIAL_COUNT] = {
 #define TD_KILL_MELEE 2
 #define TD_KILL_GRENADE 3
 #define TD_KILL_FALL 4
+#define TD_KILL_CLASS_CHANGE 6 /* the reference's own: the class swap's coin */
 #define TD_TOOL_SPADE 0
 #define TD_TOOL_BLOCK 1
 #define TD_TOOL_WEAPON 2
@@ -2102,6 +2103,54 @@ static void td_dress_zombie(int id, int outfit) {
 	outfit_buf[3] = (unsigned char)(outfit ? outfit : TD_OUTFIT_ZOMBIE);
 	if(td_ext_outfit)
 		td_send_raw(outfit_buf, sizeof(outfit_buf));
+}
+
+/* The horde's own word again for a client that stands back at the
+   table: the walkers already on the field, whole - the CreatePlayer
+   the clients read as the undead, the spade their hands are drawn
+   by, and their faces for the clients that know faces. Nothing
+   rises anew: the world the returner walks into is the world they
+   left, and the standing is only said again, the same whole the
+   claim is owed the balls in. */
+static void td_zombie_full_send_seat(int seat, int outfits) {
+	int k;
+	for(k = 0; k < TD_ZOMBIE_MAX; ++k) {
+		const td_zombie* z = &td_zombies[k];
+		unsigned char create[1 + 3 + 12 + 16];
+		unsigned char tool[3];
+		const char* name =
+			(z->special >= 0 && z->special < TD_SPECIAL_COUNT)
+			? td_specials[z->special].name : "Zombie";
+		size_t name_n;
+		size_t pos = 0;
+		if(!z->used || !z->alive)
+			continue;
+		create[pos++] = PACKET_CREATEPLAYER_ID;
+		create[pos++] = (unsigned char)z->id;
+		create[pos++] = 0; /* no gun in the dead's hands */
+		create[pos++] = 1; /* the horde's own team */
+		td_put_vec3(create + pos, z->body.pos.x, z->body.pos.y,
+		            z->body.pos.z);
+		pos += 12;
+		name_n = strlen(name);
+		memcpy(create + pos, name, name_n);
+		pos += name_n;
+		create[pos++] = 0;
+		td_send_seat(seat, create, pos);
+		tool[0] = PACKET_SETTOOL_ID;
+		tool[1] = (unsigned char)z->id;
+		tool[2] = TD_TOOL_SPADE;
+		td_send_seat(seat, tool, sizeof(tool));
+		if(outfits) {
+			unsigned char outfit[4];
+			outfit[0] = TD_PACKET_SETOUTFIT_ID;
+			outfit[1] = 0; /* Set Outfit */
+			outfit[2] = (unsigned char)z->id;
+			outfit[3] = (unsigned char)(z->outfit ? z->outfit
+			                                      : TD_OUTFIT_ZOMBIE);
+			td_send_seat(seat, outfit, sizeof(outfit));
+		}
+	}
 }
 
 /* The walker's rise: the wire's own whole word - the CreatePlayer
@@ -9770,6 +9819,9 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 					/* the standing balls are owed at the claim itself,
 					   not at the whole's next five-second turn */
 					td_boss_full_send_seat(seat);
+					/* the walkers standing are owed the same claim:
+					   a latecomer's field holds its horde whole */
+					td_zombie_full_send_seat(seat, td_seat_ext_outfit[seat]);
 				}
 				if(td_seat_ext_outfit[seat] && !outfit_had) {
 					/* the specials already standing are sent
@@ -9974,6 +10026,13 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 					   client that claims the smoke speaks the store */
 					td_store_seat_resend[0] = 0.0;
 					td_send_chat("The store answers /buy: say it, and the purse is charged.");
+					/* the walkers already standing and the balls
+					   already rolling are owed at the claim too,
+					   not at the whole's next five-second turn -
+					   a client back at the table sees the field
+					   it left, not an empty one */
+					td_zombie_full_send_seat(0, td_ext_outfit);
+					td_boss_full_send_seat(0);
 				}
 				if(td_ext_teamplay)
 					td_send_teamplay_config(0);
@@ -10158,6 +10217,45 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			}
 			break;
 		}
+		case PACKET_CHANGEWEAPON_ID:
+			/* the class swap: the hand's word names the gun it
+			   asks for, and the reference's own answer is the
+			   word taken and the hand fallen on the class
+			   change's own coin, to rise again wearing it - a
+			   word the hand already holds changes nothing, the
+			   rise owes no coin to a class already worn */
+			if(len < 1 + 2)
+				break;
+			{
+				const unsigned char asked = data[2];
+				if(asked > 2)
+					break;
+				if(seat == 0) {
+					if(!td_player.spawned
+					   || !td_player.alive
+					   || td_player.weapon == asked)
+						break;
+					td_player.weapon = asked;
+					td_reload_reply_at = -1.0;
+					td_kill_player(-1, TD_KILL_CLASS_CHANGE);
+				} else {
+					unsigned char kill[5];
+					if(!td_seats[seat] || !td_seat_alive[seat]
+					   || td_seat_weapon[seat] == asked)
+						break;
+					td_seat_weapon[seat] = asked;
+					td_seat_alive[seat] = 0;
+					td_seat_hp[seat] = 0;
+					kill[0] = PACKET_KILLACTION_ID;
+					kill[1] = (unsigned char)seat;
+					kill[2] = 0;
+					kill[3] = TD_KILL_CLASS_CHANGE;
+					kill[4] = (unsigned char)((int)TD_RESPAWN_SECONDS + 1);
+					td_send_raw(kill, sizeof(kill));
+					td_flush();
+				}
+			}
+			break;
 		case PACKET_CHANGETEAM_ID:
 			/* the seat swap: blue or green take the field with a
 			   fresh rise, any other word (255) is the bench's own
@@ -10370,6 +10468,23 @@ static void* td_server_thread(void* arg) {
 						td_ext_teamplay = 0;
 						td_seat_last_ping[0] = 0.0;
 						td_core_last_sent = 0;
+						/* the world the returner left keeps its
+						   purse and its rungs: the word already
+						   sent is worth nothing to a client that
+						   arrives empty, so the store's whole is
+						   owed again at the claim */
+						td_store_seat_sent_any[0] = 0;
+						td_store_seat_resend[0] = 0.0;
+						td_store_seat_sent_zc[0] = -1;
+						td_store_seat_sent_wave[0] = -1;
+						td_store_seat_sent_phase[0] = -1;
+						td_store_seat_sent_core[0] = -1;
+						td_store_seat_sent_core_max[0] = -1;
+						td_store_seat_sent_weapon[0] = -1;
+						td_store_seat_sent_grenades[0] = -1;
+						td_store_seat_sent_blocks[0] = -1;
+						memset(td_store_seat_sent_level[0], 0,
+						       sizeof(td_store_seat_sent_level[0]));
 					}
 					td_send_map_and_state(taken);
 					break;

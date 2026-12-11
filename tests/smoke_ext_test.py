@@ -3268,7 +3268,7 @@ assert 'gun->slow' in td_c27
 assert ('if(td_reload_reply_at >= 0.0 && now >= td_reload_reply_at) {') in td_c27
 assert ('td_player.weapon == td_reload_reply_gun && td_player.alive'
         in td_c27)
-assert td_c27.count('td_reload_reply_at = -1.0;') == 2
+assert td_c27.count('td_reload_reply_at = -1.0;') == 3  # the stand, the old hand's answer and the class swap's
 
 # http_c1: the news strip's fetch verifies against the roots it actually
 # needs - raw.githubusercontent.com chains through DigiCert's 2020
@@ -5139,3 +5139,44 @@ assert td_c53_s.index('static void dress_scale_poll(void) {') < td_c53_s.index('
 assert td_c53_s.index('dress_scale_poll();') < td_c53_s.index('int best = -1;')
 
 print('Core mend pins passed')
+
+# td_c54: the class swap heard, the returner's field whole. The gun
+# menu's word is taken the reference's own way: the hand falls on the
+# class change's own coin and rises again wearing the gun it asked,
+# the seats told the same way by the wire's own KillAction. A client
+# back at the table is owed the field it left: the store's
+# already-sent word is worth nothing to a hand that arrives empty, so
+# the sent word is struck at the connect; the walkers standing and
+# the balls rolling are said again at the claim, so the returner's
+# field holds its horde whole and not a screen of ghosts.
+td_c54 = (root / 'src/td_server.c').read_text()
+# the class swap, the reference's own answer
+assert '#define TD_KILL_CLASS_CHANGE 6' in td_c54
+assert 'case PACKET_CHANGEWEAPON_ID:' in td_c54
+assert 'if(len < 1 + 2)' in td_c54
+assert 'if(asked > 2)' in td_c54
+assert 'td_player.weapon = asked;' in td_c54
+assert 'td_kill_player(-1, TD_KILL_CLASS_CHANGE);' in td_c54
+assert 'kill[3] = TD_KILL_CLASS_CHANGE;' in td_c54
+# a word the hand already holds changes nothing
+assert 'td_player.weapon == asked' in td_c54
+assert 'td_seat_weapon[seat] == asked' in td_c54
+assert 'td_seat_weapon[seat] = asked;' in td_c54
+# the swap stands before the seat swap, its neighbour on the wire
+assert td_c54.index('case PACKET_CHANGEWEAPON_ID:') < td_c54.index('case PACKET_CHANGETEAM_ID:')
+# the returner's field: the horde said again, whole, at the claim
+assert 'static void td_zombie_full_send_seat(int seat, int outfits) {' in td_c54
+assert td_c54.count('td_zombie_full_send_seat(') == 3  # the def, the host's claim and a seat's
+assert 'td_zombie_full_send_seat(0, td_ext_outfit);' in td_c54
+assert 'td_zombie_full_send_seat(seat, td_seat_ext_outfit[seat]);' in td_c54
+assert 'td_boss_full_send_seat(0);' in td_c54  # the host's claim owes its balls too
+# the walkers said again wear the same words the risers do
+assert td_c54.index('static void td_zombie_full_send_seat(') < td_c54.index('static void td_spawn_zombie(')
+assert td_c54.count('tool[2] = TD_TOOL_SPADE;') == 2  # the riser and the returner
+# the store's already-sent word struck at the connect, the whole owed again
+assert 'td_store_seat_sent_any[0] = 0;' in td_c54
+assert 'td_store_seat_resend[0] = 0.0;' in td_c54
+assert 'memset(td_store_seat_sent_level[0], 0,' in td_c54
+assert td_c54.index('td_store_seat_sent_any[0] = 0;') > td_c54.index('td_core_last_sent = 0;')
+
+print('Class swap and return pins passed')
