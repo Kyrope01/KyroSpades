@@ -328,7 +328,7 @@ static void dress_reload(int dress) {
 
 static void dress_scale_poll(void) {
     size_t size = 0;
-    char* bytes;
+    unsigned char* bytes;
     char text[512];
     float all = 1.0F;
     float one[sizeof(store_dresses) / sizeof(*store_dresses)];

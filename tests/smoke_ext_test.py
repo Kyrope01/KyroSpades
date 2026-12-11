@@ -5109,6 +5109,7 @@ assert 'static void dress_reload(int dress) {' in td_c53_s
 assert 'dress_stock(store_dresses[dress].gun)->scale * dress_scale(dress)' in td_c53_s
 assert 'static void dress_scale_poll(void) {' in td_c53_s
 assert 'time(NULL)' in td_c53_s
+assert td_c53_s.count('unsigned char* bytes;') == 2  # the catalogue's read and the fitter's, the loader's own unsigned hand
 assert '(void)sscanf(q, "%f", &all);' in td_c53_s
 assert 'strcmp(store_dresses[k].folder, word) == 0' in td_c53_s
 assert 'if(dress_tried[k])\n            dress_reload(k);' in td_c53_s
