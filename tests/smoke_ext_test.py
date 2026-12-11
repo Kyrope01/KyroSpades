@@ -689,6 +689,10 @@ with tempfile.TemporaryDirectory() as d:
 #include "sound.h"
 #include "tracer.h"
 
+/* The store's word grows the hand's own count of grenades: the symbol
+   the parser reaches for, defined here for the link. */
+unsigned char local_player_grenades = 3;
+
 /* The recorders stand in for the engine: the transforms remember their
    arguments, kv6_render snapshots each model and the seat it drew at. */
 mat4 matrix_model;
@@ -1578,6 +1582,10 @@ int main(void) {
 #include "model.h"
 #include "smoke_ext_store.h"
 
+/* The store's word grows the hand's own count of grenades: the symbol
+   the parser reaches for, defined here for the link. */
+unsigned char local_player_grenades = 3;
+
 static char log_last[160];
 static int log_calls;
 void log_stub_info(const char* fmt, ...) {
@@ -1771,6 +1779,10 @@ int main(void) {
 #include "file.h"
 #include "model.h"
 #include "smoke_ext_store.h"
+
+/* The store's word grows the hand's own count of grenades: the symbol
+   the parser reaches for, defined here for the link. */
+unsigned char local_player_grenades = 3;
 
 static char log_last[160];
 static int log_calls;
