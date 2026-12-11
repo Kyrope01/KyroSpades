@@ -5110,7 +5110,7 @@ assert 'return dress_scale_all * dress_scale_defaults[dress];' in td_c53_s
 assert 'static const float dress_scale_defaults[' in td_c53_s
 assert '5.0F,    /* RifleLvl3 */' in td_c53_s
 assert '0.85F,   /* SMGLvl3 */' in td_c53_s
-assert '0.45F,   /* ShotgunLvl2 */' in td_c53_s
+assert '0.3F,    /* ShotgunLvl2 */' in td_c53_s
 assert '1.2F,    /* ShotgunLvl3 */' in td_c53_s
 assert '1.2F,    /* GrenadeRPG */' in td_c53_s
 # the fitter says its word in the console, so a size the eye does not see is read

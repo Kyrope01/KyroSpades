@@ -325,7 +325,7 @@ static const float dress_scale_defaults[sizeof(store_dresses) / sizeof(*store_dr
     1.0F,    /* SMGLvl2 */
     0.85F,   /* SMGLvl3 */
     1.0F,    /* SMGLvl4 */
-    0.45F,   /* ShotgunLvl2 */
+    0.3F,    /* ShotgunLvl2 */
     1.2F,    /* ShotgunLvl3 */
     1.0F,    /* SpadeLvl2 */
     1.0F,    /* SpadeLvl3 */
