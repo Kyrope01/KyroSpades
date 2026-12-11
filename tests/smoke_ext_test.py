@@ -5110,6 +5110,12 @@ assert 'dress_stock(store_dresses[dress].gun)->scale * dress_scale(dress)' in td
 assert 'static void dress_scale_poll(void) {' in td_c53_s
 assert 'time(NULL)' in td_c53_s
 assert td_c53_s.count('unsigned char* bytes;') == 2  # the catalogue's read and the fitter's, the loader's own unsigned hand
+# the fitter reads the whole file, not a page: a header of comments eats
+# half a kilobyte before a dress line stands (a 594-byte file wore only
+# its first 511 bytes)
+assert 'static char dress_scale_text[4096];' in td_c53_s
+assert 'char text[4096];' in td_c53_s
+assert 'text[512]' not in td_c53_s
 assert '(void)sscanf(q, "%f", &all);' in td_c53_s
 assert 'strcmp(store_dresses[k].folder, word) == 0' in td_c53_s
 assert 'if(dress_tried[k])\n            dress_reload(k);' in td_c53_s

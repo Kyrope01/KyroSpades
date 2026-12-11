@@ -307,7 +307,7 @@ int smoke_ext_store_tier(int gun) {
    word the table does not know, or says no number, is passed over.
    No file leaves the stock scale standing; a file taken away leaves
    the last fit it said standing too. */
-static char dress_scale_text[512];
+static char dress_scale_text[4096];
 static time_t dress_scale_at = 0;
 static float dress_scale_all = 1.0F;
 static float dress_scale_one[sizeof(store_dresses) / sizeof(*store_dresses)];
@@ -329,7 +329,7 @@ static void dress_reload(int dress) {
 static void dress_scale_poll(void) {
     size_t size = 0;
     unsigned char* bytes;
-    char text[512];
+    char text[4096];
     float all = 1.0F;
     float one[sizeof(store_dresses) / sizeof(*store_dresses)];
     time_t at = time(NULL);
