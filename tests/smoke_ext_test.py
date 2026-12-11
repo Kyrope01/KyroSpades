@@ -2224,7 +2224,7 @@ with tempfile.TemporaryDirectory() as d:
         '#endif\n')
     (stub / 'config.h').write_text(
         '#ifndef CONFIG_H\n#define CONFIG_H\n'
-        'extern struct { int damage_numbers; int boss_xray; } settings, settings_tmp;\n'
+        'struct config_stub { int damage_numbers; int boss_xray; };\nextern struct config_stub settings, settings_tmp;\n'
         '#endif\n')
     harness = r'''
 #include <assert.h>
@@ -2300,7 +2300,7 @@ void kv6_calclight(int x, int y, int z) { (void)x; (void)y; (void)z; }
 /* The xray pass's own recorders: the GL state the silhouette borrows.
    The blend's zero pair and the depth's Greater word are counted, the
    blend lent and put back, and the state the pass saves is answered. */
-struct { int damage_numbers; int boss_xray; } settings, settings_tmp;
+struct config_stub settings, settings_tmp;
 static int gl_blend_calls, gl_zero_pairs, gl_greater_calls, gl_depthmask_off;
 static int gl_enable_blend, gl_disable_blend;
 void glEnable(GLenum cap) { if(cap == GL_BLEND) gl_enable_blend++; }
