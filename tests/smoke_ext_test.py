@@ -3226,7 +3226,7 @@ td_c26 = (root / 'src/td_server.c').read_text()
 assert '#define TD_TEAM_SPECTATOR 255' in td_c26
 # the store keeps its three words: a new gun, the ammo card, the
 # reload's answer
-assert td_c26.count('td_restock_player();') == 4  # the new gun, the ammo, the reload's answer, the rung bought mid-fight
+assert td_c26.count('td_restock_player();') == 5  # the new gun, the ammo, the reload's answer, the rung bought mid-fight, the core's own mend
 assert "The store's own word, the rise's own hand, and the reload's own" in td_c26
 # the trigger's block carries no restock
 shot = td_c26[td_c26.index('the client sends no Hit */'):
@@ -4244,7 +4244,7 @@ assert '0x5A, 0xFF, 0x3C, 0xE8, 7, 4)' in td_c37
 assert '(unsigned)(TD_ACID_MELT * 10.0), 8);' in td_c37
 assert 'static void td_acid_hurt(int seat, const float* at) {' in td_c37
 assert 'td_set_player_hp(td_player.hp - TD_ACID_HURT, TD_KILL_FALL,' in td_c37
-assert td_c37.count('fz = (int)floorf(td_player.body.pos.z + 2.25f);') == 2
+assert td_c37.count('fz = (int)floorf(td_player.body.pos.z + 2.25f);') == 3  # the zombie's stand, the ball's hide and the core's own mend
 # the bedrock painted but never taken: its own face booked back, a
 # second pool over its own paint keeping the first booking
 assert 'r->colour = was;' in td_c37
@@ -5062,3 +5062,62 @@ assert ('if(local_player_ammo\n'
 assert 'if(local_player_ammo < 6)' not in td_c52_w
 
 print('Weapon ladders pins passed')
+
+# td_c53: the core's own mender, the rocket's own nose and the
+# dresser's own fitter. Standing at the core's ground holds a hand on
+# it: the hand gives the whole of what a restock holds - health,
+# grenades (the rocket's wider pouch the way the range reads it),
+# blocks and the gun's reserve, once a breath apart, never over a
+# reload in flight; the seats stand apart, their hand the host's. The
+# rocket's kv6 stands backwards: the hand turns it about its own up
+# before it draws, and the matrix back again, so the flash and the
+# casings keep their own places. The dress models wear a fitter read
+# warm from TowerDefense/kv6/WeaponMods/scale.txt - a bare number fits
+# every dress, "<folder> number" fits that dress alone - polled once
+# a second, re-read without a rebuild or a restart.
+td_c53 = (root / 'src/td_server.c').read_text()
+# the core's own mender
+assert '#define TD_CORE_MEND_GAP 1.5' in td_c53
+assert 'static double td_core_mend_last = -2.0;' in td_c53
+assert 'static void td_core_mend_tick(void) {' in td_c53
+assert 'const int rpg = td_store_find("rpg", 3);' in td_c53
+assert 'const int allowance = rpg >= 0 && td_store_level[rpg] >= 1 ? 5 : 3;' in td_c53
+assert 'if(!td_horde_running() || !td_player.spawned || !td_player.alive)' in td_c53
+assert 'if(td_reload_reply_at >= 0.0)' in td_c53
+assert 'td_horde_near_core(cx, cy, 3) || fz <= td_core_ground_z - 3 ||' in td_c53
+assert 'fz > td_core_ground_z + 1)' in td_c53
+assert td_c53.count('td_set_player_hp(100 + td_max_hp_bonus,') == 2  # the card and the mend
+assert 'if(td_player_grenades < allowance)' in td_c53
+assert 'if(td_player_grenades < allowance)\n\t\ttd_player_grenades = allowance;' in td_c53
+assert 'td_world_time - td_core_mend_last < TD_CORE_MEND_GAP' in td_c53
+assert td_c53.count('td_core_mend_last = -2.0;') == 2  # the stand and the world's reset
+assert td_c53.count('td_restock_player();') == 5  # the store's words, the reload and the mend
+# the defs lend before the server borrows; the mend ticks with the world
+assert td_c53.index('static void td_core_mend_tick(void) {') < td_c53.index('td_core_mend_tick();')
+# the rocket's own nose: turned about its up before it draws, back again after
+td_c53_p = (root / 'src/player.c').read_text()
+assert td_c53_p.count('matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);') == 2
+assert td_c53_p.index('matrix_rotate(matrix_model, 180.0F') < td_c53_p.index('kv6_render(dress, p->team);')
+assert 'kv6_render(&model_grenade, p->team);' in td_c53_p  # the stock grenade keeps its own place
+# the dresser's own fitter, read warm while the game draws
+td_c53_s = (root / 'src/smoke_ext_store.c').read_text()
+assert 'TowerDefense/kv6/WeaponMods/scale.txt' in td_c53_s
+assert 'static float dress_scale(int dress) {' in td_c53_s
+assert 'dress_scale_one[dress] > 0.0F' in td_c53_s
+assert 'return dress_scale_all;' in td_c53_s
+assert 'static void dress_reload(int dress) {' in td_c53_s
+assert 'dress_stock(store_dresses[dress].gun)->scale * dress_scale(dress)' in td_c53_s
+assert 'static void dress_scale_poll(void) {' in td_c53_s
+assert 'time(NULL)' in td_c53_s
+assert '(void)sscanf(q, "%f", &all);' in td_c53_s
+assert 'strcmp(store_dresses[k].folder, word) == 0' in td_c53_s
+assert 'if(dress_tried[k])\n            dress_reload(k);' in td_c53_s
+assert 'dress_scale_poll();' in td_c53_s
+assert ('if(!dress_tried[best]) {\n'
+        '        dress_tried[best] = true;\n'
+        '        dress_reload(best);') in td_c53_s
+# the fitter reads before the dresses stand, and after the store says its word
+assert td_c53_s.index('static void dress_scale_poll(void) {') < td_c53_s.index('dress_scale_poll();')
+assert td_c53_s.index('dress_scale_poll();') < td_c53_s.index('int best = -1;')
+
+print('Core mend pins passed')

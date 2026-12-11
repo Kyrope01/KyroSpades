@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "common.h"
 #include "log.h"
@@ -298,10 +299,106 @@ int smoke_ext_store_tier(int gun) {
     return best;
 }
 
+/* The dresser's own fitter, read warm while the game draws: the pak's
+   TowerDefense/kv6/WeaponMods/scale.txt, polled once a second, so a
+   model's size is tuned without a rebuild or a restart. A line reads
+   a multiplier on its own, worn by every dress, or "<folder>
+   multiplier", worn by that dress alone; a line that opens with a
+   word the table does not know, or says no number, is passed over.
+   No file leaves the stock scale standing; a file taken away leaves
+   the last fit it said standing too. */
+static char dress_scale_text[512];
+static time_t dress_scale_at = 0;
+static float dress_scale_all = 1.0F;
+static float dress_scale_one[sizeof(store_dresses) / sizeof(*store_dresses)];
+
+static float dress_scale(int dress) {
+    if(dress_scale_one[dress] > 0.0F)
+        return dress_scale_one[dress];
+    return dress_scale_all;
+}
+
+static void dress_reload(int dress) {
+    char path[96];
+    snprintf(path, sizeof(path), "TowerDefense/kv6/WeaponMods/%s/%s",
+             store_dresses[dress].folder, store_dresses[dress].file);
+    kv6_reload(&dress_models[dress], path,
+               dress_stock(store_dresses[dress].gun)->scale * dress_scale(dress));
+}
+
+static void dress_scale_poll(void) {
+    size_t size = 0;
+    char* bytes;
+    char text[512];
+    float all = 1.0F;
+    float one[sizeof(store_dresses) / sizeof(*store_dresses)];
+    time_t at = time(NULL);
+    char* p;
+    char* end;
+    size_t k;
+    if(at == dress_scale_at)
+        return;
+    dress_scale_at = at;
+    bytes = file_load_sized("TowerDefense/kv6/WeaponMods/scale.txt", &size);
+    if(!bytes)
+        return;
+    if(size >= sizeof(text))
+        size = sizeof(text) - 1;
+    memcpy(text, bytes, size);
+    text[size] = '\0';
+    free(bytes);
+    if(strcmp(text, dress_scale_text) == 0)
+        return;
+    /* the lines, read one by one: a bare number fits every dress, a
+       word before the number fits the dress that bears the word */
+    memset(one, 0, sizeof(one));
+    p = text;
+    end = text + size;
+    while(p < end) {
+        const char* nl = memchr(p, '\n', (size_t)(end - p));
+        const char* s = p;
+        char line[80];
+        char word[64];
+        float value;
+        char* q;
+        size_t len = nl ? (size_t)(nl - p) : (size_t)(end - p);
+        p = (char*)(nl ? nl + 1 : end);
+        if(len > 0 && s[len - 1] == '\r')
+            len--;
+        if(len >= sizeof(line))
+            len = sizeof(line) - 1;
+        memcpy(line, s, len);
+        line[len] = '\0';
+        q = line;
+        while(*q == ' ' || *q == '\t' || *q == '\r')
+            q++;
+        if(*q == '\0' || *q == '#')
+            continue;
+        if(*q == '-' || *q == '.' || (*q >= '0' && *q <= '9')) {
+            /* a bare number fits every dress; a number it cannot read
+               leaves the fit it had */
+            (void)sscanf(q, "%f", &all);
+            continue;
+        }
+        if(sscanf(q, "%63s %f", word, &value) != 2)
+            continue;
+        for(k = 0; k < sizeof(store_dresses) / sizeof(*store_dresses); ++k)
+            if(strcmp(store_dresses[k].folder, word) == 0)
+                one[k] = value;
+    }
+    memcpy(dress_scale_text, text, strlen(text) + 1);
+    dress_scale_all = all;
+    memcpy(dress_scale_one, one, sizeof(one));
+    for(k = 0; k < sizeof(store_dresses) / sizeof(*store_dresses); ++k)
+        if(dress_tried[k])
+            dress_reload(k);
+}
+
 struct kv6_t* smoke_ext_store_dress(int gun) {
     const struct smoke_store* store = smoke_ext_store();
     if(!store || !store->received)
         return NULL;
+    dress_scale_poll();
     int best = -1;
     for(size_t k = 0; k < sizeof(store_dresses) / sizeof(*store_dresses); ++k) {
         if(store_dresses[k].gun != gun)
@@ -319,11 +416,8 @@ struct kv6_t* smoke_ext_store_dress(int gun) {
     if(best < 0)
         return NULL;
     if(!dress_tried[best]) {
-        char path[96];
         dress_tried[best] = true;
-        snprintf(path, sizeof(path), "TowerDefense/kv6/WeaponMods/%s/%s",
-                 store_dresses[best].folder, store_dresses[best].file);
-        kv6_reload(&dress_models[best], path, dress_stock(gun)->scale);
+        dress_reload(best);
     }
     return dress_models[best].voxels ? &dress_models[best] : NULL;
 }

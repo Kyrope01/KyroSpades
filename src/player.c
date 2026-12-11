@@ -2120,7 +2120,18 @@ void player_render(struct Player* p, int id) {
 		case TOOL_GRENADE: {
 			struct kv6_t* dress = id == local_player_id
 				? smoke_ext_store_dress(4) : NULL;
-			kv6_render(dress ? dress : &model_grenade, p->team);
+			/* The rocket's own model stands backwards in its kv6:
+			   the tail the pak points at the eye, the nose at the
+			   world, so the hand turns it about its own up before
+			   it draws, and the matrix back again, leaving the
+			   flash and the casings their own places */
+			if(dress) {
+				matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);
+				kv6_render(dress, p->team);
+				matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);
+			} else {
+				kv6_render(&model_grenade, p->team);
+			}
 		} break;
 	}
 	if(esp_active && render_fpv) {

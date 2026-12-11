@@ -418,6 +418,8 @@ static const double td_turret_interval[3] = {0.17, 0.17, 0.066};
 #define TD_DIFFICULTY_EASY_WAVE 2.0f
 #define TD_DIFFICULTY_HARD_TURRET 0.8f
 #define TD_DIFFICULTY_HARD_WAVE 0.5f
+/* the core's own gap: a breath between two of its mends */
+#define TD_CORE_MEND_GAP 1.5
 enum { TD_DIFFICULTY_NORMAL, TD_DIFFICULTY_EASY, TD_DIFFICULTY_HARD };
 static int td_difficulty = TD_DIFFICULTY_NORMAL;
 /* The difficulty's own two levers, read where the guns bite and the
@@ -455,6 +457,7 @@ static int td_gun_damage_bonus[3];/* a paid band, by gun */
 static int td_max_hp_bonus = 0;
 static int td_player_grenades = 3;
 static int td_player_blocks = 50;
+static double td_core_mend_last = -2.0; /* the core's own restock clock */
 /* the store's sent state is kept per seat now, with the seat
    purses below: one purse, one shelf and one sent word a holder */
 
@@ -3989,6 +3992,42 @@ static int td_store_find(const char* sku, size_t len) {
 		   && memcmp(td_store_catalog[k].sku, sku, len) == 0)
 			return k;
 	return -1;
+}
+
+/* The core's own mender: a person standing at its ground holds a hand
+   on it, and the hand gives the whole of what a restock holds -
+   health, grenades, blocks and the gun's reserve, the same word the
+   store's own restock uses, the moment they stand there wanting it.
+   The rocket's own pouch is the wider one, the way the range reads
+   it; the seats stand apart, their hand the host's and not the
+   core's; a reload in flight carries on with what it had, and the
+   range's own gap keeps the word from landing twice in a breath. */
+static void td_core_mend_tick(void) {
+	const int rpg = td_store_find("rpg", 3);
+	const int allowance = rpg >= 0 && td_store_level[rpg] >= 1 ? 5 : 3;
+	int cx, cy, fz;
+	if(!td_horde_running() || !td_player.spawned || !td_player.alive)
+		return;
+	if(td_reload_reply_at >= 0.0)
+		return; /* the magazine fills with what the reload had */
+	cx = (int)floorf(td_player.body.pos.x);
+	cy = (int)floorf(td_player.body.pos.y);
+	fz = (int)floorf(td_player.body.pos.z + 2.25f);
+	if(!td_horde_near_core(cx, cy, 3) || fz <= td_core_ground_z - 3 ||
+	   fz > td_core_ground_z + 1)
+		return;
+	if(td_player.hp >= 100 + td_max_hp_bonus &&
+	   td_player_grenades >= allowance && td_player_blocks >= 50)
+		return; /* the whole of it held: the mend wants for nothing */
+	if(td_world_time - td_core_mend_last < TD_CORE_MEND_GAP)
+		return;
+	td_core_mend_last = td_world_time;
+	td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_WEAPON,
+	                 0.0F, 0.0F, 0.0F);
+	if(td_player_grenades < allowance)
+		td_player_grenades = allowance;
+	td_player_blocks = 50;
+	td_restock_player();
 }
 
 /* The effect carried out. False when it cannot stand - a core at full
@@ -8800,6 +8839,10 @@ static void td_world_tick(void) {
 		td_spawn_player();
 	}
 
+	/* the core's own mender, on its own clock: a hand held on the
+	   core's ground gives the whole of what a restock holds */
+	td_core_mend_tick();
+
 	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
 		td_zombie* z = &td_zombies[k];
 		if(!z->used || !z->alive)
@@ -10456,6 +10499,7 @@ void td_server_stop(void) {
 	td_max_hp_bonus = 0;
 	td_player_grenades = 3;
 	td_player_blocks = 50;
+	td_core_mend_last = -2.0;
 	td_difficulty = TD_DIFFICULTY_NORMAL; /* the stand resets with the world */
 	td_special_due_n = 0; /* the plan the world owed closes with it */
 	td_hunt_focus = -1; /* the hunt's name closes with it */
