@@ -3,7 +3,7 @@
 Spec: XRSpades docs/extensions/smoke.md (version 3): extension 0x3F, packet
 0x7F, subs 0 (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot),
 5 (Core), 6 (Store), 7 (BossFull), 8 (BossMove) and 9 (BossDamage,
-shelved for the damage numbers).
+the shooter's own number handed to the damage numbers).
 Run: python3 tests/smoke_ext_test.py
 """
 from pathlib import Path
@@ -25,6 +25,21 @@ harness = r'''
 /* The store's word grows the hand's own count of grenades: the symbol
    the parser reaches for, defined here for the link. */
 unsigned char local_player_grenades = 3;
+
+/* The wire's own number, told where it landed: the recorder the sub 9
+   handler hands the shooter's damage to. */
+static int damage_add_calls;
+static int damage_add_victim;
+static int damage_add_amount;
+static float damage_add_x, damage_add_y, damage_add_z;
+void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
+    damage_add_calls++;
+    damage_add_victim = victim_id;
+    damage_add_amount = damage;
+    damage_add_x = x;
+    damage_add_y = y;
+    damage_add_z = z;
+}
 
 /* One sub 0 packet around a smoke the test chooses. */
 static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
@@ -279,11 +294,19 @@ int main(void) {
     assert(!smoke_ext_receive(pkt, 5)); /* short: refused */
     assert(smoke_ext_boss_get(0)->x == 8.0f);
 
-    /* Sub 9: the shooter's own number, eight bytes, shelved whole. */
+    /* Sub 9: the shooter's own number, eight bytes, handed whole to
+       the damage numbers under the ball's own key. */
     pkt[0] = SMOKE_SUB_BOSS_DAMAGE;
     for(int f = 1; f <= 8; ++f) pkt[f] = 0;
+    pkt[1] = 3;                 /* ball 3 */
+    pkt[2] = 232;               /* damage 232 */
+    damage_add_calls = 0;
     assert(smoke_ext_receive(pkt, 9));
+    assert(damage_add_calls == 1);
+    assert(damage_add_victim == 0x100 + 3 && damage_add_amount == 232);
+    assert(damage_add_x == 0.0f && damage_add_y == 0.0f && damage_add_z == 0.0f);
     assert(!smoke_ext_receive(pkt, 8)); /* short: refused */
+    assert(damage_add_calls == 1);       /* the short word drew nothing */
     assert(smoke_ext_boss_get(0)->x == 8.0f);
 
     /* A count of 0 is a valid whole wipe. */
@@ -406,6 +429,21 @@ with tempfile.TemporaryDirectory() as d:
 /* The store's word grows the hand's own count of grenades: the symbol
    the parser reaches for, defined here for the link. */
 unsigned char local_player_grenades = 3;
+
+/* The wire's own number, told where it landed: the recorder the sub 9
+   handler hands the shooter's damage to. */
+static int damage_add_calls;
+static int damage_add_victim;
+static int damage_add_amount;
+static float damage_add_x, damage_add_y, damage_add_z;
+void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
+    damage_add_calls++;
+    damage_add_victim = victim_id;
+    damage_add_amount = damage;
+    damage_add_x = x;
+    damage_add_y = y;
+    damage_add_z = z;
+}
 
 /* The recorder stands in for particle.c: it counts the puffs and keeps the
    last spawn's parameters. */
@@ -692,6 +730,21 @@ with tempfile.TemporaryDirectory() as d:
 /* The store's word grows the hand's own count of grenades: the symbol
    the parser reaches for, defined here for the link. */
 unsigned char local_player_grenades = 3;
+
+/* The wire's own number, told where it landed: the recorder the sub 9
+   handler hands the shooter's damage to. */
+static int damage_add_calls;
+static int damage_add_victim;
+static int damage_add_amount;
+static float damage_add_x, damage_add_y, damage_add_z;
+void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
+    damage_add_calls++;
+    damage_add_victim = victim_id;
+    damage_add_amount = damage;
+    damage_add_x = x;
+    damage_add_y = y;
+    damage_add_z = z;
+}
 
 /* The recorders stand in for the engine: the transforms remember their
    arguments, kv6_render snapshots each model and the seat it drew at. */
@@ -1311,6 +1364,21 @@ int main(void) {
    the parser reaches for, defined here for the link. */
 unsigned char local_player_grenades = 3;
 
+/* The wire's own number, told where it landed: the recorder the sub 9
+   handler hands the shooter's damage to. */
+static int damage_add_calls;
+static int damage_add_victim;
+static int damage_add_amount;
+static float damage_add_x, damage_add_y, damage_add_z;
+void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
+    damage_add_calls++;
+    damage_add_victim = victim_id;
+    damage_add_amount = damage;
+    damage_add_x = x;
+    damage_add_y = y;
+    damage_add_z = z;
+}
+
 /* One store body: the bytes after the packet id and the sub byte,
    packed the way Protocol.cpp writes them. */
 static size_t put_store(uint8_t* p, uint16_t zedcred, uint8_t wave, uint8_t phase,
@@ -1586,6 +1654,21 @@ int main(void) {
    the parser reaches for, defined here for the link. */
 unsigned char local_player_grenades = 3;
 
+/* The wire's own number, told where it landed: the recorder the sub 9
+   handler hands the shooter's damage to. */
+static int damage_add_calls;
+static int damage_add_victim;
+static int damage_add_amount;
+static float damage_add_x, damage_add_y, damage_add_z;
+void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
+    damage_add_calls++;
+    damage_add_victim = victim_id;
+    damage_add_amount = damage;
+    damage_add_x = x;
+    damage_add_y = y;
+    damage_add_z = z;
+}
+
 static char log_last[160];
 static int log_calls;
 void log_stub_info(const char* fmt, ...) {
@@ -1783,6 +1866,21 @@ int main(void) {
 /* The store's word grows the hand's own count of grenades: the symbol
    the parser reaches for, defined here for the link. */
 unsigned char local_player_grenades = 3;
+
+/* The wire's own number, told where it landed: the recorder the sub 9
+   handler hands the shooter's damage to. */
+static int damage_add_calls;
+static int damage_add_victim;
+static int damage_add_amount;
+static float damage_add_x, damage_add_y, damage_add_z;
+void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
+    damage_add_calls++;
+    damage_add_victim = victim_id;
+    damage_add_amount = damage;
+    damage_add_x = x;
+    damage_add_y = y;
+    damage_add_z = z;
+}
 
 static char log_last[160];
 static int log_calls;
@@ -2068,6 +2166,20 @@ with tempfile.TemporaryDirectory() as d:
         '#define max(a, b) ((a) > (b) ? (a) : (b))\n'
         '#define rgba(r, g, b, a) ((((unsigned)(a) & 0xFFU) << 24) | (((unsigned)(b) & 0xFFU) << 16) \\\n'
         '                        | (((unsigned)(g) & 0xFFU) << 8) | ((unsigned)(r) & 0xFFU))\n'
+        '/* The xray pass words, the way glew lends them. */\n'
+        'typedef unsigned int GLenum;\n'
+        'typedef unsigned char GLboolean;\n'
+        'typedef int GLint;\n'
+        '#define GL_FALSE 0\n#define GL_TRUE 1\n#define GL_ZERO 0\n'
+        '#define GL_BLEND 0x0BE2\n#define GL_GREATER 4\n'
+        '#define GL_DEPTH_FUNC 0x0B74\n#define GL_DEPTH_WRITEMASK 0x0B72\n'
+        '#define GL_BLEND_SRC 0x0BE1\n#define GL_BLEND_DST 0x0BE0\n'
+        'void glEnable(GLenum cap);\nvoid glDisable(GLenum cap);\n'
+        'void glBlendFunc(GLenum sfactor, GLenum dfactor);\n'
+        'void glDepthFunc(GLenum func);\nvoid glDepthMask(GLboolean flag);\n'
+        'GLboolean glIsEnabled(GLenum cap);\n'
+        'void glGetIntegerv(GLenum pname, GLint* params);\n'
+        'void glGetBooleanv(GLenum pname, GLboolean* params);\n'
         '#endif\n')
     (stub / 'map.h').write_text(
         '#ifndef MAP_H\n#define MAP_H\n'
@@ -2109,6 +2221,10 @@ with tempfile.TemporaryDirectory() as d:
         'extern struct Player players[256];\n'
         'extern unsigned char local_player_id;\n'
         'extern unsigned char local_player_grenades;\n'
+        '#endif\n')
+    (stub / 'config.h').write_text(
+        '#ifndef CONFIG_H\n#define CONFIG_H\n'
+        'extern struct { int damage_numbers; int boss_xray; } settings, settings_tmp;\n'
         '#endif\n')
     harness = r'''
 #include <assert.h>
@@ -2181,6 +2297,24 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
 }
 void kv6_calclight(int x, int y, int z) { (void)x; (void)y; (void)z; }
 
+/* The xray pass's own recorders: the GL state the silhouette borrows.
+   The blend's zero pair and the depth's Greater word are counted, the
+   blend lent and put back, and the state the pass saves is answered. */
+struct { int damage_numbers; int boss_xray; } settings, settings_tmp;
+static int gl_blend_calls, gl_zero_pairs, gl_greater_calls, gl_depthmask_off;
+static int gl_enable_blend, gl_disable_blend;
+void glEnable(GLenum cap) { if(cap == GL_BLEND) gl_enable_blend++; }
+void glDisable(GLenum cap) { if(cap == GL_BLEND) gl_disable_blend++; }
+void glBlendFunc(GLenum sfactor, GLenum dfactor) {
+    gl_blend_calls++;
+    if(sfactor == GL_ZERO && dfactor == GL_ZERO) gl_zero_pairs++;
+}
+void glDepthFunc(GLenum func) { if(func == GL_GREATER) gl_greater_calls++; }
+void glDepthMask(GLboolean flag) { if(!flag) gl_depthmask_off++; }
+GLboolean glIsEnabled(GLenum cap) { (void)cap; return 0; }
+void glGetIntegerv(GLenum pname, GLint* params) { (void)pname; *params = 1; }
+void glGetBooleanv(GLenum pname, GLboolean* params) { (void)pname; *params = 1; }
+
 /* The blood's recorder: every drop's colour, seat and shape. */
 static int particle_calls;
 static unsigned int part_color;
@@ -2198,6 +2332,21 @@ void particle_create(unsigned int color, float x, float y, float z, float veloci
 struct Player players[256];
 unsigned char local_player_id = 0;
 unsigned char local_player_grenades = 3;
+
+/* The wire's own number, told where it landed: the recorder the sub 9
+   handler hands the shooter's damage to. */
+static int damage_add_calls;
+static int damage_add_victim;
+static int damage_add_amount;
+static float damage_add_x, damage_add_y, damage_add_z;
+void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
+    damage_add_calls++;
+    damage_add_victim = victim_id;
+    damage_add_amount = damage;
+    damage_add_x = x;
+    damage_add_y = y;
+    damage_add_z = z;
+}
 
 /* The module's own dice, mirrored: the xorshift the pulses keep. */
 static unsigned int xs(unsigned int* s) {
@@ -2316,6 +2465,27 @@ int main(void) {
         assert(fabsf(scales[i] - (0.25f * 1.8f * size / 10.0f)) < 1e-5f);
     }
     assert(pushes == pops);
+
+    /* The silhouette: the same ball again, the piece drawn twice -
+       once plain, once behind the world's own depth - and the zero
+       pair, the Greater word and the blend lent and put back each
+       counted once. The tentacles keep their own colours: the chain
+       draws on neither pass. */
+    settings.boss_xray = 1;
+    render_calls = 0; scale_calls = 0; pushes = 0; pops = 0;
+    gl_blend_calls = 0; gl_zero_pairs = 0; gl_greater_calls = 0;
+    gl_depthmask_off = 0; gl_enable_blend = 0; gl_disable_blend = 0;
+    smoke_ext_boss_render();
+    assert(render_calls == 2 + expect);   /* the piece twice, the chain once */
+    assert(gl_zero_pairs == 1 && gl_greater_calls == 1);
+    assert(gl_depthmask_off == 1);
+    assert(gl_enable_blend == 1 && gl_disable_blend == 1);
+    assert(gl_blend_calls == 2);          /* the zero pair, then the restore */
+    assert(scale_calls == expect && pushes == pops);
+    settings.boss_xray = 0;
+    render_calls = 0; scale_calls = 0; pushes = 0; pops = 0;
+    smoke_ext_boss_render();
+    assert(render_calls == 1 + expect);   /* the plain word again */
 
     /* Past the grown share the chain is gone: age onto u = 0.30,
        where the pulse has already drawn the tentacle back in. */
@@ -2486,6 +2656,28 @@ int main(void) {
     smoke_ext_boss_update(1.0f);
     assert(particle_calls == 0);
 
+    /* The shooter's own number: sub 9 hands the wire's damage to the
+       damage numbers at the hit's own seat, the ball lifted onto the
+       0x100 key the marks keep the boss out of the players' way
+       under, read with the moves' own arithmetic. */
+    m = 0;
+    pkt[m++] = SMOKE_SUB_BOSS_DAMAGE;
+    pkt[m++] = 3;                 /* ball 3 */
+    pkt[m++] = 232; pkt[m++] = 0; /* damage 232 */
+    pkt[m++] = 32; pkt[m++] = 0;  /* x: 4 blocks */
+    pkt[m++] = 16; pkt[m++] = 0;  /* y: 2 blocks */
+    pkt[m++] = 24;                /* z: 6 blocks */
+    damage_add_calls = 0;
+    assert(smoke_ext_receive(pkt, m));
+    assert(damage_add_calls == 1);
+    assert(damage_add_victim == 0x100 + 3);
+    assert(damage_add_amount == 232);
+    assert(fabsf(damage_add_x - 4.0f) < 1e-4f);
+    assert(fabsf(damage_add_y - 2.0f) < 1e-4f);
+    assert(fabsf(damage_add_z - 6.0f) < 1e-4f);
+    assert(!smoke_ext_receive(pkt, m - 1)); /* short: refused */
+    assert(damage_add_calls == 1);
+
     puts("Smoke boss tentacle, seeker and blood tests passed");
     return 0;
 }
@@ -2504,6 +2696,7 @@ int main(void) {
                      '-include', str(stub / 'map.h'),
                      '-include', str(stub / 'matrix.h'),
                      '-include', str(stub / 'model.h'),
+                     '-include', str(stub / 'config.h'),
                      str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_boss.c'),
                      '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
@@ -5253,3 +5446,83 @@ assert 'ctx->style->colors[MU_COLOR_BASE] = ctx->style->colors[MU_COLOR_BORDER];
 assert 'ctx->style->colors[MU_COLOR_BUTTON] = ctx->style->colors[MU_COLOR_BORDER];' in hud_c20
 
 print('Beta coop page pins passed')
+
+# td_c56: the numbers the wire pays and the xray it stands the walkers
+# in. The client's estimate climbs the store's own ladder - the same
+# rows the server's table keeps (WeaponTiers.h), the stock rows
+# standing in for a world the store never stood in; sub 9 hands the
+# shooter's own number to the damage numbers under the ball's 0x100
+# key; and the silhouettes ride two roads - the teamplay ESP marks the
+# server flares each special and each boomer beat under, and the
+# boss's own black second pass behind the terrain, behind the
+# boss_xray setting.
+weapon_c56 = (root / 'src/weapon.c').read_text()
+assert 'static const int weapon_tier_damage[3][4][4] = {' in weapon_c56
+assert '{39, 80, 26, 26}, {59, 120, 40, 40}, {78, 160, 53, 53}, {98, 200, 66, 66}},' in weapon_c56
+assert '{17, 45, 11, 11}, {29, 75, 18, 18}, {35, 90, 22, 22}, {41, 105, 25, 25}},' in weapon_c56
+assert '{22, 30, 13, 13}, {32, 44, 19, 19}, {54, 74, 32, 32}, {54, 74, 32, 32}},' in weapon_c56
+assert 'const int rung = smoke_ext_store_tier(gun);' in weapon_c56
+assert 'rung >= 1 && rung <= 4 && gun >= 0 && gun <= 2' in weapon_c56
+assert 'return weapon_tier_damage[gun][rung - 1][1];' in weapon_c56
+assert 'return weapon_tier_damage[gun][rung - 1][3];' in weapon_c56
+assert weapon_c56.index('static const int weapon_tier_damage') < weapon_c56.index('int weapon_get_damage(')
+
+smoke_c56 = (root / 'src/smoke_ext.c').read_text()
+assert '#include "damagenumbers.h"' in smoke_c56
+assert 'const int damage = (int)read_u16le(body + 1);' in smoke_c56
+assert 'const float x = (float)read_s16le(body + 3) / 8.0f;' in smoke_c56
+assert 'const float z = (float)body[7] / 4.0f;' in smoke_c56
+assert 'damagenumbers_add(0x100 + (int)id, damage, x, y, z);' in smoke_c56
+assert 'if(len != 8)' in smoke_c56
+smoke_h56 = (root / 'src/smoke_ext.h').read_text()
+assert "9 (BossDamage) hands the shooter's own number to the" in smoke_h56
+
+boss_c56 = (root / 'src/smoke_ext_boss.c').read_text()
+assert '#include "config.h"' in boss_c56
+assert 'for(int pass = 0; pass < (settings.boss_xray ? 2 : 1); ++pass) {' in boss_c56
+assert 'static void boss_xray_begin(void) {' in boss_c56
+assert 'static void boss_xray_end(void) {' in boss_c56
+assert 'glBlendFunc(GL_ZERO, GL_ZERO);' in boss_c56
+assert 'glDepthFunc(GL_GREATER);' in boss_c56
+assert 'glDepthMask(GL_FALSE);' in boss_c56
+assert 'glIsEnabled(GL_BLEND)' in boss_c56
+assert boss_c56.index('static void boss_xray_begin') < boss_c56.index('boss_xray_begin();')
+
+config_h56 = (root / 'src/config.h').read_text()
+assert 'int boss_xray;' in config_h56
+config_c56 = (root / 'src/config.c').read_text()
+assert 'config_seti("client", "boss_xray"' in config_c56
+assert 'IMPORT_SETTING(settings.boss_xray, boss_xray, atoi(value) ? 1 : 0);' in config_c56
+main_c56 = (root / 'src/main.c').read_text()
+assert 'settings.boss_xray = 1;' in main_c56
+
+td_c56 = (root / 'src/td_server.c').read_text()
+# the flare each brute walks under, the source's own six colours
+assert 'static unsigned td_special_flare(int special) {' in td_c56
+assert 'case TD_SPECIAL_SPITTER: return 0x20FF60u;' in td_c56
+assert 'case TD_SPECIAL_TANK: return 0x3080FFu;' in td_c56
+assert 'case TD_SPECIAL_HEALER: return 0xA040FFu;' in td_c56
+assert 'case TD_SPECIAL_LEAPER: return 0xFF3030u;' in td_c56
+assert 'case TD_SPECIAL_BREAKER: return 0xFFD020u;' in td_c56
+assert 'case TD_SPECIAL_BOOMER: return 0xE06000u;' in td_c56
+# the ESP mark: teamplay's second sub, an endless outline in the world
+assert 'static void td_send_mark_seat(int seat, int id, unsigned rgb,' in td_c56
+assert 'buf[pos++] = TD_PACKET_TEAMPLAY_ID;' in td_c56
+assert 'buf[pos++] = 2; /* ESP Mark */' in td_c56
+assert 'td_put_f32le(buf + pos, (float)INFINITY);' in td_c56
+assert 'buf[pos++] = 1; /* the body\'s outline, in the world */' in td_c56
+assert 'buf[pos++] = flags;' in td_c56
+assert 'static void td_send_mark(int id, unsigned rgb, unsigned char flags) {' in td_c56
+assert td_c56.count('if(!td_seat_ext_teamplay_of(k) || !td_seats[k])') == 3  # the mark, the wearers' own two words
+# the marks the table owes: at the spawn, at the join, and each beat the
+# boomer's shade changes under
+assert 'td_send_mark(z->id, td_special_flare(z->special), 1);' in td_c56
+assert td_c56.count('td_send_mark_seat(seat, z->id,') == 1
+assert '&& td_seat_ext_teamplay_of(seat))' in td_c56
+assert '(shade_r << 16) | (shade_g << 8) | shade_b' in td_c56
+assert '1u | 4u);' in td_c56
+# the defs lend before the server borrows
+assert td_c56.index('static unsigned td_special_flare(int special);') < td_c56.index('td_special_flare(z->special)')
+assert td_c56.index('static void td_send_mark(int id, unsigned rgb, unsigned char flags);') < td_c56.index('td_send_mark(z->id,')
+
+print('Rung numbers and xray pins passed')

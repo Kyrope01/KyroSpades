@@ -2561,6 +2561,7 @@ int main(int argc, char** argv) {
            disabled individually in settings): floating damage numbers,
            session/technical stats, the live player counter and spectator ESP. */
         settings.damage_numbers = 1;
+        settings.boss_xray = 1;
         settings.killfeed_distance = 1; /* killfeed says how far the kill came from */
         settings.player_stats = 1;
         settings.player_technical_stats = 1;

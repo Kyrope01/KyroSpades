@@ -133,11 +133,34 @@ int weapon_block_damage(int gun) {
 	}
 }
 
+/* The ladder's own bite, the source's own damage columns (WeaponTiers.h
+   kGuns): the M14 eighty percent of the stock rifle, the SV99's head a
+   double hundred, the Remington's torso half again the stock shape's.
+   The rows are the store's: index 0 the class's own starting shape
+   (rung 1), the ladder climbing above it, the stock table below still
+   the word for a world the store never stood in. */
+static const int weapon_tier_damage[3][4][4] = {
+	{{39, 80, 26, 26}, {59, 120, 40, 40}, {78, 160, 53, 53}, {98, 200, 66, 66}},
+	{{17, 45, 11, 11}, {29, 75, 18, 18}, {35, 90, 22, 22}, {41, 105, 25, 25}},
+	{{22, 30, 13, 13}, {32, 44, 19, 19}, {54, 74, 32, 32}, {54, 74, 32, 32}},
+};
+
 /* Client-side estimate of per-hit body damage, used only to draw the cosmetic
    floating "damage numbers" HUD element. The server remains authoritative for
-   actual HP -- this table (classic AoS 0.75 values) exists purely so the
-   number shown to the shooter is in the right ballpark. */
+   actual HP -- and pays by the rung the store's word has the class in, so
+   the estimate climbs the same ladder (WeaponTiers.h) the server's own
+   table does; the stock rows below stand in for every world the store
+   never stood in. */
 int weapon_get_damage(int gun, int hit_type) {
+	const int rung = smoke_ext_store_tier(gun);
+	if(rung >= 1 && rung <= 4 && gun >= 0 && gun <= 2) {
+		switch(hit_type) {
+			case HITTYPE_HEAD: return weapon_tier_damage[gun][rung - 1][1];
+			case HITTYPE_ARMS: return weapon_tier_damage[gun][rung - 1][2];
+			case HITTYPE_LEGS: return weapon_tier_damage[gun][rung - 1][3];
+			default: return weapon_tier_damage[gun][rung - 1][0]; /* torso */
+		}
+	}
 	switch(gun) {
 		case WEAPON_RIFLE:
 			switch(hit_type) {

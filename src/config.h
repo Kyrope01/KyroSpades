@@ -113,6 +113,7 @@ extern struct RENDER_OPTIONS {
 	int auto_demo_recording;
 	int blood_marks;
 	int damage_numbers;
+	int boss_xray;                 /* the boss's black silhouette through the terrain */
 	int client_key_login;
 	int smoke_extension;
 	int killfeed_distance;

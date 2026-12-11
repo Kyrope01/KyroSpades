@@ -2091,6 +2091,14 @@ static td_zombie* td_zombie_slot(void) {
 	return NULL;
 }
 
+/* The xray's words stand further down the file, beside the seat's own
+   claims: the flares and the marks the walkers and the wick speak. */
+static unsigned td_special_flare(int special);
+static int td_seat_ext_teamplay_of(int seat);
+static void td_send_mark_seat(int seat, int id, unsigned rgb,
+                              unsigned char flags);
+static void td_send_mark(int id, unsigned rgb, unsigned char flags);
+
 /* A zombie wears its face: told at once to a client that claimed the
    outfits, the plain Zombie the aosprotocol's fourteenth theme
    numbers 64 - the client draws ZombieGrunt1 to 3 by player id, so a
@@ -2150,6 +2158,13 @@ static void td_zombie_full_send_seat(int seat, int outfits) {
 			                                      : TD_OUTFIT_ZOMBIE);
 			td_send_seat(seat, outfit, sizeof(outfit));
 		}
+		/* A brute stands out of the crowd from the door, its
+		   silhouette flared the colour of its own skin: the mark
+		   the joiner is owed, the same the walker carried out. */
+		if(z->special >= 0 && z->special < TD_SPECIAL_COUNT
+		   && td_seat_ext_teamplay_of(seat))
+			td_send_mark_seat(seat, z->id,
+			                  td_special_flare(z->special), 1);
 	}
 }
 
@@ -2244,6 +2259,10 @@ static void td_spawn_zombie(const td_horde_spawn_at* at, int special,
 	td_send_raw(tool, sizeof(tool));
 
 	td_dress_zombie(z->id, z->outfit);
+	/* The brute's own flare, told with its face: the mark the
+	   silhouettes stand the walker in, its colour the skin's own. */
+	if(st)
+		td_send_mark(z->id, td_special_flare(z->special), 1);
 	td_flush();
 }
 
@@ -6406,6 +6425,12 @@ static void td_boomer_tick(td_zombie* z) {
 		              shade_r, shade_g, shade_b, 0x70, 2, 1);
 		td_boss_smoke(1, SMOKE_STYLE_COLUMN, at, 1,
 		              shade_r, shade_g, shade_b, 0xC0, 15, 5);
+		/* the mark the walker carries pulses its shade: the same
+		   blink the bed and the column draw, the silhouette's own
+		   colour flipping at the wick's count */
+		td_send_mark(z->id,
+		             (shade_r << 16) | (shade_g << 8) | shade_b,
+		             1u | 4u);
 	}
 }
 
@@ -9327,6 +9352,55 @@ static int td_seat_ext_pie_of(int seat) {
 
 static int td_seat_ext_teamplay_of(int seat) {
 	return seat ? td_seat_ext_teamplay[seat] : td_ext_teamplay;
+}
+
+/* The flare each brute walks under, the colour of its own skin - the
+   source's brute_flare, green, blue, purple, red, yellow, dark
+   orange - the silhouette the ESP mark stands the walker in. */
+static unsigned td_special_flare(int special) {
+	switch(special) {
+		case TD_SPECIAL_SPITTER: return 0x20FF60u;
+		case TD_SPECIAL_TANK: return 0x3080FFu;
+		case TD_SPECIAL_HEALER: return 0xA040FFu;
+		case TD_SPECIAL_LEAPER: return 0xFF3030u;
+		case TD_SPECIAL_BREAKER: return 0xFFD020u;
+		case TD_SPECIAL_BOOMER: return 0xE06000u;
+		default: return 0x20FF60u;
+	}
+}
+
+/* The xray's own word: the ESP mark, the teamplay extension's second
+   sub, an endless outline in the world under the flare's own colour,
+   the source's send_mark said in this table's own bytes. The mark
+   walks off with the body: the flag the client clears at the slot's
+   next spawn. */
+static void td_send_mark_seat(int seat, int id, unsigned rgb,
+                              unsigned char flags) {
+	unsigned char buf[13];
+	size_t pos = 0;
+	buf[pos++] = TD_PACKET_TEAMPLAY_ID;
+	buf[pos++] = 2; /* ESP Mark */
+	buf[pos++] = (unsigned char)id;
+	td_put_f32le(buf + pos, (float)INFINITY);
+	pos += 4;
+	buf[pos++] = 1; /* the body's outline, in the world */
+	buf[pos++] = flags;
+	buf[pos++] = (unsigned char)(rgb & 0xFFu);
+	buf[pos++] = (unsigned char)((rgb >> 8) & 0xFFu);
+	buf[pos++] = (unsigned char)((rgb >> 16) & 0xFFu);
+	buf[pos++] = 0; /* no message id */
+	td_send_seat(seat, buf, pos);
+}
+
+/* The mark the whole table owes: every seat that claimed the
+   teamplay word, the host's own included. */
+static void td_send_mark(int id, unsigned rgb, unsigned char flags) {
+	int k;
+	for(k = 0; k < TD_COOP_MAX; ++k) {
+		if(!td_seat_ext_teamplay_of(k) || !td_seats[k])
+			continue;
+		td_send_mark_seat(k, id, rgb, flags);
+	}
 }
 
 static unsigned char td_seat_team_of(int seat) {

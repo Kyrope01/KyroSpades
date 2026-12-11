@@ -3,7 +3,8 @@
  * ride this channel. This module parses and stores sub packets 0
  * (Smoke), 1 (Clear), 2 (Path), 3 (Turrets), 4 (TurretShot), 5 (Core)
  * and 6 (Store); sub 7 (BossFull) and 8 (BossMove) feed the boss
- * balls, and 9 (BossDamage) is shelved for the damage numbers.
+ * balls, and 9 (BossDamage) hands the shooter's own number to the
+ * damage numbers.
  * KyroSpades is GPL-3.0-or-later. See LICENSE.
  */
 #ifndef SMOKE_EXT_H

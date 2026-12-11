@@ -24,7 +24,7 @@
  *   sub 8  BossMove count ; ten bytes per ball: id x s16 y s16 z u8
  *                 yaw_pack roll_pack flags hp u16
  *   sub 9  BossDamage id damage u16 x s16 y s16 z u8 ; the shooter's
- *                 own number, shelved for the damage numbers
+ *                 own number, handed to the damage numbers
  *
  * The claim and the dispatch live in network.c. The turret models, the
  * boss balls' flesh and the core's seat in the gamemode live in
@@ -34,6 +34,7 @@
 #include <string.h>
 #include "player.h"
 #include "smoke_ext.h"
+#include "damagenumbers.h"
 
 static struct smoke smokes[SMOKE_MAX];
 static struct smoke_path paths[SMOKE_MAX];
@@ -384,11 +385,21 @@ static bool parse_boss_move(const uint8_t* body, size_t len) {
 }
 
 /* Sub 9, the shooter's own number: eight bytes naming the ball and
-   the wound. The damage numbers ride a later pass; the wire owes the
-   shooter, so the sub is accepted and shelved. */
+   the wound. The server's word outranks any estimate the client's
+   own weapon table could make, so the amount goes straight to the
+   damage numbers under the ball's own key - 0x100 above any player
+   slot, as the source's own indicator keys its balls - at the wire's
+   packed seat, read with the moves' own arithmetic. */
 static bool parse_boss_damage(const uint8_t* body, size_t len) {
-    (void)body;
-    return len == 8;
+    if(len != 8)
+        return false;
+    const uint8_t id = body[0];
+    const int damage = (int)read_u16le(body + 1);
+    const float x = (float)read_s16le(body + 3) / 8.0f;
+    const float y = (float)read_s16le(body + 5) / 8.0f;
+    const float z = (float)body[7] / 4.0f;
+    damagenumbers_add(0x100 + (int)id, damage, x, y, z);
+    return true;
 }
 
 bool smoke_ext_receive(const uint8_t* data, size_t len) {

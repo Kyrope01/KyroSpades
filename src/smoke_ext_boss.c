@@ -5,7 +5,9 @@
    tentacles grow out of the same wire ids XRspades seeds its pulses
    by, the two seekers aim at the near local player, and the blood
    pours while it rolls and gushes when the wire's hp falls. The death
-   burst and the damage numbers wait on their own pass. KyroSpades is
+   burst waits on its own pass, the shooter's damage number rides the
+   parser's sub 9, and the ball stands in its black xray silhouette
+   wherever the world hides it. KyroSpades is
    GPL-3.0-or-later. See LICENSE. */
 
 #include <math.h>
@@ -14,6 +16,7 @@
 #include <string.h>
 
 #include "common.h"
+#include "config.h"
 #include "map.h"
 #include "matrix.h"
 #include "model.h"
@@ -487,6 +490,40 @@ void smoke_ext_boss_update(float dt) {
         if(!seen[s] && anims[s].live) memset(&anims[s], 0, sizeof anims[s]);
 }
 
+/* The ball's own xray, the source's black silhouette: the pieces draw
+   once more wherever the world stands between them and the eye. The
+   depth's Greater test keeps only the fragments the terrain hides -
+   the pass the source's renderer runs behind its boss - and the
+   blend's zero pair paints each of them black whatever the piece's
+   own colours are, the engine's own immediate words for the source's
+   xrayColor (0, 0, 0). The state the pass borrows is saved and put
+   back, the camera's own idiom. */
+static int boss_xray_blend_was_on;
+static int boss_xray_depth_func;
+static unsigned char boss_xray_depth_write_was_on;
+static int boss_xray_blend_src;
+static int boss_xray_blend_dst;
+
+static void boss_xray_begin(void) {
+    boss_xray_blend_was_on = glIsEnabled(GL_BLEND);
+    glGetIntegerv(GL_DEPTH_FUNC, &boss_xray_depth_func);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &boss_xray_depth_write_was_on);
+    glGetIntegerv(GL_BLEND_SRC, &boss_xray_blend_src);
+    glGetIntegerv(GL_BLEND_DST, &boss_xray_blend_dst);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_ZERO);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_FALSE);
+}
+
+static void boss_xray_end(void) {
+    glDepthFunc((GLenum)boss_xray_depth_func);
+    glDepthMask((GLboolean)boss_xray_depth_write_was_on);
+    glBlendFunc((GLenum)boss_xray_blend_src, (GLenum)boss_xray_blend_dst);
+    if(!boss_xray_blend_was_on)
+        glDisable(GL_BLEND);
+}
+
 void smoke_ext_boss_render(void) {
     const int count = smoke_ext_boss_count();
     if(count < 1) return;
@@ -499,50 +536,59 @@ void smoke_ext_boss_render(void) {
             if(anims[s].live && anims[s].id == ball->id) { a = &anims[s]; break; }
         if(!a) continue; /* update has not run since the wire spoke */
         if(!map_object_visible(a->x, a->y, a->z)) continue;
-        for(int p = 0; p < ball->piece_count; ++p) {
-            const struct smoke_boss_piece* piece = &ball->pieces[p];
-            if(!piece->alive || piece->variant > 8 || piece->part > 5) continue;
-            struct kv6_t* model = &boss_models[piece->variant][piece->part];
-            if(model->voxel_count == 0) continue; /* the folder skips the part */
-            /* The piece's bearing. The wire's frame is the client's
-               (x, -z, y), so the latitude's up is the client's y. */
-            const float st = sinf(piece->theta), ct = cosf(piece->theta);
-            const float cp = cosf(piece->phi), sp = sinf(piece->phi);
-            const float bx = st * cp, by = sp, bz = ct * cp;
-            float ox, oy, oz;
-            boss_mat_vec(a->orient, bx, by, bz, &ox, &oy, &oz);
-            const float olen = sqrtf(ox * ox + oy * oy + oz * oz);
-            if(olen < 0.001f) continue; /* the roll stood it on a pole */
-            ox /= olen;
-            oy /= olen;
-            oz /= olen;
-            /* XRspades' embed: the torso rides shallow, the head mid,
-               the rest by the piece's own tilt around the ball. */
-            const float depth = piece->orient * (1.0f / BOSS_TAU);
-            const float embed = piece->part == 0 ? 0.05f + 0.30f * depth
-                             : piece->part == 1 ? 0.30f + 0.25f * depth
-                                                : 0.30f + 0.30f * depth;
-            float sx, sy, sz;
-            boss_mat_vec(a->orient, bx * BOSS_RADIUS * embed,
-                         by * BOSS_RADIUS * embed, bz * BOSS_RADIUS * embed,
-                         &sx, &sy, &sz);
-            const float atx = a->x + sx;
-            const float aty = a->y + sy - BOSS_SINK;
-            const float atz = a->z + sz;
-            /* The part stands out along its bearing and tilts by its
-               own angle about it; the recipe is the barrels' own. A
-               bearing the roll stood straight up asks pointAt for
-               trouble, which XRspades answers by turning the head
-               aside; that polish rides a later pass. */
-            matrix_push(matrix_model);
-            matrix_translate(matrix_model, atx, aty, atz);
-            matrix_pointAt(matrix_model, ox, oy, oz);
-            matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
-            matrix_rotate(matrix_model, piece->orient * BOSS_RAD2DEG, 0.0F, 0.0F, 1.0F);
-            kv6_calclight((int)atx, (int)aty, (int)atz);
-            matrix_upload();
-            kv6_render(model, 0);
-            matrix_pop(matrix_model);
+        /* The plain pass first, then the silhouette: the same seats
+           and the same frames drawn again behind the world's own
+           depth, the tentacles left to their own colours. */
+        for(int pass = 0; pass < (settings.boss_xray ? 2 : 1); ++pass) {
+            if(pass == 1)
+                boss_xray_begin();
+            for(int p = 0; p < ball->piece_count; ++p) {
+                const struct smoke_boss_piece* piece = &ball->pieces[p];
+                if(!piece->alive || piece->variant > 8 || piece->part > 5) continue;
+                struct kv6_t* model = &boss_models[piece->variant][piece->part];
+                if(model->voxel_count == 0) continue; /* the folder skips the part */
+                /* The piece's bearing. The wire's frame is the client's
+                   (x, -z, y), so the latitude's up is the client's y. */
+                const float st = sinf(piece->theta), ct = cosf(piece->theta);
+                const float cp = cosf(piece->phi), sp = sinf(piece->phi);
+                const float bx = st * cp, by = sp, bz = ct * cp;
+                float ox, oy, oz;
+                boss_mat_vec(a->orient, bx, by, bz, &ox, &oy, &oz);
+                const float olen = sqrtf(ox * ox + oy * oy + oz * oz);
+                if(olen < 0.001f) continue; /* the roll stood it on a pole */
+                ox /= olen;
+                oy /= olen;
+                oz /= olen;
+                /* XRspades' embed: the torso rides shallow, the head mid,
+                   the rest by the piece's own tilt around the ball. */
+                const float depth = piece->orient * (1.0f / BOSS_TAU);
+                const float embed = piece->part == 0 ? 0.05f + 0.30f * depth
+                                 : piece->part == 1 ? 0.30f + 0.25f * depth
+                                                    : 0.30f + 0.30f * depth;
+                float sx, sy, sz;
+                boss_mat_vec(a->orient, bx * BOSS_RADIUS * embed,
+                             by * BOSS_RADIUS * embed, bz * BOSS_RADIUS * embed,
+                             &sx, &sy, &sz);
+                const float atx = a->x + sx;
+                const float aty = a->y + sy - BOSS_SINK;
+                const float atz = a->z + sz;
+                /* The part stands out along its bearing and tilts by its
+                   own angle about it; the recipe is the barrels' own. A
+                   bearing the roll stood straight up asks pointAt for
+                   trouble, which XRspades answers by turning the head
+                   aside; that polish rides a later pass. */
+                matrix_push(matrix_model);
+                matrix_translate(matrix_model, atx, aty, atz);
+                matrix_pointAt(matrix_model, ox, oy, oz);
+                matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+                matrix_rotate(matrix_model, piece->orient * BOSS_RAD2DEG, 0.0F, 0.0F, 1.0F);
+                kv6_calclight((int)atx, (int)aty, (int)atz);
+                matrix_upload();
+                kv6_render(model, 0);
+                matrix_pop(matrix_model);
+            }
+            if(pass == 1)
+                boss_xray_end();
         }
         boss_tentacles_render(ball, a);
     }
