@@ -32,7 +32,7 @@
  */
 
 #include <string.h>
-
+#include "player.h"
 #include "smoke_ext.h"
 
 static struct smoke smokes[SMOKE_MAX];
@@ -286,6 +286,17 @@ static bool parse_store(const uint8_t* body, size_t len) {
     fresh.core_top_z = q[4];
     fresh.core_ground_z = q[5];
     fresh.received = true;
+    /* The purse's word carries the hand's own grenade count too,
+       and the hand's count only grows to it, never shrinks: a
+       grenade the hand threw that the wire has not booked yet
+       stays thrown. The server's own count is the truth of the
+       pouch - the rocket's wider pouch among it - and the hand
+       that never hears it would keep an empty pouch however full
+       the server held. The blocks stand apart: the server never
+       books a block spent, its word says fifty, and a hand that
+       grew to it would build forever. */
+    if(fresh.grenades > local_player_grenades)
+        local_player_grenades = fresh.grenades;
     store = fresh;
     return true;
 }

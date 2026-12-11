@@ -2084,6 +2084,7 @@ with tempfile.TemporaryDirectory() as d:
         'struct { struct Position eye; } physics; };\n'
         'extern struct Player players[256];\n'
         'extern unsigned char local_player_id;\n'
+        'extern unsigned char local_player_grenades;\n'
         '#endif\n')
     harness = r'''
 #include <assert.h>
@@ -2172,6 +2173,7 @@ void particle_create(unsigned int color, float x, float y, float z, float veloci
 
 struct Player players[256];
 unsigned char local_player_id = 0;
+unsigned char local_player_grenades = 3;
 
 /* The module's own dice, mirrored: the xorshift the pulses keep. */
 static unsigned int xs(unsigned int* s) {
@@ -5180,3 +5182,32 @@ assert 'memset(td_store_seat_sent_level[0], 0,' in td_c54
 assert td_c54.index('td_store_seat_sent_any[0] = 0;') > td_c54.index('td_core_last_sent = 0;')
 
 print('Class swap and return pins passed')
+
+# td_c55: the refill's own word, the mend's own silence. The magazine's
+# answer alone never filled a hand: the reference's refill word (Restock)
+# rides beside it and resets the client's own count of grenades and
+# blocks, its health and its magazine whole, the switch's own sound the
+# sign. The mend heals in a fall's own silence, not the gun's bell - a
+# full chest rang hurt on every breath at the core. The purse's word
+# carries the hand's grenade count and the hand's count only grows to
+# it, never shrinks: the server's pouch is the truth of it, the rocket's
+# wider pouch among it; the blocks stand apart, the server never books a
+# block spent, its word always says fifty.
+td_c55 = (root / 'src/td_server.c').read_text()
+assert 'restock[0] = PACKET_RESTOCK_ID;' in td_c55
+assert 'restock[1] = 0;' in td_c55
+assert td_c55.index('td_send_raw_unreliable(buf, sizeof(buf));') < td_c55.index('restock[0] = PACKET_RESTOCK_ID;')
+assert td_c55.count('td_restock_player();') == 5  # the store's words, the reload and the mend, as before
+# the mend: the refill said first, the health after so a card's bonus stands; a fall's silence, never the gun's bell
+assert td_c55.count('td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_FALL,') == 2  # the card and the mend
+assert td_c55.count('td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_WEAPON') == 0
+assert td_c55.index('td_restock_player();') < td_c55.index('td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_FALL,')
+# the client's own pouch, grown to the wire's word, never shrunk by it
+td_c55_s = (root / 'src/smoke_ext.c').read_text()
+assert '#include "player.h"' in td_c55_s
+assert 'if(fresh.grenades > local_player_grenades)' in td_c55_s
+assert 'local_player_grenades = fresh.grenades;' in td_c55_s
+assert 'fresh.blocks > local_player_blocks' not in td_c55_s  # the blocks stand apart
+assert td_c55_s.index('if(fresh.grenades > local_player_grenades)') < td_c55_s.index('store = fresh;')
+
+print('Refill word pins passed')

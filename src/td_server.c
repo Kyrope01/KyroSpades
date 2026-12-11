@@ -4020,6 +4020,7 @@ static void td_spade_swing(void) {
    counts is its own to spend and to reload. */
 static void td_restock_player(void) {
 	unsigned char buf[4];
+	unsigned char restock[2];
 	const td_gun_spec* gun =
 		&td_guns[td_player.weapon % 3][td_gun_tier()];
 	buf[0] = PACKET_WEAPONRELOAD_ID;
@@ -4027,6 +4028,15 @@ static void td_restock_player(void) {
 	buf[2] = (unsigned char)gun->clip;
 	buf[3] = (unsigned char)(gun->stock > 255 ? 255 : gun->stock);
 	td_send_raw_unreliable(buf, sizeof(buf));
+	/* The reference's own refill word beside the magazine's: the
+	   hand's own count of grenades and blocks, and its health, is
+	   the client's own to hold - the wire's word resets them
+	   whole, the switch's own sound the sign of it. The magazine
+	   alone was never enough: a hand that never hears the word
+	   keeps its empty pouch however full the server's own count */
+	restock[0] = PACKET_RESTOCK_ID;
+	restock[1] = 0;
+	td_send_raw(restock, sizeof(restock));
 }
 
 /* ------------------------------------------------------------------ */
@@ -4071,12 +4081,16 @@ static void td_core_mend_tick(void) {
 	if(td_world_time - td_core_mend_last < TD_CORE_MEND_GAP)
 		return;
 	td_core_mend_last = td_world_time;
-	td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_WEAPON,
-	                 0.0F, 0.0F, 0.0F);
 	if(td_player_grenades < allowance)
 		td_player_grenades = allowance;
 	td_player_blocks = 50;
 	td_restock_player();
+	/* after the refill's own word, so a health the cards raised
+	   stands over the word's plain hundred; and a fall's own
+	   silence, not the gun's bell - a mend is no hurt, and the
+	   wire's hurt word rang on every breath at a full chest */
+	td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_FALL,
+	                 0.0F, 0.0F, 0.0F);
 }
 
 /* The effect carried out. False when it cannot stand - a core at full
@@ -4110,7 +4124,7 @@ static int td_store_apply(int index) {
 				return 0;
 			if(td_player.hp >= 100 + td_max_hp_bonus)
 				return 0;
-			td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_WEAPON, 0.0F, 0.0F, 0.0F);
+			td_set_player_hp(100 + td_max_hp_bonus, TD_KILL_FALL, 0.0F, 0.0F, 0.0F);
 			return 1;
 		case TD_STORE_BLOCKS:
 			if(td_player_blocks >= 50)
