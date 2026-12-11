@@ -4388,6 +4388,24 @@ static int td_turret_at(int x, int y, int z) {
 	return -1;
 }
 
+/* The ground a standing sentry leans on: its pillar's own two blocks
+   and the one cell they stand on. The zone holds its hand over the
+   core's ground, but a sentry's own ground is the builder's own work:
+   a dig that takes it lands like any dig, and the gun falls with it,
+   wherever it was raised - the zone's silence would otherwise keep
+   the pillar's own cells standing forever, the model over them none
+   the wiser, a pillar raised beside the core no hand could take down. */
+static int td_turret_ground_at(int x, int y, int z) {
+	for(int k = 0; k < TD_TURRET_MAX; ++k) {
+		const td_turret* t = &td_turrets[k];
+		if(!t->used || t->x != x || t->y != y)
+			continue;
+		if(z == t->z + 1 || z == t->z || z == t->z - 1)
+			return k;
+	}
+	return -1;
+}
+
 /* One of the pillar's own blocks, stood by the world's own hand: the
    wire told, the live map kept true, the horde's field told too. */
 static void td_turret_block_cell(int x, int y, int z, unsigned rgb) {
@@ -9955,7 +9973,10 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			memcpy(&x, data + 3, 4);
 			memcpy(&y, data + 7, 4);
 			memcpy(&z, data + 11, 4);
-			if(td_core_zone_cell(x, y, z))
+			if(td_core_zone_cell(x, y, z)
+			   && (data[2] == TD_BUILD_BLOCK
+			       || td_core_column_cell(x, y, z)
+			       || td_turret_ground_at(x, y, z) < 0))
 				break;
 			if(data[2] == TD_BUILD_BLOCK && td_horde_running() &&
 			   !td_horde_can_build(x, y, z)) {
@@ -10374,7 +10395,10 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			memcpy(&x, data + 3, 4);
 			memcpy(&y, data + 7, 4);
 			memcpy(&z, data + 11, 4);
-			if(td_core_zone_cell(x, y, z))
+			if(td_core_zone_cell(x, y, z)
+			   && (data[2] == TD_BUILD_BLOCK
+			       || td_core_column_cell(x, y, z)
+			       || td_turret_ground_at(x, y, z) < 0))
 				break;
 			if(data[2] == TD_BUILD_BLOCK && td_horde_running() &&
 			   !td_horde_can_build(x, y, z)) {

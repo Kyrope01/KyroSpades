@@ -3438,6 +3438,34 @@ assert ('!td_horde_solid(t->x, t->y, t->z + 1)\n'
         '\t\t   || !td_horde_solid(t->x, t->y, t->z)\n'
         '\t\t   || !td_horde_solid(t->x, t->y, t->z - 1)) {') in td_c25
 
+# td_c25b: the zone's silence holds its hand over the core's ground, but
+# a standing sentry's own ground - its pillar's two blocks and the cell
+# they stand on - is the builder's own work: a dig that takes it lands
+# like any dig, so the gun falls wherever it was raised. Without the
+# exemption a pillar raised inside the zone could never come down by the
+# spade or the gun, and its model floated over ground the diggers only
+# seemed to take.
+td_c25b = (root / 'src/td_server.c').read_text()
+assert 'static int td_turret_ground_at(int x, int y, int z)' in td_c25b
+assert ('if(z == t->z + 1 || z == t->z || z == t->z - 1)\n'
+        '\t\t\treturn k;') in td_c25b
+# the exemption rides both roads, the host's own and the guest's
+assert td_c25b.count('td_turret_ground_at(x, y, z) < 0') == 2
+assert ('if(td_core_zone_cell(x, y, z)\n'
+        '\t\t\t   && (data[2] == TD_BUILD_BLOCK\n'
+        '\t\t\t       || td_core_column_cell(x, y, z)\n'
+        '\t\t\t       || td_turret_ground_at(x, y, z) < 0))\n'
+        '\t\t\t\tbreak;') in td_c25b
+assert td_c25b.count('if(td_core_zone_cell(x, y, z)\n'
+                     '\t\t\t   && (data[2] == TD_BUILD_BLOCK') == 2
+# the helper stands before both seats' roads borrow it
+assert td_c25b.index('static int td_turret_ground_at(int x, int y, int z)') \
+    < td_c25b.index('if(td_core_zone_cell(x, y, z)\n'
+                    '\t\t\t   && (data[2] == TD_BUILD_BLOCK')
+# the core's own column stays held, exemption or not
+assert 'static int td_core_column_cell(int x, int y, int z)' in td_c25b
+print('Turret zone ground pins passed')
+
 # td_c26: the magazine and the bench. The trigger spends no restock - the
 # clip is the client's own count, its reload its own work - and the seat
 # word 255 answers with the bench, never a blue rise.
