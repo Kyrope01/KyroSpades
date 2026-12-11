@@ -1,0 +1,11 @@
+# The weapon mods' own fitter, read warm every second while the game
+# draws, so a model's size is tuned without a rebuild or a restart.
+# A line with a bare number fits every dress:
+# 1.1
+# A line with a folder name and a number fits that dress alone
+# (the folder the mod lives in, under TowerDefense/kv6/WeaponMods):
+# RifleLvl3 1.2
+# GrenadeRPG 0.8
+# Lines this file cannot read are passed over; the file may be
+# emptied or taken away - the stock scale stands until a number
+# says another.
