@@ -22,6 +22,10 @@ harness = r'''
 #include <string.h>
 #include "smoke_ext.h"
 
+/* The store's word grows the hand's own count of grenades: the symbol
+   the parser reaches for, defined here for the link. */
+unsigned char local_player_grenades = 3;
+
 /* One sub 0 packet around a smoke the test chooses. */
 static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
                         float z, uint8_t radius, uint8_t r, uint8_t g, uint8_t b,
@@ -398,6 +402,10 @@ with tempfile.TemporaryDirectory() as d:
 #include "smoke_ext.h"
 #include "common.h"
 #include <math.h>
+
+/* The store's word grows the hand's own count of grenades: the symbol
+   the parser reaches for, defined here for the link. */
+unsigned char local_player_grenades = 3;
 
 /* The recorder stands in for particle.c: it counts the puffs and keeps the
    last spawn's parameters. */
@@ -1294,6 +1302,10 @@ int main(void) {
 #include <stdio.h>
 #include <string.h>
 #include "smoke_ext.h"
+
+/* The store's word grows the hand's own count of grenades: the symbol
+   the parser reaches for, defined here for the link. */
+unsigned char local_player_grenades = 3;
 
 /* One store body: the bytes after the packet id and the sub byte,
    packed the way Protocol.cpp writes them. */
