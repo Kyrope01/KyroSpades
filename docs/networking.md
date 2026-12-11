@@ -105,9 +105,13 @@ Rules this client keeps, all in `src/daytime_weather.c`:
   water sun term and the model lighting all read that scale, they go dark
   together. The shadow pass is skipped at night — there is no sun to cast one —
   and the baked (non-shader) paths remesh once when the time flips.
-* Demos: `demo_start_record()` writes the Sky in force into the recording, so a
-  demo that starts mid-match replays the right time, and `demo_reset_world()`
-  forgets the Time so a seek replays it from the packet.
+* Demos: right after the first recorded `StateData`, the recorder writes the
+  Sky and teamplay state in force (`demo_record_initial_state()`), so a demo
+  that starts mid-match replays the right time and teamplay state, and
+  `demo_reset_world()` forgets the Time so a seek replays it from the packet.
+  The second byte of the recording header (the protocol version) is rewritten
+  with the version the server actually accepted (0.75 is tried first, then
+  0.76) once the connect attempt finishes.
 
 This mirrors ZeroSpades' implementation (PR #76), which is still open there; the
 wire layout is the registered aosprotocol v1 one, so either client can talk to

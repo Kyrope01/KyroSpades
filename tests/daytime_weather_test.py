@@ -167,11 +167,11 @@ assert 'bool supports_daytime_weather = false;' in network_c
 assert 'p->entries[k].version >= DAYTIME_WEATHER_VERSION' in network_c
 assert 'daytime_weather_set_negotiated(supports_daytime_weather);' in network_c
 assert 'reply.length = 4 + (supports_teamplay ? 1 : 0)' in network_c
-assert '+ (supports_daytime_weather ? 1 : 0);' in network_c
+assert '+ (supports_daytime_weather ? 1 : 0)' in network_c
 assert 'daytime_weather_set_negotiated(supports_daytime_weather);' in network_c
 assert '(struct PacketExtInfoEntry){ EXT_DAYTIME_WEATHER, DAYTIME_WEATHER_VERSION }' in network_c
 assert 'packets[DAYTIME_WEATHER_PACKET_ID] = read_PacketDaytimeWeather;' in network_c
-assert network_c.count('daytime_weather_reset_connection();') == 4  # init, connect, disconnect, kick
+assert network_c.count('daytime_weather_reset_connection();') == 5  # init, enet connect, room connect, disconnect, kick
 
 # The sun and the fog both follow the time of day; dynamic lights do not.
 assert '* daytime_weather_sunlight();' in lighting

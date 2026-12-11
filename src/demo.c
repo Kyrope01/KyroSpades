@@ -1,8 +1,9 @@
 
 /*
     Demo recording and playback for KyroSpades.  See demo.h for the design
-    overview.  Recording is unchanged from the original; playback is adapted
-    from ZeroSpades' DemoPlayer / DemoNetClient.
+    overview.  Recording writes the raw server-to-client packet stream in the
+    aos_replay v1 container; playback is adapted from ZeroSpades'
+    DemoPlayer / DemoNetClient.
 */
 
 #include <stdio.h>
@@ -98,7 +99,7 @@ int demo_list_files(char*** out) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
-   Recording  (original KyroSpades code, unchanged)
+   Recording
    ═══════════════════════════════════════════════════════════════════ */
 
 struct Demo CurrentDemo;
@@ -106,6 +107,7 @@ static const struct Demo ResetStruct;
 
 FILE* create_demo_file(void) {
     char file_name[128];
+    char base[96];
     char dir_path[] = "demos";
 
     /* Keep the explicit cast: an older Beta CI workflow used a broad sed rule
@@ -117,20 +119,45 @@ FILE* create_demo_file(void) {
     time_t demo_time;
     time(&demo_time);
     struct tm* tm_info = localtime(&demo_time);
-    snprintf(file_name, sizeof(file_name),
-             "%s/%04d-%02d-%02d_%02d-%02d-%02d.demo", dir_path,
-             tm_info->tm_year + 1900, tm_info->tm_mon + 1, tm_info->tm_mday,
-             tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec);
+    if (tm_info) {
+        snprintf(base, sizeof(base), "%s/%04d-%02d-%02d_%02d-%02d-%02d", dir_path,
+                 tm_info->tm_year + 1900, tm_info->tm_mon + 1, tm_info->tm_mday,
+                 tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec);
+    } else {
+        snprintf(base, sizeof(base), "%s/demo-%lld", dir_path, (long long)demo_time);
+    }
+
+    /* Two connect attempts in the same second (0.75, then 0.76) would clash
+       on the timestamped name; pick the first free variant rather than
+       truncating the recording that is already there. */
+    int attempt = 0;
+    for (;;) {
+        if (attempt == 0)
+            snprintf(file_name, sizeof(file_name), "%s.demo", base);
+        else
+            snprintf(file_name, sizeof(file_name), "%s-%d.demo", base, attempt);
+        if (!file_exists(file_name)) break;
+        if (++attempt > 99) {
+            log_error("Demo: no free file name for %s", base);
+            return NULL;
+        }
+    }
 
     FILE* file = fopen(file_name, "wb");
     if (!file) {
-        log_info("Demo failed to create file");
+        log_error("Demo failed to create file '%s'", file_name);
         return NULL;
     }
 
-    /* aos_replay header: file version 1, protocol 0.75 (3) */
-    unsigned char value = 1; fwrite(&value, 1, 1, file);
-    value = 3;               fwrite(&value, 1, 1, file);
+    /* aos_replay header: file version 1; the protocol version byte is a
+       placeholder here and is rewritten by demo_set_protocol_version() once
+       the connection attempt that produces the packets has succeeded. */
+    unsigned char header[2] = { 1, 3 };
+    if (fwrite(header, 1, sizeof(header), file) != sizeof(header)) {
+        log_error("Demo: could not write the header to '%s'", file_name);
+        fclose(file);
+        return NULL;
+    }
     return file;
 }
 
@@ -159,32 +186,76 @@ static void demo_record_teamplay_packet(const uint8_t* data, size_t len) {
     packet.dataLength = len;
     register_demo_packet(&packet);
 }
+
+/* Set when a recording starts; cleared once the initial state has been
+   written or the recording stops. The initial-state packets are deliberately
+   NOT written at demo_start_record time: recording begins before the connect
+   attempt, before any extension has been negotiated, so they would always
+   no-op there. They are written after the first recorded StateData instead,
+   when ExtInfo has been processed and the Sky/teamplay state is known. */
+static bool g_initial_state_pending = false;
+
+/* Rewrite the protocol-version byte (offset 1) of the recording header.
+   Called by the connection code once the version the server actually
+   accepted is known (0.75 is tried first, then 0.76), so the file matches
+   the bytes inside. */
+void demo_set_protocol_version(int version) {
+    if (version < 3 || version > 4) return;
+    FILE* fp = CurrentDemo.fp;
+    if (!fp) return;
+
+    long pos = ftell(fp);
+    if (pos < 0) { log_warn("Demo: cannot seek to header"); return; }
+    fflush(fp);
+    if (fseek(fp, 1, SEEK_SET) != 0) {
+        log_warn("Demo: cannot seek to version byte");
+        return;
+    }
+    unsigned char v = (unsigned char)version;
+    int ok = fwrite(&v, 1, 1, fp) == 1;
+    if (fseek(fp, pos, SEEK_SET) != 0) {
+        /* The file is positioned somewhere the recorder did not expect;
+           continuing there would corrupt the stream. Stop the recording
+           instead of silently writing garbage. */
+        log_error("Demo: failed to restore position after header patch; stopping recording");
+        demo_stop_record();
+        return;
+    }
+    if (!ok) log_warn("Demo: could not record protocol version in header");
+}
+
+/* Write the synthesized initial-state packets (teamplay config and marks,
+   day/night Sky) into the active recording. Called by the receive path
+   right after the first recorded StateData of a map; a recording started
+   before those extensions existed needs the state that was already in
+   force. No-op when not recording or already written. */
+void demo_record_initial_state(void) {
+    if (!g_initial_state_pending || !CurrentDemo.fp) return;
+    g_initial_state_pending = false;
+    teamplay_record_initial(demo_record_teamplay_packet);
+    /* Only valid once the extension negotiated and the Sky is known; the
+       recorders no-op otherwise. */
+    daytime_weather_record_initial(demo_record_teamplay_packet);
+}
+
 void demo_start_record(void) {
+    /* Never leak a previous handle: a previous recording must be closed
+       before a new one is opened. */
+    if (CurrentDemo.fp) demo_stop_record();
+
     CurrentDemo.fp         = create_demo_file();
     CurrentDemo.start_time = (float)window_time();
-    if(CurrentDemo.fp && network_logged_in && teamplay_negotiated())
-        teamplay_record_initial(demo_record_teamplay_packet);
-    /* A recording that starts after the Sky was sent would otherwise replay as
-       day; write the time in force right now. */
-    if(CurrentDemo.fp && network_logged_in)
-        daytime_weather_record_initial(demo_record_teamplay_packet);
-    log_info("Demo Recording started.");
+    g_initial_state_pending = (CurrentDemo.fp != NULL);
+    if (CurrentDemo.fp) log_info("Demo Recording started.");
+    else                log_error("Demo Recording could not start");
 }
 
 void demo_stop_record(void) {
+    bool was_recording = CurrentDemo.fp != NULL;
+    g_initial_state_pending = false;
     if (CurrentDemo.fp) fclose(CurrentDemo.fp);
     CurrentDemo = ResetStruct;
-    log_info("Demo Recording ended.");
-}
-
-bool demo_is_server_omited_packet(int id) {
-    int omited_ids[] = {
-        PACKET_INPUTDATA_ID, PACKET_WEAPONINPUT_ID, PACKET_SETTOOL_ID,
-        PACKET_SETCOLOR_ID,  PACKET_WEAPONRELOAD_ID,
-    };
-    for (int i = 0; i < (int)(sizeof(omited_ids) / sizeof(int)); i++)
-        if (omited_ids[i] == id) return true;
-    return false;
+    if (was_recording) log_info("Demo Recording ended.");
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -345,21 +416,26 @@ bool demo_playback_open(const char* filename) {
     float last_ts = 0.0f;
 
     bool invalid = false;
+    /* A crash or kill mid-write leaves a partial record at the end. That is
+       an expected crash artifact, not a corrupt file: keep every complete
+       record and ignore the trailing partial one. */
+    bool truncated = false;
     for (;;) {
         float          ts;
         unsigned short len;
 
         size_t got = fread(&ts, 1, sizeof(ts), f);
         if (!got && feof(f) && !ferror(f)) break;
-        if (got != sizeof(ts) || fread(&len, 1, sizeof(len), f) != sizeof(len) ||
-            !len || !isfinite(ts) || ts < 0 || (count && ts < last_ts)) {
+        if (got != sizeof(ts)) { truncated = true; break; }
+        if (fread(&len, 1, sizeof(len), f) != sizeof(len)) { truncated = true; break; }
+        if (!len || !isfinite(ts) || ts < 0 || (count && ts < last_ts)) {
             invalid = true;
             break;
         }
 
         unsigned char* data = malloc(len);
         if (!data) { invalid = true; break; }
-        if (fread(data, 1, len, f) != len) { free(data); invalid = true; break; }
+        if (fread(data, 1, len, f) != len) { free(data); truncated = true; break; }
 
         if (count == capacity) {
             if (capacity > INT_MAX / 2 || (size_t)capacity * 2 > SIZE_MAX / sizeof(*pkts)) {
@@ -386,6 +462,9 @@ bool demo_playback_open(const char* filename) {
         free(pkts);
         return false;
     }
+    if (truncated)
+        log_warn("Demo: '%s' ends with an incomplete record (interrupted write); kept %d records (%.1fs)",
+                 filename, count, last_ts);
 
     DemoPlaybackState.packets          = pkts;
     DemoPlaybackState.packet_count     = count;
