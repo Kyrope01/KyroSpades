@@ -2581,7 +2581,7 @@ assert 'server_c("aos://16777373:32890", "Tower Defense", 0)' not in hud_c5
 assert 'server_c("aos://16777343:32890", "Tower Defense", 0)' in hud_c5
 assert 'towerdefense_scores.txt' in hud_c5
 assert 'Termina_FieldsTD' in hud_c5
-assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c5
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c5  # the beta stood the field down
 assert 'towerdefense_coop_url' in hud_c5
 assert 'towerdefense_scan_maps' in hud_c5
 assert 'hud_serverlist_load_news' in hud_c5
@@ -2615,7 +2615,7 @@ assert 'towerdefense_join_pending' in hud_c6
 assert 'if(mu_button(ctx, "Start"))' in hud_c6
 assert '"Selected: %s"' in hud_c6
 assert hud_c6.count('server_c("aos://16777343:32890", "Tower Defense", 0)') == 1
-assert hud_c6.count('towerdefense_join_pending') == 5
+assert hud_c6.count('towerdefense_join_pending') == 4  # the beta took the Join's word away
 
 
 # The picker's buttons render: microui expands a negative cell width from
@@ -2871,10 +2871,10 @@ assert 'Welcome to KyroSpades !' in banner_json3
 hud_c14 = (root / 'src/hud.c').read_text()
 assert 'if(mu_button(ctx, "Start"))' in hud_c14
 assert 'mu_button(ctx, "Play")' not in hud_c14
-assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c14
-assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' not in hud_c14
-assert 'mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);' not in hud_c14
-assert 'if(mu_button_ex(ctx, "Join", 0, 0)) {' in hud_c14
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c14  # the beta stood the field down
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' not in hud_c14
+assert 'mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);' in hud_c14
+assert 'if(mu_button_ex(ctx, "Join", 0, 0)) {' not in hud_c14
 assert 'if(!td_server_start(td_map_path)) {' in hud_c14
 assert 'The embedded server could not start (see the log)' in hud_c14
 assert 'The map could not be found on disk' in hud_c14
@@ -3437,8 +3437,8 @@ assert td_c31.index('static void td_defender_spawn') < td_c31.index('static void
 hud_c17 = (root / 'src/hud.c').read_text()
 assert 'static bool towerdefense_join_host = false;' in hud_c17
 assert 'if(towerdefense_join_host) {' in hud_c17
-assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0)' in hud_c17
-assert 'if(mu_button_ex(ctx, "Join", 0, 0)) {' in hud_c17
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c17  # the beta stood the field down
+assert 'if(mu_button_ex(ctx, "Join", 0, 0)) {' not in hud_c17
 assert 'sscanf(code, "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port) == 5' in hud_c17
 assert '(a << 24) | (b << 16) | (c << 8) | d, port);' in hud_c17
 assert 'sscanf(code, "%u:%u", &a, &b) == 2' in hud_c17
@@ -5211,3 +5211,21 @@ assert 'fresh.blocks > local_player_blocks' not in td_c55_s  # the blocks stand 
 assert td_c55_s.index('if(fresh.grenades > local_player_grenades)') < td_c55_s.index('store = fresh;')
 
 print('Refill word pins passed')
+
+# td_c56: the coop page stood down for the beta. The friend code field
+# and the Join beside it wear the border's own grey and answer nothing -
+# the textbox and the button both NOINTERACT, the join road untaken - and
+# the page says the truth where the games would stand: beta version,
+# online co-op not yet supported.
+hud_c20 = (root / 'src/hud.c').read_text()
+assert 'Beta version - online co-op not yet supported' in hud_c20
+assert 'No public games right now' not in hud_c20
+assert 'hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT)' in hud_c20
+assert 'mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);' in hud_c20
+assert 'if(mu_button_ex(ctx, "Join", 0, 0)) {' not in hud_c20
+assert 'towerdefense_join_host = true;' not in hud_c20  # the road stands, untaken by the button
+# the field and the button wear the border's grey, the base beside them
+assert 'ctx->style->colors[MU_COLOR_BASE] = ctx->style->colors[MU_COLOR_BORDER];' in hud_c20
+assert 'ctx->style->colors[MU_COLOR_BUTTON] = ctx->style->colors[MU_COLOR_BORDER];' in hud_c20
+
+print('Beta coop page pins passed')

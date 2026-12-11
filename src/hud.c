@@ -7324,11 +7324,21 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 int code_w = ctx->text_width(ctx->style->font, "Friend code:", 0) * 2.0F;
                 int join_w = ctx->text_width(ctx->style->font, "Join", 0) * 2.0F;
                 mu_layout_row(ctx, 3, (int[]) {code_w, -join_w, -1}, 0);
-                mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
-                hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), 0);
-                if(mu_button_ex(ctx, "Join", 0, 0)) {
-                        towerdefense_join_host = true;
-                        towerdefense_join_pending = true;
+                /* the coop invite code, stood down for the beta: the
+                   field and the Join beside it wear the border's own
+                   grey and answer nothing - the online coop is not
+                   supported yet, and the page says so below, where
+                   the games would stand */
+                {
+                        mu_Color old_button_bg = ctx->style->colors[MU_COLOR_BUTTON];
+                        mu_Color old_base_bg = ctx->style->colors[MU_COLOR_BASE];
+                        ctx->style->colors[MU_COLOR_BUTTON] = ctx->style->colors[MU_COLOR_BORDER];
+                        ctx->style->colors[MU_COLOR_BASE] = ctx->style->colors[MU_COLOR_BORDER];
+                        mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
+                        hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT);
+                        mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);
+                        ctx->style->colors[MU_COLOR_BUTTON] = old_button_bg;
+                        ctx->style->colors[MU_COLOR_BASE] = old_base_bg;
                 }
 
                 /* half the space it used to fill: the maps own the screen */
@@ -7336,7 +7346,7 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_begin_panel(ctx, "Public games");
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
                 if(!towerdefense_coop_count) {
-                        mu_button_ex(ctx, "No public games right now.", 0,
+                        mu_button_ex(ctx, "Beta version - online co-op not yet supported", 0,
                                      MU_OPT_NOFRAME | MU_OPT_ALIGNCENTER | MU_OPT_NOINTERACT);
                 }
                 for(int i = 0; i < towerdefense_coop_count; i++) {
