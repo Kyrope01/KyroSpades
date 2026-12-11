@@ -4419,6 +4419,79 @@ static int td_turret_ground_solid(int x, int y, int z) {
 	return td_horde_solid(x, y, z);
 }
 
+/* The support's own word. The client tears a connected whole loose the
+   moment its blocks no longer reach the map's indestructible floor:
+   dig the bottom block out of a column and everything above falls
+   with it, the sentry's own pillar among the rest - while the
+   server's world, which keeps what the dig never touched, would hold
+   the gun standing over the wreck on the strength of three solid
+   cells alone. The beat asks the same question of the block the
+   pillar stands on: held while its own connected word still reaches
+   the floor, fallen the moment the diggers cut it loose, whatever
+   the cells themselves still say - the client's own anchor, the
+   indestructible rows at the map's bottom, decides. The word is
+   asked a quarter second apart, and a whole too big to hear out is
+   held rather than hanged: the diggers' own hands, not the pillar's,
+   decide. */
+#define TD_TURRET_CHAIN_BUDGET 4096
+
+static double td_turret_chain_at[TD_TURRET_MAX];
+
+static int td_turret_chain_held(int x, int y, int z) {
+	static int chain_qx[TD_TURRET_CHAIN_BUDGET];
+	static int chain_qy[TD_TURRET_CHAIN_BUDGET];
+	static int chain_qz[TD_TURRET_CHAIN_BUDGET];
+	static unsigned int chain_seen[TD_TURRET_CHAIN_BUDGET];
+	static const int chain_dirs[6][3] = {
+		{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+	};
+	int head = 0;
+	int tail = 0;
+	int seen_n = 0;
+	if(!td_world_valid || td_world_d < 3)
+		return 1; /* no world to walk: the old word holds the hand still */
+	if(!td_turret_ground_solid(x, y, z))
+		return 0;
+	chain_qx[tail] = x; chain_qy[tail] = y; chain_qz[tail] = z; ++tail;
+	chain_seen[seen_n++] = ((unsigned int)x << 15)
+	                       | ((unsigned int)y << 6) | (unsigned int)z;
+	while(head < tail) {
+		int cx = chain_qx[head];
+		int cy = chain_qy[head];
+		int cz = chain_qz[head];
+		++head;
+		if(cz >= td_world_d - 2)
+			return 1; /* the indestructible floor: the client's own anchor */
+		for(int d = 0; d < 6; ++d) {
+			int nx = cx + chain_dirs[d][0];
+			int ny = cy + chain_dirs[d][1];
+			int nz = cz + chain_dirs[d][2];
+			unsigned int key;
+			int told = 0;
+			if(nx < 0 || nx >= td_world_w || ny < 0 || ny >= td_world_h
+			   || nz < 0 || nz >= td_world_d)
+				continue;
+			if(!td_turret_ground_solid(nx, ny, nz))
+				continue;
+			key = ((unsigned int)nx << 15)
+			      | ((unsigned int)ny << 6) | (unsigned int)nz;
+			for(int s = 0; s < seen_n; ++s)
+				if(chain_seen[s] == key) {
+					told = 1;
+					break;
+				}
+			if(told)
+				continue;
+			if(tail >= TD_TURRET_CHAIN_BUDGET)
+				return 1; /* a whole too big to hear out: the hand holds */
+			chain_qx[tail] = nx; chain_qy[tail] = ny; chain_qz[tail] = nz;
+			++tail;
+			chain_seen[seen_n++] = key;
+		}
+	}
+	return 0; /* an island: the client tears it loose, the gun falls with it */
+}
+
 /* One of the pillar's own blocks, stood by the world's own hand: the
    wire told, the live map kept true, the horde's field told too. */
 static void td_turret_block_cell(int x, int y, int z, unsigned rgb) {
@@ -4867,6 +4940,10 @@ static void td_ground_command(const char* line) {
 		         t->z - 1, td_turret_ground_solid(t->x, t->y, t->z - 1),
 		         td_horde_solid(t->x, t->y, t->z - 1));
 		td_send_chat(text);
+		snprintf(text, sizeof(text), "sentry #%d support chain: %s",
+		         t->id, td_turret_chain_held(t->x, t->y, t->z + 1)
+		         ? "held" : "floating");
+		td_send_chat(text);
 	}
 	if(!standing)
 		td_send_chat("No sentries standing.");
@@ -4895,6 +4972,16 @@ static void td_turret_tick(double now) {
 		   || !td_turret_ground_solid(t->x, t->y, t->z - 1)) {
 			td_turret_erase(k);
 			continue;
+		}
+		/* the support's own word, a quarter second apart: the client
+		   tears a cut-loose column down whole, and the gun stands only
+		   while the block under it still reaches the map's floor */
+		if(now >= td_turret_chain_at[k]) {
+			td_turret_chain_at[k] = now + 0.25;
+			if(!td_turret_chain_held(t->x, t->y, t->z + 1)) {
+				td_turret_erase(k);
+				continue;
+			}
 		}
 		was_locked = (t->aim >= 0);
 		was_aim = t->aim;

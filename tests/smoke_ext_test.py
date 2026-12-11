@@ -3501,6 +3501,44 @@ assert 'dig beside sentry #%d: dug %d,%d,%d; its ground %d,%d,%d' in td_c25c
 assert 'The dig watch is %s.' in td_c25c
 print('Turret world ground pins passed')
 
+# td_c25d: the support's own word. The client tears a connected whole
+# loose the moment its blocks no longer reach the map's indestructible
+# floor - dig the bottom block out of a built column, or out of a
+# natural spire, and everything above falls with it - while the
+# server's world keeps what the dig never touched, and three solid
+# cells alone held the gun standing over the wreck, whatever the
+# support was made of. The beat now asks the block under the pillar
+# the same question the client asks: held while its own connected
+# word reaches the floor, fallen the moment the diggers cut it loose.
+td_c25d = (root / 'src/td_server.c').read_text()
+assert '#define TD_TURRET_CHAIN_BUDGET 4096' in td_c25d
+assert 'static int td_turret_chain_held(int x, int y, int z)' in td_c25d
+# the helper stands before the tick that leans on it
+assert td_c25d.index('static int td_turret_chain_held(int x, int y, int z)') \
+    < td_c25d.index('static void td_turret_tick(double now)')
+# no world to walk holds the hand still
+assert ('if(!td_world_valid || td_world_d < 3)\n'
+        '\t\treturn 1; /* no world to walk: the old word holds the hand still */') in td_c25d
+# the client's own anchor: the indestructible rows at the map's bottom
+assert 'if(cz >= td_world_d - 2)' in td_c25d
+# the six-way word the client itself walks
+assert ('static const int chain_dirs[6][3] = {\n'
+        '\t\t{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}\n'
+        '\t};') in td_c25d
+# a whole too big to hear out is held rather than hanged
+assert td_c25d.count('if(tail >= TD_TURRET_CHAIN_BUDGET)') == 1
+# the beat asks a quarter second apart, and falls on the island's word
+assert ('if(now >= td_turret_chain_at[k]) {\n'
+        '\t\t\ttd_turret_chain_at[k] = now + 0.25;\n'
+        '\t\t\tif(!td_turret_chain_held(t->x, t->y, t->z + 1)) {\n'
+        '\t\t\t\ttd_turret_erase(k);\n'
+        '\t\t\t\tcontinue;') in td_c25d
+# an island falls: the empty hand's word, not the cells' own
+assert 'return 0; /* an island: the client tears it loose, the gun falls with it */' in td_c25d
+# the bench says the chain's own word too
+assert 'sentry #%d support chain: %s' in td_c25d
+print('Turret support chain pins passed')
+
 # td_c26: the magazine and the bench. The trigger spends no restock - the
 # clip is the client's own count, its reload its own work - and the seat
 # word 255 answers with the bench, never a blue rise.
