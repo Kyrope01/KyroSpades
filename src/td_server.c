@@ -44,10 +44,11 @@
      licences, the stuck clocks, the fling, the mercy of the road;
    - the teeth meet the core on its own ground - a bite a 0.8 s, ten
      off the core, an alarm a 4 s - and any person within three;
-   - the defenders' own shots the client never reports (it sends no
-     Hit), so the server casts them itself: the eye's ray against the
-     walkers' bands, the spade's reach as melee, and the TD rule that
-     nobody runs dry - the magazine refills behind every answer;
+   - the defenders' own shots read the client's own word (the Hit it
+     sends), the reference's own truth: the walker and the band the
+     shooter's screen reports, the number the band owes, the spade's
+     reach as melee, and the TD rule that nobody runs dry - the
+     magazine refills behind every answer;
    - the ways in said as paths (smoke sub 2), a front a colour, the
      reading blinked at the source's own beat;
    - the veto: the sphere around the core in silence, and the field's
@@ -3896,140 +3897,67 @@ static void td_steer_zombie(td_zombie* p) {
 }
 
 /* ------------------------------------------------------------------ */
-/* the defenders' own shots: the server casts them itself               */
+/* the defenders' own shots: the client's own eye is the ray           */
 /* ------------------------------------------------------------------ */
 
-/* The client sends no Hit of its own, so the eye's ray is cast here:
-   the slab method against the walker's box, the band read off the
-   hit point the client's own model draws - the head above the
-   shoulders, the legs below the hip's sway, the arms the outer
-   lateral edge of the torso. Returns the damage, 0 a miss. */
-static int td_ray_bands(const td_physics_body* eye_body, td_zombie* z) {
-	const td_gun_spec* gun =
-		&td_guns[td_player.weapon % 3][td_gun_tier()];
-	const float ox = eye_body->eye.x, oy = eye_body->eye.y, oz = eye_body->eye.z;
-	const float dx = eye_body->ori.x, dy = eye_body->ori.y, dz = eye_body->ori.z;
-	float top = z->body.pos.z - (z->body.crouching ? 0.45F : 1.35F);
-	float bottom = z->body.pos.z + 2.25F;
-	float hx0 = z->body.pos.x - 0.45F, hx1 = z->body.pos.x + 0.45F;
-	float hy0 = z->body.pos.y - 0.45F, hy1 = z->body.pos.y + 0.45F;
-	float tmin = 0.0F, tmax = 1e9F;
-	float t[3], hit[3];
-	int band;
-
-	/* the slabs, one an axis */
-	{
-		float lo[3], hi[3], o[3], d[3];
-		lo[0] = hx0; hi[0] = hx1; o[0] = ox; d[0] = dx;
-		lo[1] = hy0; hi[1] = hy1; o[1] = oy; d[1] = dy;
-		lo[2] = top; hi[2] = bottom; o[2] = oz; d[2] = dz;
-		for(int a = 0; a < 3; ++a) {
-			if(fabsf(d[a]) < 1e-8F) {
-				if(o[a] < lo[a] || o[a] > hi[a])
-					return 0;
-				continue;
-			}
-			{
-				float t1 = (lo[a] - o[a]) / d[a];
-				float t2 = (hi[a] - o[a]) / d[a];
-				if(t1 > t2) {
-					float s = t1;
-					t1 = t2;
-					t2 = s;
-				}
-				if(t1 > tmin)
-					tmin = t1;
-				if(t2 < tmax)
-					tmax = t2;
-				if(tmin > tmax)
-					return 0;
-			}
-		}
-	}
-	if(tmax < 0.0F)
-		return 0;
-	t[0] = t[1] = t[2] = tmin > 0.0F ? tmin : 0.0F;
-	hit[0] = ox + dx * t[0];
-	hit[1] = oy + dy * t[1];
-	hit[2] = oz + dz * t[2];
-
-	/* the band, the client's own model: the head above the
-	   shoulders, the legs below the hip's sway, the arms the outer
-	   lateral edge of the torso, the torso the rest */
-	if(hit[2] < z->body.pos.z - 0.45F)
-		band = 1; /* head */
-	else if(hit[2] > z->body.pos.z + 0.9F)
-		band = 3; /* legs */
-	else if(fabsf(hit[0] - z->body.pos.x) > 0.3F || fabsf(hit[1] - z->body.pos.y) > 0.3F)
-		band = 2; /* arms: the outer lateral edge */
-	else
-		band = 0; /* torso */
-	/* the store's paid band rides on the round, whatever the band */
-	return gun->damage[band] + td_gun_damage_bonus[td_player.weapon % 3];
-}
-
-/* One round down the wire's eye: the nearest walker the ray meets,
-   the damage its band owes, the fall the wound costs. */
-static void td_fire_round(void) {
-	int best = -1;
-	float best_t = 1e9F;
-
-	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
-		td_zombie* z = &td_zombies[k];
-		int dmg;
-		if(!z->used || !z->alive)
-			continue;
-		dmg = td_ray_bands(&td_player.body, z);
-		if(dmg <= 0)
-			continue;
-		/* nearest first: the slab's t, cheap and true enough */
-		{
-			float ox = td_player.body.eye.x, oy = td_player.body.eye.y, oz = td_player.body.eye.z;
-			float dx = z->body.pos.x - ox, dy = z->body.pos.y - oy, dz = z->body.pos.z - oz;
-			float d2 = dx * dx + dy * dy + dz * dz;
-			if(d2 < best_t) {
-				best_t = d2;
-				best = k;
-				/* the damage is re-read for the chosen walker below */
-			}
-		}
-	}
-	if(best < 0)
+/* The shooter's own word, the reference's own truth: the hurt lands
+   where the shooter's screen says it lands, on the model the client
+   itself draws, and the wire carries the walker and the band. The
+   band's number reads the table the rung wears, the store's paid band
+   rides on the round, the swing reads the reach of the row the rung
+   carries, and the magazine stays the client's own count - the honest
+   hand spends before it speaks. */
+static void td_hit_word(int seat, const unsigned char* data, size_t len) {
+	td_zombie* z;
+	int tool, value, dmg, kill_type;
+	if(len < 1 + 1 + 1)
 		return;
-	{
-		td_zombie* z = &td_zombies[best];
-		int dmg = td_ray_bands(&td_player.body, z);
-		int hp = td_zombie_hp(z) - dmg;
-		int kill_type = TD_KILL_WEAPON;
-		if(dmg <= 0)
+	value = data[2];
+	if(value > HITTYPE_SPADE)
+		return;
+	z = td_zombie_by_id(data[1]);
+	if(!z || !z->alive)
+		return;
+	tool = seat ? td_seat_tool[seat] : td_player.tool;
+	if(value == HITTYPE_SPADE) {
+		/* the swing: the reach the rung's own row carries and
+		   the hurt the same row pays, the word refused a hand
+		   that holds neither the spade nor the gun */
+		const td_spade_spec* spade;
+		float reach, dx, dy, dz;
+		if(tool != TD_TOOL_SPADE && tool != TD_TOOL_WEAPON)
 			return;
-		if(dmg == td_guns[td_player.weapon % 3][td_gun_tier()].damage[1]
-		   + td_gun_damage_bonus[td_player.weapon % 3])
-			kill_type = TD_KILL_HEADSHOT;
-		td_hurt_zombie(z, hp, kill_type);
+		spade = seat
+		    ? &td_spades[td_store_tier(td_seat_store_level[seat], 3)]
+		    : &td_spades[td_spade_tier()];
+		reach = 3.0F * spade->range;
+		dx = z->body.pos.x
+		    - (seat ? td_seat_pos[seat][0] : td_player.body.pos.x);
+		dy = z->body.pos.y
+		    - (seat ? td_seat_pos[seat][1] : td_player.body.pos.y);
+		dz = z->body.pos.z
+		    - (seat ? td_seat_pos[seat][2] : td_player.body.pos.z);
+		if(dx * dx + dy * dy + dz * dz > reach * reach)
+			return;
+		dmg = spade->melee_damage;
+		kill_type = TD_KILL_MELEE;
+	} else {
+		/* the round: the band the client's ray read - the head
+		   above the shoulders, the arms the outer lateral edge,
+		   the legs below the hip's sway, the torso the rest */
+		const td_gun_spec* gun;
+		if(tool != TD_TOOL_WEAPON)
+			return;
+		gun = seat
+		    ? &td_guns[td_seat_weapon[seat] % 3]
+		              [td_seat_gun_tier(seat)]
+		    : &td_guns[td_player.weapon % 3][td_gun_tier()];
+		dmg = gun->damage[value]
+		    + (seat ? 0 : td_gun_damage_bonus[td_player.weapon % 3]);
+		kill_type = value == HITTYPE_HEAD ? TD_KILL_HEADSHOT
+		                                 : TD_KILL_WEAPON;
 	}
-}
-
-/* The spade's swing: the reach of three blocks and the damage the
-   rung's own row carries - the stock spade one hundred, the
-   Lightsaber two hundred and the longer arm besides. */
-static void td_spade_swing(void) {
-	const td_spade_spec* spade = &td_spades[td_spade_tier()];
-	const float reach = 3.0F * spade->range;
-	for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
-		td_zombie* z = &td_zombies[k];
-		float dx, dy, dz;
-		if(!z->used || !z->alive)
-			continue;
-		dx = z->body.pos.x - td_player.body.pos.x;
-		dy = z->body.pos.y - td_player.body.pos.y;
-		dz = z->body.pos.z - td_player.body.pos.z;
-		if(dx * dx + dy * dy + dz * dz <= reach * reach) {
-			td_hurt_zombie(z, td_zombie_hp(z) - spade->melee_damage,
-			                TD_KILL_MELEE);
-			return; /* the swing meets the first of them */
-		}
-	}
+	td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type);
 }
 
 /* The store's own word, the rise's own hand, and the reload's own
@@ -9216,15 +9144,14 @@ static void td_world_tick(void) {
 			td_restock_player();
 	}
 
-	/* the person's own shots, cast here: the client sends no Hit */
+	/* the ball's own read, on the gun's own clock: the walkers take
+	   the client's own Hit word now, and the boss alone owns no hit
+	   feed - its read rides the shot alone */
 	if(td_player.spawned && td_player.alive && td_player.tool == TD_TOOL_WEAPON &&
 	   td_player.primary && now >= td_player.next_shot) {
 		const td_gun_spec* gun =
 			&td_guns[td_player.weapon % 3][td_gun_tier()];
 		td_player.next_shot = now + gun->delay;
-		td_fire_round();
-		/* the ball's own hide takes its round the same beat: the
-		   boss owns no hit feed, and its read rides the shot alone */
 		td_boss_shot_host();
 		/* no restock behind a shot: the magazine is the client's
 		   own count to spend, its own reload to run - the store's
@@ -10037,6 +9964,12 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				td_relay_others_unreliable(seat, data, len);
 			}
 			break;
+		case PACKET_HIT_ID:
+			/* the fellow's own word, the same ray the host's
+			   eye casts: the walker and the band, the seat's own
+			   table and the seat's own row */
+			td_hit_word(seat, data, len);
+			break;
 		case PACKET_SETTOOL_ID:
 			/* the hand the seat holds: the client steps its own
 			   view, the wire never carries the word - the
@@ -10444,23 +10377,27 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			break;
 		}
 		case PACKET_WEAPONINPUT_ID: {
-			/* the trigger: the shots the client never reports are
-			   cast here, the swing the client animates itself */
+			/* the trigger: the button alone - the rounds ride the
+			   client's own Hit word now, and this only starts the
+			   clock the ball's own read keeps */
 			if(len < 3)
 				break;
 			{
 				const unsigned f = data[2];
 				const int primary = f & 1, secondary = (f >> 1) & 1;
 				if(primary && !td_player.primary && td_player.tool == TD_TOOL_WEAPON) {
-					td_player.next_shot = td_world_time; /* the first round at once */
+					td_player.next_shot = td_world_time; /* the first read at once */
 				}
-				if(primary && !td_player.primary && td_player.tool == TD_TOOL_SPADE)
-					td_spade_swing();
 				td_player.primary = primary;
 				td_player.secondary = secondary;
 			}
 			break;
 		}
+		case PACKET_HIT_ID:
+			/* the shooter's own word: the walker the client's ray
+			   met, the band it struck, the number the band owes */
+			td_hit_word(0, data, len);
+			break;
 		case PACKET_SETTOOL_ID:
 			/* the person's own hands: the client steps its own */
 			if(len >= 3)

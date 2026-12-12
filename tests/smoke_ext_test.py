@@ -3549,7 +3549,7 @@ assert '#define TD_TEAM_SPECTATOR 255' in td_c26
 assert td_c26.count('td_restock_player();') == 5  # the new gun, the ammo, the reload's answer, the rung bought mid-fight, the core's own mend
 assert "The store's own word, the rise's own hand, and the reload's own" in td_c26
 # the trigger's block carries no restock
-shot = td_c26[td_c26.index('the client sends no Hit */'):
+shot = td_c26[td_c26.index("the ball's own read, on the gun's own clock"):
              td_c26.index("the sentries' own beat, then the horde's")]
 assert 'td_restock_player' not in shot
 assert 'no restock behind a shot' in shot
@@ -5370,15 +5370,17 @@ assert 'static int td_spade_tier(void) {' in td_c52
 # the damage, the headshot's own mark and the ball's hide read the rung
 assert ('const td_gun_spec* gun =\n'
         '\t\t&td_guns[td_player.weapon % 3][td_gun_tier()];') in td_c52
-assert td_c52.count('td_guns[td_player.weapon % 3][td_gun_tier()].damage') == 2  # the round and the ball
+assert td_c52.count('td_guns[td_player.weapon % 3][td_gun_tier()].damage') == 1  # the ball alone - the walkers ride the client's own Hit word now
 assert ('dmg = td_guns[td_seat_weapon[seat] % 3]\n'
         '\t\t       [td_seat_gun_tier(seat)].damage[0];') in td_c52
 # the cadence the server holds is the rung's
 assert td_c52.count('[td_gun_tier()];') >= 3  # the bands, the restock and the clock
-# the spade's swing: the reach and the bite of the rung's own row
-assert 'const td_spade_spec* spade = &td_spades[td_spade_tier()];' in td_c52
-assert 'const float reach = 3.0F * spade->range;' in td_c52
-assert 'td_hurt_zombie(z, td_zombie_hp(z) - spade->melee_damage,' in td_c52
+# the spade's swing rides the client's own word too: the reach and
+# the bite of the row the attacker's own rung carries
+assert '&td_spades[td_spade_tier()];' in td_c52
+assert 'reach = 3.0F * spade->range;' in td_c52
+assert 'dmg = spade->melee_damage;' in td_c52
+assert 'td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type);' in td_c52
 # the reload's answer waits out the rung's own clock, a shell a step
 assert 'gun->slow' in td_c52
 assert 'gun->reload_time * (spent > 0 ? spent : 0)' in td_c52
@@ -5649,3 +5651,44 @@ assert td_c56.index('static unsigned td_special_flare(int special);') < td_c56.i
 assert td_c56.index('static void td_send_mark(int id, unsigned rgb, unsigned char flags);') < td_c56.index('td_send_mark(z->id,')
 
 print('Rung numbers and xray pins passed')
+
+# td_c57: the walkers take the client's own Hit word. The reference's
+# truth: the hurt lands where the shooter's screen says it lands, the
+# walker and the band on the wire, the number the band's table owes.
+td_c57 = (root / 'src/td_server.c').read_text()
+# the word itself, once, read by the host's and the seats' own hands
+assert td_c57.count('static void td_hit_word(int seat, const unsigned char* data, size_t len) {') == 1
+assert td_c57.count('case PACKET_HIT_ID:') == 2
+assert td_c57.count('td_hit_word(0, data, len);') == 1
+assert td_c57.count('td_hit_word(seat, data, len);') == 1
+# the defs lend before the server borrows - the CI lesson, kept
+assert td_c57.index('static void td_hit_word(') < td_c57.index('case PACKET_HIT_ID:')
+for _ref in ('static td_zombie* td_zombie_by_id', 'static int td_seat_gun_tier',
+             'static int td_spade_tier', 'static void td_hurt_zombie',
+             'static int td_store_tier'):
+    assert td_c57.index(_ref) < td_c57.index('static void td_hit_word('), _ref
+# the band's number reads the rung's own table, the paid band on top
+assert 'dmg = gun->damage[value]' in td_c57
+assert '(seat ? 0 : td_gun_damage_bonus[td_player.weapon % 3]);' in td_c57
+assert 'value == HITTYPE_HEAD ? TD_KILL_HEADSHOT' in td_c57
+assert 'if(value > HITTYPE_SPADE)' in td_c57
+assert 'z = td_zombie_by_id(data[1]);' in td_c57
+assert 'td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type);' in td_c57
+# the swing reads the row the attacker's own rung carries, host and seat
+assert 'if(tool != TD_TOOL_SPADE && tool != TD_TOOL_WEAPON)' in td_c57
+assert '&td_spades[td_store_tier(td_seat_store_level[seat], 3)]' in td_c57
+assert 'if(dx * dx + dy * dy + dz * dz > reach * reach)' in td_c57
+assert 'dmg = spade->melee_damage;' in td_c57
+# the server's own cast is gone: no second ray beside the client's word
+assert 'td_ray_bands' not in td_c57
+assert 'td_fire_round' not in td_c57
+assert 'td_spade_swing' not in td_c57
+# the ball keeps its own read, on the gun's own clock, host and seats
+assert td_c57.count('td_boss_shot_host();') == 1
+assert td_c57.count('td_boss_shot_seat(seat);') == 1
+# the fire tick keeps no zombie cast between the clock and the ball
+_fire = td_c57[td_c57.index("the ball's own read, on the gun's own clock"):
+              td_c57.index('td_boss_shot_host();')]
+assert 'td_hurt_zombie' not in _fire
+
+print('Walker hit word pins passed')
