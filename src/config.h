@@ -63,8 +63,6 @@ extern struct RENDER_OPTIONS {
         int greedy_meshing;
         int vsync;
         float mouse_sensitivity;
-        int show_news;
-        int ui_reduced_motion;
         int show_fps;
         int volume;
         int voxlap_models;
@@ -197,10 +195,13 @@ enum {
         CONFIG_TYPE_STRING,
         CONFIG_TYPE_INT,
         CONFIG_TYPE_FLOAT,
+        CONFIG_TYPE_COLOR,
 };
 
 struct config_setting {
         void* value;
+        void* value2;   /* optional green/blue components for CONFIG_TYPE_COLOR */
+        void* value3;
         int type;
         int min;
         int max;

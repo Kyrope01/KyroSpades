@@ -1709,7 +1709,6 @@ void display() {
 
                         ctx->style->corner_radius = (int)(4 * us + 0.5F);
                         ctx->time = window_time();
-                        ctx->reduced_motion = settings.ui_reduced_motion;
                         mu_begin(ctx);
                 }
 
@@ -2474,7 +2473,6 @@ int main(int argc, char** argv) {
            constant MOUSE_SENSITIVITY (0.002), which would render the camera
            effectively frozen. */
         settings.mouse_sensitivity = 5.0F;
-        settings.show_news = 1;
         settings.show_fps = 0;
         settings.discord_rpc = 1;
         settings.volume = 10;

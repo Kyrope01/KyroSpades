@@ -114,99 +114,13 @@ static void scrolling(void) {
     mu_input_mouseup(&ui, panel->body.x + panel->body.w + 2, 52, MU_MOUSE_LEFT);
     assert(scroll_frame(1.17f, 50, 230) == dragged);
 
-    /* Reduced motion snaps; shorter content clamps both displayed and target. */
+    /* Shorter content clamps both displayed and target. */
     mu_input_mousemove(&ui, 20, 55);
-    ui.reduced_motion = 1;
-    mu_input_scroll(&ui, 0, 70);
-    scroll_frame(1.18f, 50, 230);
-    assert(scroll_frame(1.19f, 50, 230) == dragged + 70);
+    mu_input_scroll_direct(&ui, 0, 70);
     scroll_frame(1.20f, 1, 230);
     assert(scroll_frame(1.21f, 1, 230) == 0 && panel->scroll_y.target == 0);
     mu_reset_scroll(panel);
     assert(panel->scroll.y == 0 && !panel->scroll_y.direct);
-}
-
-static void paint(void) {
-    init();
-    ui.entrance_active = 1;
-    ui.time = 0.01f;
-    mu_begin(&ui);
-    assert(mu_begin_window_ex(&ui, "motion", mu_rect(0, 0, 100, 80), PLAIN));
-    mu_push_clip_rect(&ui, mu_rect(10, 10, 80, 21));
-    mu_paint_motion(&ui, 0.01f, 0.02f, 0.16f, 7.0f, 0.60f);
-    mu_draw_surface(&ui, mu_rect(10, 20, 65, 25), mu_color(255, 0, 0, 200),
-                    mu_color(0, 0, 0, 0), 4, 0);
-    mu_draw_control_text(&ui, "label", mu_rect(10, 15, 55, 10), MU_COLOR_TEXT, 0);
-    mu_paint_reset(&ui);
-    mu_pop_clip_rect(&ui);
-    mu_end_window(&ui);
-    mu_end(&ui);
-    mu_Command *cmd = NULL;
-    assert(mu_next_command(&ui, &cmd) && cmd->type == MU_COMMAND_SURFACE);
-    assert(cmd->surface.rect.y == 20 && cmd->surface.offset_y == 7 && cmd->surface.clip.y == 10);
-    assert(cmd->surface.clip.h == 21 && cmd->surface.fill.a == 120);
-    /* With animated offset, the painted text rect crosses the clip edge, so a
-       CLIP command is emitted with the offset-adjusted intersection. */
-    assert(mu_next_command(&ui, &cmd) && cmd->type == MU_COMMAND_CLIP);
-    assert(cmd->clip.rect.y == 22 && cmd->clip.rect.h == 9);
-    assert(mu_next_command(&ui, &cmd) && cmd->type == MU_COMMAND_TEXT);
-    assert(cmd->text.pos.y == 15 && cmd->text.offset_y == 7 && cmd->text.color.a == 153);
-    mu_paint_motion(&ui, 0.10f / 0.55f, 0.02f, 0.16f, 8, 0.6f);
-    assert(ui.paint_offset_y > 0.99f && ui.paint_offset_y < 1.01f && ui.paint_alpha > 0.9f);
-    mu_paint_motion(&ui, 0.20f, 0.02f, 0.16f, 8, 0.6f);
-    assert(ui.paint_offset_y > 0 && ui.paint_offset_y < 1);
-    ui.time = 0.30f;
-    mu_begin(&ui);
-    assert(ui.entrance_active); /* The normal 250 ms cutoff scales too. */
-    mu_end(&ui);
-    mu_input_mousedown(&ui, 15, 20, MU_MOUSE_LEFT);
-    assert(!ui.entrance_active && !ui.paint_offset_y && ui.paint_alpha == 1.0f);
-    assert(ui.mouse_pressed == MU_MOUSE_LEFT);
-    ui.reduced_motion = 1;
-    mu_paint_motion(&ui, 0.0f, 0.02f, 0.16f, 8, 0.6f);
-    assert(ui.paint_offset_y == 0 && ui.paint_alpha == 1.0f);
-}
-
-/* Text clipped by unanimated position but painted into view (and vice versa)
-   must use the offset-adjusted rect for clipping. */
-static void animated_clipping(void) {
-    init();
-    mu_begin(&ui);
-    assert(mu_begin_window_ex(&ui, "enter", mu_rect(0, 0, 100, 100), PLAIN));
-    mu_push_clip_rect(&ui, mu_rect(0, 0, 100, 50));
-    /* unanimated at y=-20 (above clip), paint_offset_y=27 moves it to y=7 (inside) */
-    mu_paint_motion(&ui, 0.01f, 0.0f, 0.16f, 30.0f, 0.0f);
-    mu_draw_text(&ui, NULL, "enter", -1, mu_vec2(5, -20), mu_color(255, 255, 255, 255));
-    mu_paint_reset(&ui);
-    mu_pop_clip_rect(&ui);
-    mu_end_window(&ui);
-    mu_end(&ui);
-
-    mu_Command *cmd = NULL;
-    int found = 0;
-    while (mu_next_command(&ui, &cmd))
-        if (cmd->type == MU_COMMAND_TEXT && strcmp(cmd->text.str, "enter") == 0)
-            found = 1;
-    assert(found); /* animated into view: must be emitted */
-
-    init();
-    mu_begin(&ui);
-    assert(mu_begin_window_ex(&ui, "leave", mu_rect(0, 0, 100, 100), PLAIN));
-    mu_push_clip_rect(&ui, mu_rect(0, 0, 100, 50));
-    /* unanimated at y=40 (inside clip), paint_offset_y=27 moves it to y=67 (outside) */
-    mu_paint_motion(&ui, 0.01f, 0.0f, 0.16f, 30.0f, 0.0f);
-    mu_draw_text(&ui, NULL, "leave", -1, mu_vec2(5, 40), mu_color(255, 255, 255, 255));
-    mu_paint_reset(&ui);
-    mu_pop_clip_rect(&ui);
-    mu_end_window(&ui);
-    mu_end(&ui);
-
-    cmd = NULL; /* reset iterator: init() zeroed the buffer */
-    found = 0;
-    while (mu_next_command(&ui, &cmd))
-        if (cmd->type == MU_COMMAND_TEXT && strcmp(cmd->text.str, "leave") == 0)
-            found = 1;
-    assert(!found); /* animated out of view: must be culled */
 }
 
 static int sections(float time, int click_y) {
@@ -248,7 +162,7 @@ static void restore_sections(void) {
     assert(sections(1.2f, -1) == 6); /* A new section must not evict restored ones. */
 }
 
-int main(void) { paint(); animated_clipping(); scrolling(); restore_sections(); }
+int main(void) { scrolling(); restore_sections(); }
 '''
 
 with TemporaryDirectory() as tmp:
@@ -258,4 +172,4 @@ with TemporaryDirectory() as tmp:
     run(["cc", "-std=c99", "-I", str(root / "src"), str(source),
          str(root / "src/microui.c"), "-lm", "-o", str(executable)], check=True)
     run([str(executable)], check=True)
-print("Menu entrance geometry, interaction and scroll dynamics passed")
+print("Menu interaction and scroll dynamics passed")

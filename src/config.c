@@ -323,8 +323,6 @@ void config_save() {
         config_seti("client", "greedy_meshing", settings.greedy_meshing);
         config_seti("client", "vsync", settings.vsync);
         config_setf("client", "mouse_sensitivity", settings.mouse_sensitivity);
-        config_seti("client", "show_news", settings.show_news);
-        config_seti("client", "ui_reduced_motion", settings.ui_reduced_motion);
         config_seti("client", "vol", settings.volume);
         config_seti("client", "show_fps", settings.show_fps);
         config_seti("client", "voxlap_models", settings.voxlap_models);
@@ -507,8 +505,6 @@ static int config_read_key(void* user, const char* section, const char* name, co
                    formula and would freeze the camera. */
                 if(settings.mouse_sensitivity > 0.0F && settings.mouse_sensitivity < 0.01F)
                         settings.mouse_sensitivity = 5.0F;
-                IMPORT_SETTING(settings.show_news, show_news, atoi(value));
-                IMPORT_SETTING(settings.ui_reduced_motion, ui_reduced_motion, atoi(value) != 0);
                 if(!strcmp(name, "vol")) { settings.volume = max(min(atoi(value), 10), 0); sound_volume(settings.volume / 10.0F); }
                 IMPORT_SETTING(settings.show_fps, show_fps, atoi(value));
                 IMPORT_SETTING(settings.voxlap_models, voxlap_models, atoi(value));
@@ -1529,31 +1525,12 @@ void config_reload() {
                          });
         list_add(&config_settings,
                          &(struct config_setting) {
-                                 .value = &settings_tmp.ui_reduced_motion,
-                                 .type = CONFIG_TYPE_INT,
-                                 .min = 0,
-                                 .max = 1,
-                                 .name = "Reduce Motion",
-                                 .help = "Disable menu entrance and button movement, and make wheel scrolling immediate",
-                                 .category = "HUD/UI Settings",
-                         });
-        list_add(&config_settings,
-                         &(struct config_setting) {
                                  .value = &settings_tmp.invert_y,
                                  .type = CONFIG_TYPE_INT,
                                  .min = 0,
                                  .max = 1,
                                  .name = "Invert y",
                                  .help = "Invert vertical mouse movement",
-                         });
-        list_add(&config_settings,
-                         &(struct config_setting) {
-                                 .value = &settings_tmp.show_news,
-                                 .type = CONFIG_TYPE_INT,
-                                 .min = 0,
-                                 .max = 1,
-                                 .name = "Show news",
-                                 .help = "Show news on server list",
                          });
         list_add(&config_settings,
                          &(struct config_setting) {
@@ -1591,32 +1568,15 @@ void config_reload() {
         list_add(&config_settings,
                          &(struct config_setting) {
                                  .value = &settings_tmp.ui_accent_r,
-                                 .type = CONFIG_TYPE_INT,
+                                 .value2 = &settings_tmp.ui_accent_g,
+                                 .value3 = &settings_tmp.ui_accent_b,
+                                 .type = CONFIG_TYPE_COLOR,
                                  .min = 0,
                                  .max = 255,
-                                 .name = "UI Accent: Red",
-                                 .help = "Static UI accent color (red), used when RGB is disabled",
+                                 .name = "UI Accent",
+                                 .help = "Static UI accent color; choosing a color turns RGB mode off",
                                  .category = "HUD/UI Settings",
-                         });
-        list_add(&config_settings,
-                         &(struct config_setting) {
-                                 .value = &settings_tmp.ui_accent_g,
-                                 .type = CONFIG_TYPE_INT,
-                                 .min = 0,
-                                 .max = 255,
-                                 .name = "UI Accent: Green",
-                                 .help = "Static UI accent color (green), used when RGB is disabled",
-                                 .category = "HUD/UI Settings",
-                         });
-        list_add(&config_settings,
-                         &(struct config_setting) {
-                                 .value = &settings_tmp.ui_accent_b,
-                                 .type = CONFIG_TYPE_INT,
-                                 .min = 0,
-                                 .max = 255,
-                                 .name = "UI Accent: Blue",
-                                 .help = "Static UI accent color (blue), used when RGB is disabled",
-                                 .category = "HUD/UI Settings",
+                                 .subcategory = "UI Accent",
                          });
         list_add(&config_settings,
                          &(struct config_setting) {

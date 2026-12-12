@@ -27,7 +27,6 @@
 #include <limits.h>
 #include <ctype.h>
 
-#include "lodepng/lodepng.h"
 #include "aimtrainer.h"
 #include "main.h"
 #include "file.h"
@@ -78,6 +77,12 @@ extern float tactical_sprint_amount;
 
 struct hud* hud_active;
 struct window_instance* hud_window;
+
+/* Shared by the in-game block picker and the inline Settings accent picker.
+   Declared here because HUD transitions must clear an interrupted drag. */
+static int cp_accent_open;       /* inline UI-accent picker is expanded in Settings */
+static int cp_accent_layout_valid;
+static int cp_drag;              /* 0 none, 1 SV square, 2 hue slider */
 
 int player_stats_blocks_placed = 0;
 int player_stats_kills = 0;
@@ -388,10 +393,15 @@ static void hud_refresh_accent_style(mu_Context* ctx) {
 static void hud_settings_commit(void);
 
 void hud_change(struct hud* new) {
-        int entering = hud_active != new;
         /* A drag can be interrupted by Escape or navigation before mouse-up. */
-        if(hud_active == &hud_settings && new != &hud_settings)
+        if(hud_active == &hud_settings && new != &hud_settings) {
                 hud_settings_commit();
+                /* The in-game block picker must never inherit the inline
+                   settings picker's active state after leaving Settings. */
+                cp_accent_open = 0;
+                cp_accent_layout_valid = 0;
+                cp_drag = 0;
+        }
         config_key_reset_togglestates();
         hud_active = new;
 
@@ -401,8 +411,6 @@ void hud_change(struct hud* new) {
                 else
                         mu_init(hud_active->ctx);
                 hud_active->ctx->smooth_scroll = new != &hud_chatlog;
-                hud_active->ctx->entrance_active = entering && !settings.ui_reduced_motion;
-                hud_active->ctx->entrance_start = window_time();
                 hud_active->ctx->text_width = mu_text_width;
                 hud_active->ctx->text_height = mu_text_height;
                 hud_active->ctx->get_clipboard = window_clipboard;
@@ -412,23 +420,6 @@ void hud_change(struct hud* new) {
 
         if(hud_active->init)
                 hud_active->init();
-}
-
-/* Presentation-only motion. Layout and hit testing always use resting bounds. */
-static void hud_entrance(mu_Context* ctx, float delay, float duration, float travel, float alpha) {
-        if(ctx->entrance_active)
-                mu_paint_motion(ctx, ctx->time - ctx->entrance_start, delay, duration,
-                                travel * hud_ui_scale(), alpha);
-        else
-                mu_paint_reset(ctx);
-}
-
-static void hud_settings_row_motion(mu_Context* ctx, int row, mu_Id section) {
-        if(ctx->local_active && (ctx->local_id == 0 || ctx->local_id == section))
-                mu_paint_motion(ctx, ctx->time - ctx->local_start, 0.0F, 0.135F,
-                                5.0F * hud_ui_scale(), 0.70F);
-        else
-                hud_entrance(ctx, 0.036F + 0.012F * min(row / 2, 4), 0.155F, 8.0F, 0.55F);
 }
 
 /*          HUD_INGAME START           */
@@ -1130,7 +1121,7 @@ static inline void hud_common_render(mu_Context* ctx) {
         );
 
 #ifdef JENKINS_BUILD
-        if(show_update_popup && mu_begin_window_ex(ctx, "New KyroSpades version available", mu_rect(0, 0, 350, 155),
+        if(show_update_popup && ctx && mu_begin_window_ex(ctx, "New KyroSpades version available", mu_rect(0, 0, 350, 155),
                                                          MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 mu_bring_to_front(ctx, cnt);
@@ -1594,7 +1585,6 @@ static void hud_fixed_texture_modulate(void) {
    applied locally while dragging and sent to the server on mouse release
    (not every mouse move, which would flood PACKET_SETCOLOR). */
 static int cp_open = 0;
-static int cp_drag = 0; /* 0 none, 1 SV square, 2 hue slider */
 static int cp_dirty = 0; /* colour changed locally but not yet sent */
 static float cp_h = 0.0F, cp_s = 0.0F, cp_v = 0.0F; /* h 0..360, s/v 0..1 */
 static float cp_tex_built_hue = -1.0F;
@@ -1621,6 +1611,12 @@ struct cp_layout {
         float hue_x, hue_y, hue_w, hue_h;
         float glow_x, glow_y, glow_w, glow_h;
 };
+
+/* The inline settings picker is drawn in the post-UI overlay pass so it sits
+   on top of the menu, clipped to the settings panel. The layout is filled in
+   while the microui widgets are built and reused for hit-testing. */
+static struct cp_layout cp_accent_layout;
+static mu_Rect cp_accent_clip;
 
 static void cp_hsv_to_rgb(float h, float s, float v, int* r, int* g, int* b) {
         h = fmodf(h, 360.0F);
@@ -1658,7 +1654,7 @@ static void cp_rgb_to_hsv(int r, int g, int b, float* h, float* s, float* v) {
         }
 }
 
-static void cp_layout_get(struct cp_layout* l) {
+static void cp_layout_get(struct cp_layout* l, int with_glow) {
         float u = fminf(settings.window_height / 900.0F, settings.window_width / 760.0F);
         l->u = u;
         /* Panel = colour area + hue slider + padding; the padding is large
@@ -1667,10 +1663,10 @@ static void cp_layout_get(struct cp_layout* l) {
         float cw = 650.0F * u;
         l->area_h = 228.0F * u;
         l->hue_h = 8.0F * u;
-        l->glow_h = 30.0F * u;
+        l->glow_h = with_glow ? 30.0F * u : 0.0F;
         l->pw = cw + 2.0F * pad;
         l->ph = pad + l->area_h + 24.0F * u + l->hue_h
-                + 22.0F * u + l->glow_h + pad + 12.0F * u;
+                + (with_glow ? 22.0F * u + l->glow_h : 0.0F) + pad + 12.0F * u;
         l->px = (settings.window_width - l->pw) * 0.5F;
         l->py = (settings.window_height - l->ph) * 0.5F;
         l->area_y = l->py + pad;
@@ -1681,9 +1677,43 @@ static void cp_layout_get(struct cp_layout* l) {
         l->hue_x = l->prev_x + 32.0F * u;
         l->hue_w = cw - 64.0F * u;
         l->hue_y = l->area_y + l->area_h + 24.0F * u;
-        l->glow_w = 220.0F * u;
+        l->glow_w = with_glow ? 220.0F * u : 0.0F;
         l->glow_x = l->px + (l->pw - l->glow_w) * 0.5F;
         l->glow_y = l->hue_y + l->hue_h + 22.0F * u;
+}
+
+/* Fit the picker inside the settings panel instead of covering the whole
+   screen. Same proportions as the block picker, without the glowing-block
+   toggle. */
+static float cp_inline_scale(int width) {
+        /* Leave a small margin inside the category box so the picker never
+           covers the subcategory's own outline. */
+        float usable = fmaxf(1.0F, (float)width - 8.0F);
+        float u = fminf(1.25F, usable / 682.0F);
+        u = fminf(u, settings.window_height / 900.0F);
+        return fmaxf(u, 0.01F);
+}
+
+static void cp_layout_inline(struct cp_layout* l, float x, float y, int width, float u) {
+        float pad = 16.0F * u;
+        float cw = 650.0F * u;
+        l->u = u;
+        l->area_h = 228.0F * u;
+        l->hue_h = 8.0F * u;
+        l->glow_h = 0.0F;
+        l->pw = cw + 2.0F * pad;
+        l->ph = pad + l->area_h + 24.0F * u + l->hue_h + pad + 6.0F * u;
+        l->px = x + ((float)width - l->pw) * 0.5F;
+        l->py = y;
+        l->area_y = l->py + pad;
+        l->prev_x = l->px + pad;
+        l->prev_w = 204.0F * u;
+        l->sv_x = l->prev_x + l->prev_w;
+        l->sv_w = cw - l->prev_w;
+        l->hue_x = l->prev_x + 32.0F * u;
+        l->hue_w = cw - 64.0F * u;
+        l->hue_y = l->area_y + l->area_h + 24.0F * u;
+        l->glow_x = l->glow_y = l->glow_w = 0.0F;
 }
 
 static void cp_textures_init(void) {
@@ -1735,6 +1765,17 @@ static void cp_textures_update(void) {
 static void cp_apply_local(void) {
         int r, g, b;
         cp_hsv_to_rgb(cp_h, cp_s, cp_v, &r, &g, &b);
+        if(cp_accent_open && !cp_open) {
+                /* Apply live so the menu and picker panel use the new accent.
+                   RGB mode ignores the static accent, so selecting a color
+                   turns the animation off; otherwise the user could move the
+                   picker without seeing the menu react. */
+                settings.ui_rgb = settings_tmp.ui_rgb = 0;
+                settings.ui_accent_r = settings_tmp.ui_accent_r = r;
+                settings.ui_accent_g = settings_tmp.ui_accent_g = g;
+                settings.ui_accent_b = settings_tmp.ui_accent_b = b;
+                return;
+        }
         players[local_player_id].block.red = r;
         players[local_player_id].block.green = g;
         players[local_player_id].block.blue = b;
@@ -1777,7 +1818,10 @@ static void hud_colorpicker_close(int restore_cursor) {
 /* Update H/S/V from a cursor position for the active drag target. */
 static void cp_drag_to(double x, double y) {
         struct cp_layout l;
-        cp_layout_get(&l);
+        if(cp_accent_open && !cp_open && cp_accent_layout_valid)
+                l = cp_accent_layout;
+        else
+                cp_layout_get(&l, 1);
         if(cp_drag == 1) {
                 cp_s = fmaxf(0.0F, fminf(1.0F, (float)(x - l.sv_x) / l.sv_w));
                 cp_v = 1.0F - fmaxf(0.0F, fminf(1.0F, (float)(y - l.area_y) / l.area_h));
@@ -1802,7 +1846,7 @@ static void cp_mouseclick(double x, double y, int button, int action) {
         if(action != WINDOW_PRESS)
                 return;
         struct cp_layout l;
-        cp_layout_get(&l);
+        cp_layout_get(&l, 1);
         float knob = 14.0F * l.u; /* generous grab zone around the thin slider */
         if(x >= l.glow_x && x <= l.glow_x + l.glow_w
            && y >= l.glow_y && y <= l.glow_y + l.glow_h) {
@@ -1816,6 +1860,37 @@ static void cp_mouseclick(double x, double y, int button, int action) {
                 cp_drag = 2;
         } else if(x < l.px || x > l.px + l.pw || y < l.py || y > l.py + l.ph) {
                 hud_colorpicker_close(1); /* click outside the panel closes it */
+                return;
+        }
+        cp_drag_to(x, y);
+}
+
+/* Inline UI-accent picker input. Clicks outside the widget fall through to
+   the normal Settings menu (unlike the modal block picker). */
+static void cp_accent_mouseclick(double x, double y, int button, int action) {
+        if(button != WINDOW_MOUSE_LMB)
+                return;
+        if(action == WINDOW_RELEASE) {
+                if(cp_drag)
+                        config_save();
+                cp_drag = 0;
+                return;
+        }
+        if(action != WINDOW_PRESS || !cp_accent_open || !cp_accent_layout_valid)
+                return;
+        if(x < cp_accent_clip.x || x > cp_accent_clip.x + cp_accent_clip.w
+           || y < cp_accent_clip.y || y > cp_accent_clip.y + cp_accent_clip.h)
+                return;
+        struct cp_layout l = cp_accent_layout;
+        if(x < l.px || x > l.px + l.pw || y < l.py || y > l.py + l.ph)
+                return;
+        float knob = 14.0F * l.u;
+        if(x >= l.sv_x && x <= l.sv_x + l.sv_w && y >= l.area_y && y <= l.area_y + l.area_h) {
+                cp_drag = 1;
+        } else if(x >= l.hue_x - knob && x <= l.hue_x + l.hue_w + knob
+                  && y >= l.hue_y + l.hue_h * 0.5F - knob && y <= l.hue_y + l.hue_h * 0.5F + knob) {
+                cp_drag = 2;
+        } else {
                 return;
         }
         cp_drag_to(x, y);
@@ -1856,26 +1931,8 @@ static void cp_disc(float cx, float cy, float r) {
         cp_tex(&cp_tex_disc, cx - r, cy - r, r * 2.0F, r * 2.0F);
 }
 
-static void hud_colorpicker_render(void) {
-        if(!cp_open)
-                return;
-
-        int r, g, b;
-        cp_hsv_to_rgb(cp_h, cp_s, cp_v, &r, &g, &b);
-        /* Follow colour changes made elsewhere while open (E to sample a
-           block, palette arrow keys, server) instead of showing stale values. */
-        struct Player* lp = &players[local_player_id];
-        if(!cp_drag && (lp->block.red != r || lp->block.green != g || lp->block.blue != b)) {
-                cp_rgb_to_hsv(lp->block.red, lp->block.green, lp->block.blue, &cp_h, &cp_s, &cp_v);
-                cp_hsv_to_rgb(cp_h, cp_s, cp_v, &r, &g, &b);
-                cp_dirty = 0; /* whoever changed it already handled sending it */
-        }
-
-        cp_textures_init();
-        cp_textures_update();
-
-        struct cp_layout l;
-        cp_layout_get(&l);
+static void cp_draw_picker(const struct cp_layout* lp, int r, int g, int b) {
+        struct cp_layout l = *lp;
         float u = l.u;
 
         hud_fixed_texture_modulate();
@@ -1913,6 +1970,30 @@ static void hud_colorpicker_render(void) {
         cp_disc(hx, l.hue_y + hr, kr);
         glColor3ub(hr_, hg_, hb_);
         cp_disc(hx, l.hue_y + hr, kr - ring);
+}
+
+static void hud_colorpicker_render(void) {
+        if(!cp_open)
+                return;
+
+        int r, g, b;
+        cp_hsv_to_rgb(cp_h, cp_s, cp_v, &r, &g, &b);
+        /* Follow colour changes made elsewhere while open (E to sample a
+           block, palette arrow keys, server) instead of showing stale values. */
+        struct Player* lp = &players[local_player_id];
+        if(!cp_drag && (lp->block.red != r || lp->block.green != g || lp->block.blue != b)) {
+                cp_rgb_to_hsv(lp->block.red, lp->block.green, lp->block.blue, &cp_h, &cp_s, &cp_v);
+                cp_hsv_to_rgb(cp_h, cp_s, cp_v, &r, &g, &b);
+                cp_dirty = 0; /* whoever changed it already handled sending it */
+        }
+
+        cp_textures_init();
+        cp_textures_update();
+
+        struct cp_layout l;
+        cp_layout_get(&l, 1);
+        float u = l.u;
+        cp_draw_picker(&l, r, g, b);
 
         /* Session-only placement mode. Turning it off stops marking future
            blocks; already acknowledged glowing blocks remain active until they
@@ -1941,16 +2022,66 @@ static void hud_colorpicker_render(void) {
         glColor3f(1.0F, 1.0F, 1.0F);
 }
 
+/* Post-UI overlay for the inline Settings -> HUD/UI -> UI Accent picker. */
+static void hud_accentpicker_render(float scalex, float scaley) {
+        (void)scalex;
+        (void)scaley;
+        if(!cp_accent_open || !cp_accent_layout_valid)
+                return;
+        mu_Rect clip = cp_accent_clip;
+        if(clip.w <= 0 || clip.h <= 0)
+                return;
+
+        int r, g, b;
+        cp_hsv_to_rgb(cp_h, cp_s, cp_v, &r, &g, &b);
+        if(!cp_drag && (settings.ui_accent_r != r || settings.ui_accent_g != g
+                        || settings.ui_accent_b != b)) {
+                cp_rgb_to_hsv(settings.ui_accent_r, settings.ui_accent_g,
+                              settings.ui_accent_b, &cp_h, &cp_s, &cp_v);
+                cp_hsv_to_rgb(cp_h, cp_s, cp_v, &r, &g, &b);
+        }
+
+        cp_textures_init();
+        cp_textures_update();
+
+        struct cp_layout l = cp_accent_layout;
+        float u = l.u;
+
+        GLboolean had_depth = glIsEnabled(GL_DEPTH_TEST);
+        GLboolean had_blend = glIsEnabled(GL_BLEND);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(clip.x, settings.window_height - (clip.y + clip.h), clip.w, clip.h);
+
+        cp_draw_picker(&l, r, g, b);
+
+        /* Hex readout inside the preview swatch. */
+        char hex[16];
+        snprintf(hex, sizeof(hex), "#%02X%02X%02X", r, g, b);
+        float text_h = 14.0F * u;
+        float text_y = settings.window_height - l.area_y - l.area_h + text_h + 8.0F * u;
+        font_select(FONT_FIXEDSYS);
+        if((r * 3 + g * 6 + b) / 10 > 140)
+                glColor3f(0.0F, 0.0F, 0.0F);
+        else
+                glColor3f(1.0F, 1.0F, 1.0F);
+        font_centered(l.prev_x + l.prev_w * 0.5F, text_y, text_h, hex);
+
+        glx_batch2d_flush();
+        glDisable(GL_SCISSOR_TEST);
+        if(had_depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+        if(had_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+        glColor3f(1.0F, 1.0F, 1.0F);
+}
+
 /* The sweep only highlights the completed portion; it never fakes progress. */
 static void hud_join_loading_bar(float height, float progress) {
         float width = settings.window_width;
         float target = fmaxf(0.0F, fminf(1.0F, progress));
-        bool reduced = settings.ui_reduced_motion;
         double now = window_time();
         float dt = join_progress_time < 0.0 ? 0.016F
                    : fmaxf(0.0F, fminf(0.1F, (float)(now - join_progress_time)));
         join_progress_time = now;
-        if(reduced || target < join_displayed_progress) {
+        if(target < join_displayed_progress) {
                 join_displayed_progress = target;
         } else {
                 /* Same exponential response as the health bar when healing. */
@@ -1959,8 +2090,7 @@ static void hud_join_loading_bar(float height, float progress) {
                         join_displayed_progress = target;
         }
         float fill = width * join_displayed_progress;
-        mu_Color accent = reduced ? mu_color(settings.ui_accent_r, settings.ui_accent_g, settings.ui_accent_b, 255)
-                                  : mu_accent_color(1.0F, 255);
+        mu_Color accent = mu_accent_color(1.0F, 255);
         bool batched = glx_batch2d_enabled();
         glx_batch2d_enable(true);
         glColor3ub(46, 46, 46);
@@ -1969,7 +2099,7 @@ static void hud_join_loading_bar(float height, float progress) {
                 glColor3ub(accent.r, accent.g, accent.b);
                 glx_draw_quad_2d(0.0F, height, fill, height);
         }
-        if(!reduced && fill > 0.0F) {
+        if(fill > 0.0F) {
                 enum { SEGMENTS = 24 };
                 float span = fmaxf(32.0F, width * 0.16F);
                 float sweep = -span + fmodf((float)now, 1.65F) / 1.65F * (width + span);
@@ -2121,8 +2251,9 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         }
 
         if(network_map_transfer || daytime_weather_awaiting_sky()) {
-                if(ctx)
-                        hud_common_render(ctx);
+                /* The ingame HUD has no microui context, but the loading screen
+                   still needs the menu wallpaper behind the splash. */
+                hud_common_render(ctx);
                 glColor3ub(255, 255, 255);
 
                 texture_draw(&texture_splash_icon,
@@ -4977,7 +5108,6 @@ struct hud hud_ingame = {
 
 static http_t* request_serverlist = NULL;
 static http_t* request_version = NULL;
-static http_t* request_news = NULL;
 static int server_count = 0;
 static int player_count = 0;
 static struct serverlist_entry* serverlist;
@@ -5009,39 +5139,11 @@ static char serverlist_join_name[32];
 static bool serverlist_join_has_name = false;
 static int serverlist_join_max = 0;
 
-static struct serverlist_news_entry {
-        struct texture image;
-        char caption[65];
-        char url[129];
-        float tile_size;
-        int color;
-        struct serverlist_news_entry* next;
-} serverlist_news;
-
-static int serverlist_news_exists = 0;
-
-static void hud_serverlist_clear_news(void) {
-        struct serverlist_news_entry* entry = serverlist_news.next;
-        if(serverlist_news.image.texture_id || serverlist_news.image.pixels)
-                texture_delete(&serverlist_news.image);
-        while(entry) {
-                struct serverlist_news_entry* next = entry->next;
-                if(entry->image.texture_id || entry->image.pixels)
-                        texture_delete(&entry->image);
-                free(entry);
-                entry = next;
-        }
-        memset(&serverlist_news, 0, sizeof(serverlist_news));
-        serverlist_news_exists = 0;
-}
-
 void hud_deinit(void) {
-        if(request_news) http_release(request_news);
         if(request_serverlist) http_release(request_serverlist);
 #ifdef JENKINS_BUILD
         if(request_version) http_release(request_version);
 #endif
-        hud_serverlist_clear_news();
         free(serverlist);
         serverlist = NULL;
         free(hud_serverlist.ctx);
@@ -5113,12 +5215,6 @@ static void hud_serverlist_init() {
 #endif
                 serverlist_checked_for_updates = 1;
         }
-#endif
-#ifndef OS_IOS
-        /* The aos.party news endpoint is defunct; skip it on iOS. Other
-           platforms keep the request (it fails gracefully if the host is gone). */
-        if(!serverlist_news_exists)
-                request_news = http_get("http://aos.party/bs/news/", NULL);
 #endif
 
         serverlist_con_established = request_serverlist != NULL;
@@ -5370,18 +5466,6 @@ static void server_c(char* address, char* name, int slots) {
 }
 
 static struct texture* hud_serverlist_ui_images(int icon_id, bool* resize) {
-        if(icon_id >= 32) {
-                struct serverlist_news_entry* current = &serverlist_news;
-                int index = 32;
-                while(current) {
-                        if(index == icon_id)
-                                return &current->image;
-
-                        index++;
-                        current = current->next;
-                }
-        }
-
         switch(icon_id) {
                 case MU_ICON_CHECK: return &texture_ui_box_check;
                 case MU_ICON_EXPANDED: return &texture_ui_expanded;
@@ -5669,48 +5753,7 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
 
                 hud_common_sidebar(ctx, scalex, scaley);
 
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
-
-                mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.3F);
-
-                if(serverlist_news_exists && settings.show_news) {
-                        mu_begin_panel(ctx, "News");
-                        mu_layout_row(ctx, 0, NULL, 0);
-
-                        struct serverlist_news_entry* current = &serverlist_news;
-                        int index = 0;
-                        while(current) {
-                                mu_layout_begin_column(ctx);
-                                float size = settings.window_height * 0.3F - ctx->text_height(ctx->style->font) * 4.125F;
-                                mu_layout_row(ctx, 1, (int[]) {size * current->tile_size}, size);
-                                if(mu_button_ex(ctx, NULL, 32 + index, MU_OPT_NOFRAME)) {
-                                        if(!strncmp("aos://", current->url, 6)) {
-                                                strncpy(serverlist_join_addr, current->url,
-                                                                sizeof(serverlist_join_addr) - 1);
-                                                serverlist_join_addr[sizeof(serverlist_join_addr) - 1] = '\0';
-                                                strncpy(serverlist_join_name, current->caption,
-                                                                sizeof(serverlist_join_name) - 1);
-                                                serverlist_join_name[sizeof(serverlist_join_name) - 1] = '\0';
-                                                serverlist_join_has_name = true;
-                                                serverlist_join_max = 0; /* news tiles carry no player counts */
-                                                serverlist_join_pending = true;
-                                        } else {
-                                                file_url(current->url);
-                                        }
-                                }
-                                mu_layout_height(ctx, 0);
-                                mu_text_color(ctx, red(current->color), green(current->color), blue(current->color));
-                                mu_text(ctx, current->caption);
-                                mu_text_color_default(ctx);
-                                mu_layout_end_column(ctx);
-                                index++;
-                                current = current->next;
-                        }
-
-                        mu_end_panel(ctx);
-                }
 
                 int a = ctx->text_width(ctx->style->font, "Refresh", 0) * 1.6F;
                 int b = ctx->text_width(ctx->style->font, "Local", 0) * 4.0F;
@@ -5953,60 +5996,6 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_end_window(ctx);
         }
 
-        if(request_news) {
-                switch(http_process(request_news)) {
-                        case HTTP_STATUS_PENDING:
-                                break;
-                        case HTTP_STATUS_COMPLETED: {
-                                JSON_Value* js = json_parse_string(request_news->response_data);
-                                JSON_Array* news = json_value_get_array(js);
-                                int news_entries = json_array_get_count(news);
-
-                                hud_serverlist_clear_news();
-                                struct serverlist_news_entry* current = &serverlist_news;
-
-                                for(int k = 0; k < news_entries; k++) {
-                                        JSON_Object* s = json_array_get_object(news, k);
-                                        if(json_object_get_string(s, "caption"))
-                                                strncpy(current->caption, json_object_get_string(s, "caption"), sizeof(current->caption) - 1);
-                                        if(json_object_get_string(s, "url"))
-                                                strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
-                                        current->tile_size = json_object_get_number(s, "tilesize");
-                                        current->color = json_object_get_number(s, "color");
-                                        if(json_object_get_string(s, "image")) {
-                                                char* img = (char*)json_object_get_string(s, "image");
-                                                int size = base64_decode(img, strlen(img));
-                                                unsigned char* buffer = NULL;
-                                                unsigned width = 0, height = 0;
-                                                unsigned err = size > 0
-                                                        ? lodepng_decode32(&buffer, &width, &height, (const unsigned char*)img,
-                                                                          (size_t)size)
-                                                        : 1;
-                                                if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
-                                                        texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
-                                                        texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
-                                                } else {
-                                                        free(buffer);
-                                                }
-                                        }
-                                        current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
-                                        if(k < news_entries - 1 && !current->next) break;
-                                        current = current->next;
-                                }
-
-                                json_value_free(js);
-                                http_release(request_news);
-                                serverlist_news_exists = 1;
-                                request_news = NULL;
-                                break;
-                        }
-                        case HTTP_STATUS_FAILED:
-                                http_release(request_news);
-                                request_news = NULL;
-                                break;
-                }
-        }
-
 #ifdef JENKINS_BUILD
         if(request_version) {
                 switch(http_process(request_version)) {
@@ -6187,10 +6176,14 @@ static void hud_settings_init() {
         window_windowed_size(&settings_windowed_width, &settings_windowed_height);
         selected_category = 0;
         settings_search[0] = '\0';
+        cp_accent_open = 0;
+        cp_accent_layout_valid = 0;
+        cp_drag = 0;
 }
 
 /* Also invoked when leaving settings, so interrupted drags are not lost. */
 static void hud_settings_commit(void) {
+        cp_drag = 0;
         int old_width, old_height;
         window_windowed_size(&old_width, &old_height);
         if(settings_windowed_width < 1) settings_windowed_width = 1;
@@ -6351,8 +6344,42 @@ static void render_setting_row(mu_Context* ctx, struct config_setting* a, int wi
                                 mu_slider(ctx, a->value, a->min, a->max);
                         }
                         break;
+                case CONFIG_TYPE_COLOR:
+                        /* Rendered inline by render_accent_picker_inline(). */
+                        break;
         }
 
+}
+
+/* Reserve a full-width block for the settings colour picker. The actual
+   pixels are drawn later by hud_accentpicker_render() so the menu stays
+   visible around it while the accent changes live. */
+static void render_accent_picker_inline(mu_Context* ctx, int width) {
+        /* A treenode indents its children. Use the remaining width rather
+           than the column width so the picker cannot spill outside the
+           category box on narrow layouts. */
+        mu_Layout* layout = NULL;
+        if(ctx->layout_stack.idx > 0)
+                layout = &ctx->layout_stack.items[ctx->layout_stack.idx - 1];
+        int available = width;
+        if(layout)
+                available = max(1, layout->body.w - layout->indent);
+
+        float u = cp_inline_scale(available);
+        int height = (int)ceilf(298.0F * u + 4.0F * u);
+        mu_layout_row(ctx, 1, (int[]) {-1}, height);
+        mu_Rect cell = mu_layout_next(ctx);
+        cp_layout_inline(&cp_accent_layout, cell.x, cell.y, cell.w, u);
+        cp_accent_layout_valid = 1;
+        cp_accent_open = 1;
+        /* Let the menu's synthetic-touch path treat a drag that starts on the
+           picker as a drag, not as a scroll gesture (same hook the microui
+           sliders use). */
+        if(mu_mouse_over(ctx, mu_rect((int)cp_accent_layout.px, (int)cp_accent_layout.py,
+                                        (int)cp_accent_layout.pw, (int)cp_accent_layout.ph)))
+                ctx->hover_is_draggable = 1;
+        if(ctx->clip_stack.idx > 0)
+                cp_accent_clip = ctx->clip_stack.items[ctx->clip_stack.idx - 1];
 }
 
 static int setting_in_category(struct config_setting* a, int cat) {
@@ -6380,6 +6407,11 @@ static int setting_in_category(struct config_setting* a, int cat) {
 static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
         hud_common_render(ctx);
 
+        /* Rebuilt every frame while the UI Accent dropdown is expanded. */
+        cp_accent_open = 0;
+        cp_accent_layout_valid = 0;
+        cp_accent_clip = mu_rect(0, 0, 0, 0);
+
         mu_Rect frame = mu_rect(0, 0, settings.window_width, settings.window_height);
 
         if(mu_begin_window_ex(ctx, "Main", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
@@ -6388,9 +6420,7 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
 
                 hud_common_sidebar(ctx, scalex, scaley);
 
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.012F, 0.155F, 6.0F, 0.65F);
 
                 /* Keep search outside the scrolling settings panel so it remains
                    visible while browsing results. A search spans every category;
@@ -6410,7 +6440,6 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
 
                 mu_layout_row(ctx, 2, (int[]) {150, -1}, -1);
 
-                hud_entrance(ctx, 0.024F, 0.160F, 7.0F, 0.60F);
                 mu_begin_panel(ctx, "Categories");
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
 
@@ -6448,16 +6477,8 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
 
                 if(filter_changed || previous_category != selected_category) {
                         mu_reset_scroll(mu_get_container(ctx, "Settings"));
-                        if(!filter_changed && !settings_search_active() && !ctx->reduced_motion) {
-                                ctx->local_active = 1;
-                                ctx->local_start = ctx->time;
-                                ctx->local_id = 0;
-                        }
                 }
-                hud_entrance(ctx, 0.030F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Settings");
-                int motion_row = 0;
-                hud_settings_row_motion(ctx, motion_row++, 0);
 
                 int width = mu_get_current_container(ctx)->body.w;
 
@@ -6498,8 +6519,10 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                         for(int k = 0; k < list_size(&config_settings); k++) {
                                 struct config_setting* a = list_get(&config_settings, k);
                                 if(!SHOULD_SKIP(a) && settings_search_matches(a)) {
-                                        hud_settings_row_motion(ctx, motion_row++, 0);
-                                        render_setting_row(ctx, a, width);
+                                        if(a->type == CONFIG_TYPE_COLOR)
+                                                render_accent_picker_inline(ctx, width);
+                                        else
+                                                render_setting_row(ctx, a, width);
                                 }
                         }
                 } else {
@@ -6510,7 +6533,6 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                                 continue;
                         if(a->subcategory[0] != 0)
                                 continue; /* skip subcategorized settings — handled in pass 2 */
-                        hud_settings_row_motion(ctx, motion_row++, 0);
                         render_setting_row(ctx, a, width);
                 }
 
@@ -6542,7 +6564,6 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                         num_seen++;
                         if(num_seen >= 32) break;
 
-                        hud_settings_row_motion(ctx, motion_row++, 0);
                         /* A layout column grows with its children and doesn't
                            introduce a second scrolling container. */
                         mu_layout_row(ctx, 1, (int[]) {-1}, 0);
@@ -6569,13 +6590,6 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                         ctx->style->colors[MU_COLOR_BORDER] = old_border;
 
                         /* The treenode reports its pre-click state this frame. */
-                        mu_Id section = ctx->last_id;
-                        if(!expanded && !ctx->reduced_motion && ctx->mouse_pressed == MU_MOUSE_LEFT
-                           && ctx->focus == section) {
-                                ctx->local_active = 1;
-                                ctx->local_start = ctx->time;
-                                ctx->local_id = section;
-                        }
                         if(expanded) {
                                 /* Render all settings in this subcategory */
                                 for(int j = 0; j < list_size(&config_settings); j++) {
@@ -6584,8 +6598,10 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                                                 continue;
                                         if(strcmp(b->subcategory, a->subcategory) != 0)
                                                 continue;
-                                        hud_settings_row_motion(ctx, motion_row++, section);
-                                        render_setting_row(ctx, b, section_layout->body.w);
+                                        if(b->type == CONFIG_TYPE_COLOR)
+                                                render_accent_picker_inline(ctx, section_layout->body.w);
+                                        else
+                                                render_setting_row(ctx, b, section_layout->body.w);
                                 }
                                 mu_end_treenode(ctx);
                                 /* Leave space after the final child before the
@@ -6617,6 +6633,15 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
         /* Commit once on release; the working copy remains visible while dragging. */
         static int settings_was_mouse_down = 0;
         int settings_is_mouse_down = !!(ctx->mouse_down & MU_MOUSE_LEFT);
+
+        /* If the picker was collapsed or hidden while a colour drag was in
+           progress, or the mouse-up was lost outside the window, finish that
+           drag instead of leaving it active for the next visit. */
+        if(cp_drag && (!cp_accent_open || !settings_is_mouse_down)) {
+                cp_drag = 0;
+                config_save();
+        }
+
         if(settings_was_mouse_down && !settings_is_mouse_down)
                 hud_settings_commit();
         settings_was_mouse_down = settings_is_mouse_down;
@@ -6630,9 +6655,27 @@ static void hud_settings_keyboard(int key, int action, int mods, int internal) {
         }
 }
 
+static void hud_settings_mouselocation(double x, double y) {
+        if(cp_accent_open && cp_drag)
+                cp_drag_to(x, y);
+}
+
+static void hud_settings_mouseclick(double x, double y, int button, int action, int mods) {
+        if(cp_accent_open)
+                cp_accent_mouseclick(x, y, button, action);
+}
+
 static void hud_settings_touch(void* finger, int action, float x, float y, float dx, float dy) {
         (void)finger;
         window_setmouseloc(x, y);
+        if(cp_accent_open && action == TOUCH_DOWN)
+                cp_accent_mouseclick(x, y, WINDOW_MOUSE_LMB, WINDOW_PRESS);
+        else if(cp_accent_open && cp_drag && action == TOUCH_MOVE)
+                cp_drag_to(x, y);
+        else if(cp_accent_open && cp_drag && action == TOUCH_UP)
+                cp_accent_mouseclick(x, y, WINDOW_MOUSE_LMB, WINDOW_RELEASE);
+        if(cp_accent_open && cp_drag)
+                return;
         if(action == TOUCH_MOVE && hud_settings.ctx)
                 mu_input_scroll_direct(hud_settings.ctx, 0, -dy);
 }
@@ -6642,15 +6685,15 @@ struct hud hud_settings = {
         NULL,
         hud_settings_render,
         hud_settings_keyboard,
-        NULL,
-        NULL,
+        hud_settings_mouselocation,
+        hud_settings_mouseclick,
         NULL,
         hud_settings_touch,
         hud_settings_ui_images,
         0,
         0,
         NULL,
-        /* render_2D_overlay */ NULL,
+        /* render_2D_overlay */ hud_accentpicker_render,
 };
 
 
@@ -6731,9 +6774,7 @@ static void hud_skins_render(mu_Context* ctx, float scalex, float scaley) {
 
                 hud_common_sidebar(ctx, scalex, scaley);
 
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
 
                 mu_layout_row(ctx, 2, (int[]) {150, -1}, -1);
 
@@ -7020,9 +7061,7 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
                 hud_common_sidebar(ctx, scalex, scaley);
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
                 int rb = ctx->text_width(ctx->style->font, "Refresh", 0) * 1.6F;
                 mu_layout_row(ctx, 2, (int[]) {-rb, -1}, 0);
                 char count_str[64];
@@ -7169,9 +7208,7 @@ static void hud_controls_render(mu_Context* ctx, float scalex, float scaley) {
 
                 hud_common_sidebar(ctx, scalex, scaley);
 
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "ControlsContent");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
 
                 mu_layout_row(ctx, 1, (int[]) {-1}, -1);
 
@@ -7322,9 +7359,7 @@ static void hud_macros_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
                 hud_common_sidebar(ctx, scalex, scaley);
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
                 if(mu_button(ctx, "+ Add macro")) {
                         struct config_macro new_macro = {0};
@@ -7416,9 +7451,7 @@ static void hud_recording_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
                 hud_common_sidebar(ctx, scalex, scaley);
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
 
                 mu_text(ctx, "Video Recording");
@@ -7505,9 +7538,7 @@ static void hud_replay_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
                 hud_common_sidebar(ctx, scalex, scaley);
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
 
                 mu_text(ctx, "Replay Settings");
@@ -7630,9 +7661,7 @@ static void hud_singleplayer_render(mu_Context* ctx, float scalex, float scaley)
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
                 hud_common_sidebar(ctx, scalex, scaley);
-                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
-                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
 
                 mu_text(ctx, "Singleplayer");

@@ -151,26 +151,13 @@ void mu_init_keep_treenodes(mu_Context *ctx) {
 }
 
 
-#define MU_ANIMATION_SPEED 0.55f
-
 void mu_paint_reset(mu_Context *ctx) {
   ctx->paint_offset_y = 0;
   ctx->paint_alpha = 1.0f;
 }
 
 
-void mu_paint_motion(mu_Context *ctx, float age, float delay, float duration,
-  float distance, float initial_alpha)
-{
-  float t = ctx->reduced_motion ? 1.0f : mu_clamp((age * MU_ANIMATION_SPEED - delay) / duration, 0.0f, 1.0f);
-  float remaining = (1.0f - t) * (1.0f - t) * (1.0f - t);
-  ctx->paint_offset_y = distance * remaining;
-  ctx->paint_alpha = 1.0f - (1.0f - initial_alpha) * remaining;
-}
-
-
 void mu_interrupt_motion(mu_Context *ctx) {
-  ctx->entrance_active = ctx->local_active = 0;
   mu_paint_reset(ctx);
 }
 
@@ -207,9 +194,9 @@ static void step_scroll(mu_Context *ctx, mu_ScrollAxis *axis, int *scroll, int l
   axis->limit = limit;
   axis->target = mu_clamp(axis->target, 0.0f, (float)limit);
   axis->current = mu_clamp(axis->current, 0.0f, (float)limit);
-  if ((ctx->stop_scroll || ctx->mouse_pressed || ctx->mouse_down) && !ctx->reduced_motion) {
+  if (ctx->stop_scroll || ctx->mouse_pressed || ctx->mouse_down) {
     axis->current = axis->target = (float)mu_clamp(*scroll, 0, limit);
-  } else if (axis->direct || ctx->reduced_motion || ctx->dt > 0.25f) {
+  } else if (axis->direct || ctx->dt > 0.25f) {
     axis->current = axis->target;
   } else if (axis->current != axis->target) {
     axis->current += (axis->target - axis->current) * -expm1f(-ctx->dt / 0.045f);
@@ -225,9 +212,6 @@ void mu_begin(mu_Context *ctx) {
   ctx->dt = ctx->frame ? mu_max(0.0f, ctx->time - ctx->previous_time) : 0.0f;
   ctx->previous_time = ctx->time;
   mu_paint_reset(ctx);
-  if (ctx->reduced_motion) { mu_interrupt_motion(ctx); }
-  if ((ctx->time - ctx->entrance_start) * MU_ANIMATION_SPEED >= 0.25f) { ctx->entrance_active = 0; }
-  if ((ctx->time - ctx->local_start) * MU_ANIMATION_SPEED >= 0.15f) { ctx->local_active = 0; }
   ctx->command_list.idx = 0;
   ctx->root_list.idx = 0;
   ctx->scroll_target = NULL;
@@ -262,7 +246,7 @@ void mu_end(mu_Context *ctx) {
       cnt->scroll.x += (int)ctx->scroll_delta_x;
       cnt->scroll.y += (int)ctx->scroll_delta_y;
     } else if (!ctx->mouse_pressed && !ctx->mouse_down) {
-      int direct = ctx->scroll_direct || ctx->reduced_motion;
+      int direct = ctx->scroll_direct;
       queue_scroll(&cnt->scroll_x, ctx->scroll_delta_x, cnt->body.w, direct);
       queue_scroll(&cnt->scroll_y, ctx->scroll_delta_y, cnt->body.h, direct);
     }
@@ -1003,27 +987,9 @@ int mu_button_ex(mu_Context *ctx, const char *label, int icon, int opt) {
   if (ctx->mouse_pressed == MU_MOUSE_LEFT && ctx->focus == id) {
     res |= MU_RES_SUBMIT;
   }
-  /* Animate only the paint rect; layout, clipping and input use the original. */
-  float previous_offset = ctx->paint_offset_y;
-  if (!ctx->reduced_motion && !(opt & (MU_OPT_NOFRAME | MU_OPT_NOINTERACT))) {
-    if (res & MU_RES_SUBMIT) {
-      ctx->pressed_button = id;
-      ctx->press_time = ctx->time;
-      ctx->button_was_held = 0;
-    }
-    if (ctx->pressed_button == id && r.w >= 12 && r.h >= 12) {
-      int held = ctx->focus == id && (ctx->mouse_down & MU_MOUSE_LEFT);
-      if (ctx->button_was_held && !held) { ctx->press_time = ctx->time; }
-      ctx->button_was_held = held;
-      float elapsed = (ctx->time - ctx->press_time) * MU_ANIMATION_SPEED;
-      float remaining = 1.0f - mu_clamp((elapsed - 0.025f) / 0.095f, 0.0f, 1.0f);
-      ctx->paint_offset_y += held ? 2.0f : 2.0f * remaining * remaining;
-    }
-  }
   mu_draw_control_frame(ctx, id, r, MU_COLOR_BUTTON, opt);
   if (label) { mu_draw_control_text(ctx, label, r, MU_COLOR_TEXT, opt); }
   if (icon) { mu_draw_icon(ctx, icon, r, ctx->style->colors[MU_COLOR_TEXT]); }
-  ctx->paint_offset_y = previous_offset;
   return res;
 }
 

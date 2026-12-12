@@ -146,15 +146,11 @@ frame time stays comparable on a long server list.
 
 ### Implementation notes
 
-- Settings has the full stagger. Category changes reveal the rows and reset
-  the results pane to the top; search changes also reset the pane but do not
-  replay the entrance. Expanding a section reveals only its children.
-- Server browser, Controls, Macros, Demos, Recording and Replay use a shorter
-  two-part entrance. Skins animates its surrounding controls only, keeping its
-  separately rendered model grid and scissors stationary during entry. Chat
-  Log retains its existing scroll behavior and programmatic jump semantics.
-- **Settings → HUD/UI → Reduce menu motion** persists in the client config.
-  There is no outgoing-screen transition, modal animation, or touch fling in
-  this pass. Direct touch pans appear on the next layout pass without easing.
+- Menus have no entrance, stagger or button-press animation. Layout and hit
+  testing use resting bounds from the first frame. Chat Log and the other
+  scrolling panes keep their smooth wheel scrolling and programmatic jump
+  semantics.
+- There is no "Reduce menu motion" setting: motion is removed for every build,
+  while smooth wheel scrolling remains enabled.
 - `python3 tests/ui_motion_test.py` exercises the real microui command and
   scroll paths without requiring a graphical game build.
