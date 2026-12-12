@@ -5788,23 +5788,24 @@ print('Standing fifty pins passed')
 
 # td_c60: the round's own polish. The model rides its road at a quarter
 # of the parts' scale, its nose turned to the way it flies - the stand
-# of the tracers plus one tilt for the community model's -Y warhead -
-# and the wake it leaves is white and thinned in eight tenths, while
-# the landing speaks one orange bloom where the grenade threw its
-# whole debris show.
+# of the tracers plus a half turn for the community model's -Z warhead
+# (the kv6 loader trades the file's y for the render's z) - and the
+# wake it leaves is white and thinned in eight tenths, while the
+# landing speaks one orange bloom where the grenade threw its whole
+# debris show.
 grenade_c60 = (root / 'src/grenade.c').read_text()
 # the scale: a quarter of the parts' own word
 assert grenade_c60.count('0.025F);') == 1
 # the nose: the round's own face turned to the road it flies - the
-# community model keeps its warhead on its -Y, so the tracer's stand
-# alone left it sideways; one tilt more puts the nose where the road
-# goes, the same word xrs confirmed in its own game
+# loader trades the kv6's y for the render's z, so the nose xrs
+# reads on its own -Y rides -Z here; the tracer's stand alone flew
+# the tail ahead, the half turn puts the nose first instead
 assert grenade_c60.count('matrix_pointAt(matrix_model, ox, oy, oz);') == 1
 assert grenade_c60.count('matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);') == 1
-assert grenade_c60.count('matrix_rotate(matrix_model, -90.0F, 1.0F, 0.0F, 0.0F);') == 1
+assert grenade_c60.count('matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);') == 1
 assert grenade_c60.index('matrix_pointAt(matrix_model, ox, oy, oz);') \
     < grenade_c60.index('matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);') \
-    < grenade_c60.index('matrix_rotate(matrix_model, -90.0F, 1.0F, 0.0F, 0.0F);') \
+    < grenade_c60.index('matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);') \
     < grenade_c60.index('matrix_upload();')
 # the landing: one orange bloom, the debris show left to the grenade
 assert grenade_c60.count('particle_create_smoke(0xFF8000, g->pos.x, g->pos.y + 0.5F,') == 1
