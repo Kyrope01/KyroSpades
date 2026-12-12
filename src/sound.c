@@ -906,7 +906,7 @@ void sound_init() {
                 log_info("HRTF: %s", hrtf ? "on" : "off (stereo panning fallback)");
         }
 
-        alDistanceModel(AL_LINEAR_DISTANCE_CLAMPED);
+        alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
         alDopplerFactor(0.3F); /* subtle; full doppler sounds cartoonish at AoS speeds */
 
         sound_efx_init(device);
