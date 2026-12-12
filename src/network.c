@@ -884,7 +884,6 @@ void read_PacketWorldUpdate(void* data, int len) {
 
                 int is_076 = (len % sizeof(struct PacketWorldUpdate076) == 0);
                 int is_075 = (len % sizeof(struct PacketWorldUpdate075) == 0);
-                int is_076 = (len % sizeof(struct PacketWorldUpdate076) == 0);
 
                 /* Check 0.76 first: lengths that are multiples of both struct
                    sizes (LCM 168) must be decoded as 0.76 to avoid corrupt
