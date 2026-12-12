@@ -444,12 +444,6 @@ void weapon_shoot() {
 				   it lands on whatever surface is behind the victim. */
 				bloodmarks_spatter(hit_x, hit_y, hit_z, o[0] * 12.0F, o[1] * 12.0F, o[2] * 12.0F, true);
 
-				/* Floating damage number: client-side estimate only, purely
-				   cosmetic feedback for the shooter. The server remains
-				   authoritative for actual HP. */
-				int dmg = weapon_get_damage(players[local_player_id].weapon, hit.player_section);
-				damagenumbers_add(hit.player_id, dmg, hit_x, hit_y, hit_z);
-
 				struct PacketHit h;
 				h.player_id = hit.player_id;
 				h.hit_type = hit.player_section;
