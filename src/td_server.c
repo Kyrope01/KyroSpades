@@ -3205,7 +3205,7 @@ static void td_breaker_tick(td_zombie* p, int cx, int cy, int fz) {
 	const float dy = (float)td_core_y + 0.5f - p->body.pos.y;
 	const float d = sqrtf(dx * dx + dy * dy);
 	int fx = 0, fy = 0;
-	int foot = 0, head = 0, sky = 0;
+	int foot = 0, head = 0, sky = 0, crown = 0;
 	if(d > 1e-3F) {
 		p->body.ori.x = dx / d;
 		p->body.ori.y = dy / d;
@@ -3215,8 +3215,10 @@ static void td_breaker_tick(td_zombie* p, int cx, int cy, int fz) {
 	p->input.sprint = d > TD_BREAKER_CHARGE;
 	if(p->body.airborne)
 		return;
-	/* the facing column, cast on the map at the foot, the head and
-	   the sky over it */
+	/* the facing column, cast on the map at the foot, the head,
+	   the crown and the sky over it: a face may hang as well as
+	   stand, and a lip riding over a passage corners the walker
+	   the same */
 	{
 		int sx = 0, sy = 0;
 		if(fabsf(p->body.ori.x) >= fabsf(p->body.ori.y))
@@ -3227,9 +3229,10 @@ static void td_breaker_tick(td_zombie* p, int cx, int cy, int fz) {
 		fy = cy + sy;
 		foot = td_horde_solid(fx, fy, fz - 1);
 		head = td_horde_solid(fx, fy, fz);
+		crown = td_horde_solid(fx, fy, fz - 2);
 		sky = td_horde_solid(fx, fy, fz + 1);
 	}
-	if(!foot && !head)
+	if(!foot && !head && !crown)
 		return;   /* the line is open: walk it */
 	/* only when there is no licence to dig at all does the old
 	   stair-hop mercy stand in its place */
