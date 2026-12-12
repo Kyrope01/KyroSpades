@@ -2255,6 +2255,7 @@ int network_connect_room(const char* code, const char* password) {
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();

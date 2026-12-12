@@ -5643,7 +5643,6 @@ struct hud hud_ingame = {
 
 static http_t* request_serverlist = NULL;
 static http_t* request_version = NULL;
-static http_t* request_news = NULL;
 static int server_count = 0;
 static int player_count = 0;
 static struct serverlist_entry* serverlist;
@@ -6880,59 +6879,6 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_end_window(ctx);
         }
 
-        if(request_news) {
-                switch(http_process(request_news)) {
-                        case HTTP_STATUS_PENDING:
-                                break;
-                        case HTTP_STATUS_COMPLETED: {
-                                JSON_Value* js = json_parse_string(request_news->response_data);
-                                JSON_Array* news = json_value_get_array(js);
-                                int news_entries = json_array_get_count(news);
-
-                                hud_serverlist_clear_news();
-                                struct serverlist_news_entry* current = &serverlist_news;
-
-                                for(int k = 0; k < news_entries; k++) {
-                                        JSON_Object* s = json_array_get_object(news, k);
-                                        if(json_object_get_string(s, "caption"))
-                                                strncpy(current->caption, json_object_get_string(s, "caption"), sizeof(current->caption) - 1);
-                                        if(json_object_get_string(s, "url"))
-                                                strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
-                                        current->tile_size = json_object_get_number(s, "tilesize");
-                                        current->color = json_object_get_number(s, "color");
-                                        if(json_object_get_string(s, "image")) {
-                                                char* img = (char*)json_object_get_string(s, "image");
-                                                int size = base64_decode(img, strlen(img));
-                                                unsigned char* buffer = NULL;
-                                                unsigned width = 0, height = 0;
-                                                unsigned err = size > 0
-                                                        ? lodepng_decode32(&buffer, &width, &height, (const unsigned char*)img,
-                                                                          (size_t)size)
-                                                        : 1;
-                                                if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
-                                                        texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
-                                                        texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
-                                                } else {
-                                                        free(buffer);
-                                                }
-                                        }
-                                        current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
-                                        if(k < news_entries - 1 && !current->next) break;
-                                        current = current->next;
-                                }
-
-                                json_value_free(js);
-                                http_release(request_news);
-                                serverlist_news_exists = 1;
-                                request_news = NULL;
-                                break;
-                        }
-                        case HTTP_STATUS_FAILED:
-                                http_release(request_news);
-                                request_news = NULL;
-                                break;
-                }
-        }
 
 #ifdef JENKINS_BUILD
         if(request_version) {
