@@ -5790,9 +5790,10 @@ print('Standing fifty pins passed')
 # of the parts' scale, its nose turned to the way it flies - the stand
 # of the tracers plus a half turn for the community model's -Z warhead
 # (the kv6 loader trades the file's y for the render's z) - and the
-# wake it leaves is white and thinned in eight tenths, while the
-# landing speaks one orange bloom where the grenade threw its whole
-# debris show.
+# wake it leaves is white, thrice as thick, thinned in eight tenths,
+# while the landing speaks one orange bloom where the grenade threw
+# its whole debris show. The engine's own colours read blue-first,
+# so the fire's red rides the low byte: the orange is 0x0080FF.
 grenade_c60 = (root / 'src/grenade.c').read_text()
 # the scale: a quarter of the parts' own word
 assert grenade_c60.count('0.025F);') == 1
@@ -5807,8 +5808,14 @@ assert grenade_c60.index('matrix_pointAt(matrix_model, ox, oy, oz);') \
     < grenade_c60.index('matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);') \
     < grenade_c60.index('matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);') \
     < grenade_c60.index('matrix_upload();')
-# the landing: one orange bloom, the debris show left to the grenade
-assert grenade_c60.count('particle_create_smoke(0xFF8000, g->pos.x, g->pos.y + 0.5F,') == 1
+# the landing: one orange bloom, the debris show left to the grenade -
+# the tesselator reads its bytes blue-first, so the fire's red rides
+# the low byte and the orange is 0x0080FF, not the web's own 0xFF8000
+assert grenade_c60.count('particle_create_smoke(0x0080FF, g->pos.x, g->pos.y + 0.5F,') == 1
+assert grenade_c60.count('particle_create_smoke(0xFF8000, g->pos.x, g->pos.y + 0.5F,') == 0
+# the wake: three seeds a tick on the same radius, thrice the road's
+# own scarf, thinned as fast as it always was
+assert grenade_c60.count('g->pos.z, 0.5F, 3);') == 1
 assert grenade_c60.count('particle_create_smoke(0x505050, g->pos.x, g->pos.y,') == 0
 assert grenade_c60.count('if(g->rocket && grenade_rocket_model.voxels)') == 1
 assert grenade_c60.count('if(!g->rocket') == 1

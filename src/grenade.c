@@ -330,7 +330,7 @@ bool grenade_update_single(void* obj, void* user) {
 			burst = grenade_rocket_move(g, dt) != 0;
 		if(!burst)
 			particle_create_wisp(0xFFFFFF, g->pos.x, g->pos.y,
-			                      g->pos.z, 0.5F, 1);
+			                      g->pos.z, 0.5F, 3);
 	} else if(!burst && grenade_move(g, dt) == 2) {
 		sound_create(SOUND_WORLD, &sound_grenade_bounce, g->pos.x,
 		             g->pos.y, g->pos.z);
@@ -368,9 +368,11 @@ bool grenade_update_single(void* obj, void* user) {
 		bool exploded_in_water = grenade_inwater(g);
 		/* the RPG own landing is the pared word: one orange bloom
 		   where the grenade threw its sixty-four motes, smoke the
-		   colour of fire standing in for the whole debris show */
+		   colour of fire standing in for the whole debris show -
+		   the engine's own colours read blue-first, so the fire's
+		   red rides the low byte and the orange is 0x0080FF */
 		if(g->rocket)
-			particle_create_smoke(0xFF8000, g->pos.x, g->pos.y + 0.5F,
+			particle_create_smoke(0x0080FF, g->pos.x, g->pos.y + 0.5F,
 			                      g->pos.z, 1.0F, 12);
 		else
 			particle_create(exploded_in_water ? map_get(g->pos.x, 0, g->pos.z) : 0x505050, g->pos.x, g->pos.y + 1.5F,
