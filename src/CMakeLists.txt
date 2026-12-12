@@ -177,7 +177,7 @@ endmacro(download_file_if_it_doesnt_exist)
 
 download_file_if_it_doesnt_exist(../bsresources.zip http://aos.party/bsresources.zip)
 
-list(APPEND CLIENT_SOURCES aabb.c)
+list(APPEND CLIENT_SOURCES aabb.c localserver.c)
 list(APPEND CLIENT_SOURCES camera.c)
 list(APPEND CLIENT_SOURCES cameracontroller.c)
 list(APPEND CLIENT_SOURCES aimtrainer.c)
@@ -196,7 +196,7 @@ list(APPEND CLIENT_SOURCES shadow.c)
 list(APPEND CLIENT_SOURCES postprocess.c)
 list(APPEND CLIENT_SOURCES grenade.c)
 list(APPEND CLIENT_SOURCES http.c)
-list(APPEND CLIENT_SOURCES httpclient.c)
+list(APPEND CLIENT_SOURCES httpclient.c mapsearch.c)
 list(APPEND CLIENT_SOURCES zip.c)
 list(APPEND CLIENT_SOURCES updater.c)
 list(APPEND CLIENT_SOURCES hud.c)
@@ -208,7 +208,7 @@ list(APPEND CLIENT_SOURCES map.c)
 list(APPEND CLIENT_SOURCES matrix.c)
 list(APPEND CLIENT_SOURCES model.c)
 list(APPEND CLIENT_SOURCES skins.c)
-list(APPEND CLIENT_SOURCES network.c teamplay.c pie_menu.c pie_menu_ext.c teamplay_draw.c flashlight_ext.c)
+list(APPEND CLIENT_SOURCES network.c teamplay.c pie_menu.c pie_menu_ext.c teamplay_draw.c flashlight_ext.c vr_presence_ext.c)
 list(APPEND CLIENT_SOURCES daytime_weather.c)
 list(APPEND CLIENT_SOURCES smoke_ext.c smoke_ext_render.c smoke_ext_turrets.c smoke_ext_boss.c smoke_ext_outfits.c smoke_ext_intro.c smoke_ext_store.c)
 list(APPEND CLIENT_SOURCES charset.c)
@@ -551,6 +551,65 @@ endif()
 
 target_link_libraries(${KS_TARGET} ${CMAKE_THREAD_LIBS_INIT} ${OPENGL_LIBRARIES} enet::enet deflate::deflate m cglm vxl)
 target_include_directories(${KS_TARGET} PRIVATE ${OPENAL_INCLUDE_DIR} ${OPENAL_INCLUDE_DIRS} ${OPENGL_INCLUDE_DIR} ${OPENGL_EGL_INCLUDE_DIRS})
+
+# ── Singleplayer and friends by code (desktop) ────────────────────────────────
+# "Singleplayer" starts the ngspades server (deps/ngspades-server, a submodule) as a
+# child process on this machine and joins it. "Friends can join" opens a room under
+# a short code (Atyha: WebRTC, signalled through public Nostr relays, no port to
+# forward), and the same code is typed into the server list to join one. The
+# server is built as its own project (it has its own dependencies and toolchain
+# needs) and copied next to the client. Needs OpenSSL 3 and libsodium.
+option(KS_LOCAL_SERVER "Singleplayer and rooms by code (ngspades server, ngnet/Atyha)" ON)
+set(KS_NGNET_DIR "${KyroSpades_SOURCE_DIR}/deps/ngspades-server/common/ngnet")
+if(KS_LOCAL_SERVER AND NOT EXISTS "${KS_NGNET_DIR}/deps/atyha/c/CMakeLists.txt")
+	message(WARNING "KS_LOCAL_SERVER: deps/ngspades-server is not checked out (with its submodules), "
+		"so singleplayer and rooms by code are off. Run `git submodule update --init --recursive`.")
+	set(KS_LOCAL_SERVER OFF)
+endif()
+if(KS_LOCAL_SERVER AND UNIX AND NOT ANDROID AND NOT IOS)
+	enable_language(CXX)
+	# libdatachannel's C++ face (ngnet's rtcpeer.cpp) needs C++17; the target is older than this block
+	set_property(TARGET ${KS_TARGET} PROPERTY CXX_STANDARD 17)
+	set_property(TARGET ${KS_TARGET} PROPERTY CXX_STANDARD_REQUIRED ON)
+	# the client side of ngnet: the transport driver, its WebRTC join of a room
+	set(NGNET_WITH_WEBRTC ON)
+	set(NGNET_WITH_CLIENT ON)
+	set(NGNET_WITH_MASTER OFF)
+	set(NGNET_WITH_SHIM OFF)
+	set(NGNET_WITH_HTTP OFF)
+	include("${KS_NGNET_DIR}/ngnet.cmake")
+	target_sources(${KS_TARGET} PRIVATE ${NGNET_SOURCES})
+	target_include_directories(${KS_TARGET} PRIVATE ${NGNET_INCLUDE_DIR} ${NGNET_PRIVATE_INCLUDE_DIR})
+	target_compile_definitions(${KS_TARGET} PRIVATE KS_LOCAL_SERVER ${NGNET_DEFINITIONS})
+	target_link_libraries(${KS_TARGET} ${NGNET_LIBRARIES})
+
+	# the server itself, built apart and copied to <client dir>/server/
+	include(ExternalProject)
+	set(KS_SERVER_ARGS -DCMAKE_BUILD_TYPE=Release)
+	foreach(var OPENSSL_ROOT_DIR SODIUM_ROOT CMAKE_OSX_DEPLOYMENT_TARGET)
+		if(${var})
+			list(APPEND KS_SERVER_ARGS -D${var}=${${var}})
+		endif()
+	endforeach()
+	ExternalProject_Add(ngspades_server
+		SOURCE_DIR "${KyroSpades_SOURCE_DIR}/deps/ngspades-server/server"
+		BINARY_DIR "${CMAKE_BINARY_DIR}/ngspades-server"
+		CMAKE_ARGS ${KS_SERVER_ARGS}
+		BUILD_ALWAYS ON # the server's own build says when there is nothing to do
+		BUILD_BYPRODUCTS "${CMAKE_BINARY_DIR}/ngspades-server/ngspades-server"
+		INSTALL_COMMAND "")
+	add_dependencies(${KS_TARGET} ngspades_server)
+	# next to the client, whenever the server was rebuilt
+	add_custom_target(ngspades_server_stage ALL
+		COMMENT "Copying the ngspades server..."
+		COMMAND ${CMAKE_COMMAND} -E make_directory ${KyroSpades_SOURCE_DIR}/build/KyroSpades/server
+		COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/ngspades-server/ngspades-server"
+			${KyroSpades_SOURCE_DIR}/build/KyroSpades/server/ngspades-server
+		COMMAND ${CMAKE_COMMAND} -E copy_directory
+			"${KyroSpades_SOURCE_DIR}/deps/ngspades-server/server/Resources"
+			${KyroSpades_SOURCE_DIR}/build/KyroSpades/server/Resources
+		DEPENDS ngspades_server)
+endif()
 
 # ── iOS system frameworks ─────────────────────────────────────────────────────
 # SDL2 (static) references these for video/input/audio/haptics. An installed

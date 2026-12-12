@@ -1,0 +1,3 @@
+[submodule "deps/ngspades-server"]
+	path = deps/ngspades-server
+	url = https://github.com/ngspades/server

@@ -89,12 +89,13 @@ static void mu_end_panel(mu_Context* ctx) { }
 static void mu_text_color(mu_Context* ctx, int r, int g, int b) { }
 static void mu_text_color_default(mu_Context* ctx) { }
 static void mu_text(mu_Context* ctx, const char* text) { }
+static void mu_label(mu_Context* ctx, const char* text) { }
 static int mu_button_ex(mu_Context* ctx, const char* label, int icon, int opt) { return 0; }
 
 /* ── the game state the sidebar reads ─────────────────────────────────── */
 struct hud { int unused; };
 
-static struct hud hud_ingame, hud_serverlist, hud_settings, hud_controls;
+static struct hud hud_ingame, hud_serverlist, hud_singleplayer, hud_settings, hud_controls;
 static struct hud hud_skins, hud_macros, hud_recording, hud_replay;
 static struct hud hud_demolist, hud_chatlog;
 static struct hud hud_towerdefense;
@@ -102,6 +103,8 @@ static struct hud* hud_active = &hud_serverlist;
 
 static int network_connected = 0;
 static int aimtrainer_active(void) { return 0; }
+static int localserver_available(void) { return 0; }
+static const char* localserver_code(void) { return ""; }
 static int serverlist_is_outdated = 0;
 static int show_exit = 0;
 static int show_update_popup = 0;

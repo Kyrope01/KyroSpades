@@ -49,6 +49,7 @@
 #include "damagenumbers.h"
 #include "lighting.h"
 #include "flashlight_ext.h"
+#include "vr_presence_ext.h"
 #include "smoke_ext.h"
 #include "smoke_ext_outfits.h"
 #include "smoke_ext_store.h"
@@ -1688,6 +1689,290 @@ static void player_render_flashlight_tip(int id) {
 #endif
 }
 
+/* ---- VR players (vr_presence_ext): a VR player's tracked head and hands,
+   drawn as XRSpades draws them on a monitor (ClientPlayer.cpp: the remote VR
+   body, LeanTorsoToNeck and AddVRBody). Everything is in world axes
+   (x, up, z); the pose's offsets are from the sender's eye. */
+
+static void vr_v3(float out[3], float x, float y, float z) {
+	out[0] = x;
+	out[1] = y;
+	out[2] = z;
+}
+static float vr_dot(const float a[3], const float b[3]) {
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+static void vr_cross(const float a[3], const float b[3], float out[3]) {
+	float x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+	vr_v3(out, x, y, z);
+}
+static float vr_len(const float a[3]) {
+	return sqrtf(vr_dot(a, a));
+}
+static void vr_norm(float a[3]) {
+	float l = vr_len(a);
+	if(l > 1e-6F) {
+		a[0] /= l;
+		a[1] /= l;
+		a[2] /= l;
+	}
+}
+/* out = a + b * k */
+static void vr_madd(const float a[3], const float b[3], float k, float out[3]) {
+	vr_v3(out, a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k);
+}
+
+/* Multiplies the model matrix by the frame with these columns and origin. */
+static void vr_apply_frame(const float x[3], const float y[3], const float z[3], const float o[3]) {
+	mat4 m = {{x[0], x[1], x[2], 0.0F}, {y[0], y[1], y[2], 0.0F}, {z[0], z[1], z[2], 0.0F}, {o[0], o[1], o[2], 1.0F}};
+	glmc_mat4_mul(matrix_model, m, matrix_model);
+}
+
+/* An upright model frame (the one pointAt + rotate(90, y) gives the player
+   models: +Z forward, +Y up, +X = up x forward) from forward and up. */
+static void vr_apply_upright(const float fwd[3], const float up[3], const float o[3]) {
+	float x[3];
+	vr_cross(up, fwd, x);
+	vr_apply_frame(x, up, fwd, o);
+}
+
+/* A turn about the hips: the smallest one taking the torso's up onto the
+   neck, at most `max_lean` radians (Rodrigues; s = sin, c = cos, k unit). */
+struct vr_turn {
+	float k[3], s, c;
+};
+static void vr_turn_apply(const struct vr_turn* t, const float v[3], float out[3]) {
+	if(t->s < 1e-5F) {
+		vr_v3(out, v[0], v[1], v[2]);
+		return;
+	}
+	float kxv[3];
+	vr_cross(t->k, v, kxv);
+	float kd = vr_dot(t->k, v) * (1.0F - t->c);
+	for(int i = 0; i < 3; i++) out[i] = v[i] * t->c + kxv[i] * t->s + t->k[i] * kd;
+}
+
+struct vr_body {
+	struct vr_frame f;
+	float eye[3];        /* the sender's eye, where the offsets are from */
+	float fwd[3], right[3]; /* the body's heading, level */
+	bool crouch;         /* drawn crouching (the server's crouch, or a duck in the room) */
+	float drop;          /* how far the whole body is lowered for a duck in the room */
+	float hips[3], top[3], torso_len;
+	struct vr_turn lean;
+	float torso_up[3], torso_right[3];
+};
+
+/* A VR player's eye: where KyroSpades hangs the torso from (eye.y +
+   player_height - 0.25) is the torso's top, and XRSpades hangs a still head's
+   neck, 0.2 under the eye, from that top. Standing 0.85 + 0.2; crouched the
+   top is 0.80 and XRSpades' neck 0.05 above it: 1.05 both ways. */
+#define VR_EYE_ABOVE_PHYSICS 1.05F
+
+static bool vr_body_setup(struct Player* p, int id, struct vr_body* b) {
+	if(id == local_player_id || id >= PLAYERS_MAX || !p->alive || !vr_presence_ext_frame(id, game_time(), &b->f))
+		return false;
+	vr_v3(b->eye, p->physics.eye.x, p->physics.eye.y + VR_EYE_ABOVE_PHYSICS, p->physics.eye.z);
+	/* The body turns with the head, not with the facing, which jumps to the
+	   gun hand while they shoot. */
+	float hf[3] = {b->f.head.forward[0], 0.0F, b->f.head.forward[2]};
+	if(vr_len(hf) > 0.1F) {
+		vr_norm(hf);
+	} else {
+		vr_v3(hf, p->orientation_smooth.x, 0.0F, p->orientation_smooth.z);
+		if(vr_len(hf) < 1e-4F)
+			vr_v3(hf, 1.0F, 0.0F, 0.0F);
+		vr_norm(hf);
+	}
+	vr_v3(b->fwd, hf[0], 0.0F, hf[2]);
+	/* AoS right of a level heading (x, y) is (-y, x); in these axes: */
+	vr_v3(b->right, -hf[2], 0.0F, hf[0]);
+	b->crouch = p->input.keys.crouch;
+	b->drop = 0.0F;
+	return true;
+}
+
+/* Where the neck is: under the tracked head, along its own down. */
+static void vr_neck(const struct vr_body* b, float out[3]) {
+	float head[3];
+	vr_madd(b->eye, b->f.head.offset, 1.0F, head);
+	vr_madd(head, b->f.head.up, -0.2F, out);
+}
+
+/* The torso leans from the hips to under the tracked head, so leaning,
+   ducking and a head above the game's eye keep the head on the shoulders.
+   `top` is the unleaned torso's top. */
+static void vr_body_lean(struct vr_body* b, const float top[3], float torso_len) {
+	float up[3] = {0.0F, 1.0F, 0.0F};
+	float neck[3], d[3];
+	vr_neck(b, neck);
+	b->torso_len = torso_len;
+	vr_madd(top, up, -torso_len, b->hips);
+	for(int i = 0; i < 3; i++) d[i] = neck[i] - top[i];
+	/* A head this far off is lag or a floor measured wrong; a torso lying
+	   flat looks worse than a head a little off its shoulders. */
+	float horiz = sqrtf(d[0] * d[0] + d[2] * d[2]);
+	if(horiz > 0.5F) {
+		d[0] *= 0.5F / horiz;
+		d[2] *= 0.5F / horiz;
+	}
+	d[1] = fmaxf(-0.6F, fminf(0.3F, d[1]));
+	for(int i = 0; i < 3; i++) neck[i] = top[i] + d[i];
+	float to[3];
+	for(int i = 0; i < 3; i++) to[i] = neck[i] - b->hips[i];
+	b->lean.s = 0.0F;
+	b->lean.c = 1.0F;
+	vr_v3(b->lean.k, 0.0F, 1.0F, 0.0F);
+	if(vr_len(to) >= 0.1F) {
+		vr_norm(to);
+		float k[3];
+		vr_cross(up, to, k);
+		float s = vr_len(k), c = vr_dot(up, to);
+		const float max_lean = 25.0F / 180.0F * 3.14159265F;
+		if(atan2f(s, c) > max_lean) {
+			s = sinf(max_lean);
+			c = cosf(max_lean);
+		}
+		if(vr_len(k) > 1e-6F) {
+			vr_norm(k);
+			vr_v3(b->lean.k, k[0], k[1], k[2]);
+			b->lean.s = s;
+			b->lean.c = c;
+		}
+	}
+	vr_turn_apply(&b->lean, up, b->torso_up);
+	vr_turn_apply(&b->lean, b->right, b->torso_right);
+	vr_madd(b->hips, b->torso_up, torso_len, b->top);
+}
+
+/* The lean, as a turn about the hips, ahead of a body part's own matrix. */
+static void vr_apply_lean(const struct vr_body* b) {
+	if(b->lean.s < 1e-5F)
+		return;
+	float angle = atan2f(b->lean.s, b->lean.c) / 3.14159265F * 180.0F;
+	matrix_translate(matrix_model, b->hips[0], b->hips[1], b->hips[2]);
+	matrix_rotate(matrix_model, angle, b->lean.k[0], b->lean.k[1], b->lean.k[2]);
+	matrix_translate(matrix_model, -b->hips[0], -b->hips[1], -b->hips[2]);
+}
+
+/* A kv6 drawn the way OpenSpades' FromAxis(a0, a1, a2) * Scale(s0, s1, s2)
+   draws it (voxel units, the file's own axes). KyroSpades' model space is
+   (kv6 x, -kv6 z, kv6 y) times the model's scale, so the columns are a0,
+   -a2 and a1. */
+static void vr_render_os_part(struct kv6_t* model, int team, const float a0[3], const float a1[3],
+							  const float a2[3], const float o[3], float s0, float s1, float s2) {
+	if(!model->voxels)
+		return;
+	float inv = 1.0F / model->scale;
+	float x[3], y[3], z[3];
+	for(int i = 0; i < 3; i++) {
+		x[i] = a0[i] * s0 * inv;
+		y[i] = -a2[i] * s2 * inv;
+		z[i] = a1[i] * s1 * inv;
+	}
+	matrix_push(matrix_model);
+	vr_apply_frame(x, y, z, o);
+	matrix_upload();
+	kv6_render(model, team);
+	matrix_pop(matrix_model);
+}
+
+/* An arm segment from `from` to `to`, `voxels` long as made (AddVRBody's
+   armMatrix on a drawn body: 0.08 thick, stretched to reach). */
+static void vr_render_segment(struct kv6_t* model, int team, const float from[3], const float to[3], float voxels) {
+	float a2[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+	float len = vr_len(a2);
+	if(len > 1e-4F)
+		vr_norm(a2);
+	else
+		vr_v3(a2, 0.0F, -1.0F, 0.0F);
+	float down[3] = {0.0F, -1.0F, 0.0F}, xaxis[3] = {1.0F, 0.0F, 0.0F}, a1[3], a0[3];
+	vr_cross(a2, down, a1);
+	if(vr_len(a1) < 1e-3F)
+		vr_cross(a2, xaxis, a1);
+	vr_norm(a1);
+	vr_cross(a1, a2, a0);
+	vr_norm(a0);
+	vr_render_os_part(model, team, a0, a1, a2, from, 0.08F, 0.08F, fmaxf(len, 0.05F) / voxels);
+}
+
+/* Both arms from the leaned torso's shoulders to the tracked hands: two
+   bones, the elbow bent down and out, and the hand turned as the controller. */
+static void vr_render_arms(const struct vr_body* b, int team) {
+	const float upper = 0.55F, fore = 0.55F;
+	float down[3] = {0.0F, -1.0F, 0.0F};
+	for(int h = 0; h < 2; h++) {
+		if(!vr_frame_has_hand(&b->f, h))
+			continue;
+		const struct vr_part* hp = &b->f.hand[h];
+		bool left = h == VR_HAND_LEFT;
+		float hand[3], wrist[3], shoulder[3], tmp[3];
+		vr_madd(b->eye, hp->offset, 1.0F, hand);
+		vr_madd(hand, hp->forward, -0.08F, wrist);
+		vr_madd(b->top, b->torso_right, left ? -0.42F : 0.42F, tmp);
+		vr_madd(tmp, b->torso_up, -0.15F, shoulder);
+
+		float sw[3] = {wrist[0] - shoulder[0], wrist[1] - shoulder[1], wrist[2] - shoulder[2]};
+		float d = vr_len(sw), dir[3];
+		if(d > 1e-4F)
+			vr_v3(dir, sw[0] / d, sw[1] / d, sw[2] / d);
+		else
+			vr_v3(dir, b->fwd[0], b->fwd[1], b->fwd[2]);
+		float bend[3];
+		for(int i = 0; i < 3; i++)
+			bend[i] = down[i] + b->right[i] * (left ? -0.6F : 0.6F) - b->fwd[i] * 0.2F;
+		float along = vr_dot(bend, dir);
+		for(int i = 0; i < 3; i++) bend[i] -= dir[i] * along;
+		if(vr_len(bend) > 1e-4F)
+			vr_norm(bend);
+		else
+			vr_v3(bend, 0.0F, -1.0F, 0.0F);
+		float reach = fmaxf(0.05F, fminf(d, upper + fore - 1e-3F));
+		float x = (upper * upper - fore * fore + reach * reach) / (2.0F * reach);
+		float y = sqrtf(fmaxf(upper * upper - x * x, 0.0F));
+		float elbow[3];
+		for(int i = 0; i < 3; i++) elbow[i] = shoulder[i] + dir[i] * x + bend[i] * y;
+
+		vr_render_segment(&model_playerforearm, team, elbow, wrist, 9.0F);
+		vr_render_segment(&model_playerupperarm, team, shoulder, elbow, 12.0F);
+		/* The hand: its length along the controller's forward, a little
+		   ahead of the wrist. */
+		float at[3], hdown[3] = {-hp->up[0], -hp->up[1], -hp->up[2]};
+		vr_madd(wrist, hp->forward, 0.1F, at);
+		vr_render_os_part(&model_playerhand, team, hdown, hp->right, hp->forward, at, 0.08F, 0.08F, 0.07F);
+	}
+}
+
+/* The tool's frame in the tool hand: KyroSpades' tool models have their
+   pivot about where the hand closes on them (the gun's magazine), so the
+   tool sits at the hand, pointing where the controller points. A shot kicks
+   it back and lifts the muzzle; a spade swings as it does on everybody. */
+static bool vr_tool_frame(const struct vr_body* b, struct Player* p) {
+	int th = (b->f.flags & VR_POSE_TOOL_IN_LEFT_HAND) ? VR_HAND_LEFT : VR_HAND_RIGHT;
+	if(!vr_frame_has_hand(&b->f, th))
+		return false;
+	const struct vr_part* hp = &b->f.hand[th];
+	float hand[3];
+	vr_madd(b->eye, hp->offset, 1.0F, hand);
+	vr_apply_upright(hp->forward, hp->up, hand);
+	if(p->held_item == TOOL_GUN) {
+		float delay = weapon_delay(p->weapon);
+		float since = game_time() - p->gun_shoot_timer;
+		if(delay > 0.0F && since >= 0.0F && since < delay) {
+			float k = fmaxf(0.0F, fminf(1.0F, ((delay - since) / delay - 0.5F) * 2.0F));
+			k *= k;
+			float kick = p->weapon == WEAPON_SMG ? 1.5F : (p->weapon == WEAPON_SHOTGUN ? 6.0F : 4.0F);
+			matrix_translate(matrix_model, 0.0F, 0.0F, -0.06F * k);
+			matrix_rotate(matrix_model, -kick * k, 1.0F, 0.0F, 0.0F);
+		}
+	} else if(p->held_item == TOOL_SPADE) {
+		float* angles = player_tool_func(p);
+		matrix_rotate(matrix_model, angles[0], 1.0F, 0.0F, 0.0F);
+		matrix_rotate(matrix_model, angles[1], 0.0F, 1.0F, 0.0F);
+	}
+	return true;
+}
+
 void player_render(struct Player* p, int id) {
 	player_model_light(p, id);
 
@@ -1757,22 +2042,51 @@ void player_render(struct Player* p, int id) {
 
 	float time = game_time() * 1000.0F;
 
-	struct kv6_t* torso = p->input.keys.crouch
+	/* A VR player (vr_presence_ext): the body turns with the tracked head,
+	   and a head ducked well under a standing neck is drawn crouching, the
+	   whole body lowered as a crouch lowers it. */
+	struct vr_body vrb;
+	bool vr = vr_body_setup(p, id, &vrb);
+	if(vr) {
+		ox = vrb.fwd[0];
+		oy = 0.0F;
+		oz = vrb.fwd[2];
+		if(!vrb.crouch) {
+			float neck[3];
+			vr_neck(&vrb, neck);
+			if(neck[1] < p->physics.eye.y + player_height(p) - 0.25F - 0.35F) {
+				vrb.crouch = true;
+				vrb.drop = 0.95F;
+			}
+		}
+	}
+	bool crouch = vr ? vrb.crouch : p->input.keys.crouch;
+
+	struct kv6_t* torso = crouch
 		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_TORSOC, &model_zombie_torsoc, &model_playertorsoc)
 		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_TORSO, &model_zombie_torso, &model_playertorso);
-	struct kv6_t* leg_left = p->input.keys.crouch
+	struct kv6_t* leg_left = crouch
 		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGC, &model_zombie_legc, &model_playerlegc)
 		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEG, &model_zombie_leg, &model_playerleg);
-	struct kv6_t* leg_right = p->input.keys.crouch
+	struct kv6_t* leg_right = crouch
 		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGRIGHTC, &model_zombie_legrightc, leg_left)
 		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGRIGHT, &model_zombie_legright, leg_left);
 	float height = player_height(p);
 	if(id != local_player_id)
 		height -= 0.25F;
+	float body_y = p->physics.eye.y + height - (vr ? vrb.drop : 0.0F);
+	if(vr) {
+		float top[3] = {p->physics.eye.x, body_y, p->physics.eye.z};
+		vr_body_lean(&vrb, top, torso->zsiz * 0.1F * (crouch ? 0.6F : 1.0F));
+	}
 
 	float len = sqrtf(p->orientation.x * p->orientation.x + p->orientation.z * p->orientation.z);
 	float fx = len > 0.0001F ? p->orientation.x / len : 1.0F;
 	float fy = len > 0.0001F ? p->orientation.z / len : 0.0F;
+	if(vr) {
+		fx = vrb.fwd[0];
+		fy = vrb.fwd[2];
+	}
 
 	/* Project motion onto an orthonormal forward/sideways basis; fx can be 0. */
 	float a = (p->physics.velocity.x * fx + p->physics.velocity.z * fy) / 0.25F;
@@ -1808,8 +2122,18 @@ void player_render(struct Player* p, int id) {
 			}
 			glDisable(GL_DEPTH_TEST);
 		}
+		if(vr) {
+			/* The tracked head, on the leaned torso's top so it stays on
+			   the shoulders. */
+			matrix_push(matrix_model);
+			vr_apply_upright(vrb.f.head.forward, vrb.f.head.up, vrb.top);
+			matrix_upload();
+			kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_HEAD,
+				&model_zombie_head, &model_playerhead), player_model_team(p, id));
+			matrix_pop(matrix_model);
+		} else {
 		matrix_push(matrix_model);
-		matrix_translate(matrix_model, p->physics.eye.x, p->physics.eye.y + height, p->physics.eye.z);
+		matrix_translate(matrix_model, p->physics.eye.x, body_y, p->physics.eye.z);
 		float head_scale
 			= sqrtf(p->orientation.x * p->orientation.x + p->orientation.y * p->orientation.y
 				+ p->orientation.z * p->orientation.z);
@@ -1822,9 +2146,12 @@ void player_render(struct Player* p, int id) {
 		kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_HEAD,
 			&model_zombie_head, &model_playerhead), player_model_team(p, id));
 		matrix_pop(matrix_model);
+		}
 
 		matrix_push(matrix_model);
-		matrix_translate(matrix_model, p->physics.eye.x, p->physics.eye.y + height, p->physics.eye.z);
+		if(vr)
+			vr_apply_lean(&vrb);
+		matrix_translate(matrix_model, p->physics.eye.x, body_y, p->physics.eye.z);
 		matrix_pointAt(matrix_model, ox, 0.0F, oz);
 		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
 		matrix_upload();
@@ -1837,15 +2164,17 @@ void player_render(struct Player* p, int id) {
 			   || (TEAM_2_INTEL_HELD(gamestate.gamemode.ctf)
 				   && gamestate.gamemode.ctf.team_2_intel_location.held.player_id == id))) {
 			matrix_push(matrix_model);
-			matrix_translate(matrix_model, p->physics.eye.x, p->physics.eye.y + height, p->physics.eye.z);
+			if(vr)
+				vr_apply_lean(&vrb);
+			matrix_translate(matrix_model, p->physics.eye.x, body_y, p->physics.eye.z);
 			matrix_pointAt(matrix_model, -oz, 0.0F, ox);
 			matrix_translate(
 				matrix_model, (torso->xsiz - model_intel.xsiz) * 0.5F * torso->scale,
-				-(torso->zpiv - torso->zsiz * 0.5F + model_intel.zsiz * (p->input.keys.crouch ? 0.125F : 0.25F))
+				-(torso->zpiv - torso->zsiz * 0.5F + model_intel.zsiz * (crouch ? 0.125F : 0.25F))
 					* torso->scale,
 				(torso->ypiv + model_intel.ypiv) * torso->scale);
 			matrix_scale3(matrix_model, torso->scale / model_intel.scale);
-			if(p->input.keys.crouch) {
+			if(crouch) {
 				matrix_rotate(matrix_model, -45.0F, 1.0F, 0.0F, 0.0F);
 			}
 			matrix_upload();
@@ -1859,12 +2188,12 @@ void player_render(struct Player* p, int id) {
 		}
 
 		matrix_push(matrix_model);
-		matrix_translate(matrix_model, p->physics.eye.x, p->physics.eye.y + height, p->physics.eye.z);
+		matrix_translate(matrix_model, p->physics.eye.x, body_y, p->physics.eye.z);
 		matrix_pointAt(matrix_model, ox, 0.0F, oz);
 		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
 		matrix_translate(matrix_model, torso->xsiz * 0.1F * 0.5F - leg_left->xsiz * 0.1F * 0.5F,
-						 -torso->zsiz * 0.1F * (p->input.keys.crouch ? 0.6F : 1.0F),
-						 p->input.keys.crouch ? (-torso->zsiz * 0.1F * 0.75F) : 0.0F);
+						 -torso->zsiz * 0.1F * (crouch ? 0.6F : 1.0F),
+						 crouch ? (-torso->zsiz * 0.1F * 0.75F) : 0.0F);
 		matrix_rotate(matrix_model, 45.0F * foot_function(p) * a, 1.0F, 0.0F, 0.0F);
 		matrix_rotate(matrix_model, 45.0F * foot_function(p) * b, 0.0F, 0.0F, 1.0F);
 		matrix_upload();
@@ -1872,12 +2201,12 @@ void player_render(struct Player* p, int id) {
 		matrix_pop(matrix_model);
 
 		matrix_push(matrix_model);
-		matrix_translate(matrix_model, p->physics.eye.x, p->physics.eye.y + height, p->physics.eye.z);
+		matrix_translate(matrix_model, p->physics.eye.x, body_y, p->physics.eye.z);
 		matrix_pointAt(matrix_model, ox, 0.0F, oz);
 		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
 		matrix_translate(matrix_model, -torso->xsiz * 0.1F * 0.5F + leg_right->xsiz * 0.1F * 0.5F,
-						 -torso->zsiz * 0.1F * (p->input.keys.crouch ? 0.6F : 1.0F),
-						 p->input.keys.crouch ? (-torso->zsiz * 0.1F * 0.75F) : 0.0F);
+						 -torso->zsiz * 0.1F * (crouch ? 0.6F : 1.0F),
+						 crouch ? (-torso->zsiz * 0.1F * 0.75F) : 0.0F);
 		matrix_rotate(matrix_model, -45.0F * foot_function(p) * a, 1.0F, 0.0F, 0.0F);
 		matrix_rotate(matrix_model, -45.0F * foot_function(p) * b, 0.0F, 0.0F, 1.0F);
 		matrix_upload();
@@ -1893,6 +2222,16 @@ void player_render(struct Player* p, int id) {
 		kv6_calclight_viewmodel();
 
 	matrix_push(matrix_model);
+	/* A VR player's arms reach the tracked hands, and the tool is in the
+	   tool hand; with no tool hand tracked, the usual tool and no arms. */
+	bool vr_hand_tool = false;
+	if(vr && render_body) {
+		if(render_arms)
+			vr_render_arms(&vrb, player_model_team(p, id));
+		render_arms = 0;
+		vr_hand_tool = vr_tool_frame(&vrb, p);
+	}
+	if(!vr_hand_tool) {
 	if(id == local_player_id && camera_mode == CAMERAMODE_FPS) {
 		/* Anchor the first-person viewmodel to the RENDERED camera instead
 		   of the raw simulated eye. camera_x/y/z already contain the
@@ -2075,6 +2414,7 @@ void player_render(struct Player* p, int id) {
 		matrix_rotate(matrix_model, angles[1]*1.5f, 0.0F, 1.0F, 0.0F);
 		matrix_translate(matrix_model, 0.0F, -(model_spade.zpiv - model_spade.zsiz) * 0.05F, 0.0F);
 	}
+	} /* !vr_hand_tool */
 
 	matrix_upload();
 	if(esp_active && render_fpv) {

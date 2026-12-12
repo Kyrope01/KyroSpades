@@ -2662,6 +2662,7 @@ int main(int argc, char** argv) {
                 if(!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
                         log_info("Usage: client                       [server browser]");
                         log_info("       client -aos://<ip>:<port>    [custom address]");
+                        log_info("       client <XXXX-XXXX>[/password] [a friend's room, by its code]");
                         log_info("       client --perf-preset=bs|default [diagnostic render presets]");
                         log_info("       client --prof                [CPU frame profiler overlay, toggle with F9]");
                         log_info("       client --prof-log[=file.csv] [also write per-frame samples to CSV]");
@@ -2784,7 +2785,12 @@ int main(int argc, char** argv) {
                 window_swapping(0);
 
         if(connect_arg) {
-                if(!network_connect_string((char*)connect_arg)) {
+                /* "HK4M-7TRW" or "HK4M-7TRW/password": a friend's match by its room code */
+                char room_code[16], room_password[64];
+                int connected = network_room_parse(connect_arg, room_code, room_password, sizeof room_password)
+                        ? network_connect_room(room_code, room_password)
+                        : network_connect_string(connect_arg);
+                if(!connected) {
                         log_error("Error: Connection failed (use --help for instructions)");
                         exit(1);
                 } else {

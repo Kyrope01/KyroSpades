@@ -1,10 +1,11 @@
 """Release workflow invariants.
 
 A broken Linux bundle (the release zip relying on the user's system for
-libglfw/libGLEW/libenet/libdeflate/libpulse) and a release job that needs
-every platform to succeed are both silent failures: CI is green, the build
-is fine, and the published artifact still does not run. These checks pin the
-guards so a later edit cannot reintroduce them.
+libglfw/libGLEW/libenet/libdeflate/libpulse) is a silent failure: CI is green,
+the build is fine, and the published artifact still does not run. The stable
+updater also needs every self-updating platform to come from the same run;
+publishing a partial release can offer a stale binary as the new one. These
+checks pin the guards so a later edit cannot reintroduce either problem.
 """
 from pathlib import Path
 import yaml
@@ -22,9 +23,10 @@ for path in workflows:
     release = jobs['release']
     RELEASE_JOBS += 1
 
-    # a single failed platform must not block the release
+    # The job must reach validation even after a failed optional platform;
+    # the production check below refuses an incomplete auto-update release.
     assert 'if' in release and '!cancelled()' in release['if'], \
-        f'{path.name}: release job still needs every platform to succeed'
+        f'{path.name}: release job cannot validate a partially failed run'
     for dep in ('build', 'build-android', 'build-ios'):
         assert dep in release['needs'], f'{path.name}: release needs {dep}'
 
@@ -38,10 +40,19 @@ for path in workflows:
     assert 'release-artifacts/KyroSpades' not in files, \
         f'{path.name}: release still lists per-platform filenames'
 
-    # a check step must refuse to publish nothing
     check = [s for s in steps if s.get('name') == 'Check what was built']
-    assert check and 'refusing to publish an empty release' in check[0]['run'], \
-        f'{path.name}: no empty-release guard'
+    assert check, f'{path.name}: no artifact validation step'
+    if path.name == 'Build KS Win Linux Mac Android.yml':
+        # A failed iOS build is optional, but all four platforms that can
+        # self-install must be present from this run or nothing is published.
+        for asset in ('KyroSpades Windows.zip', 'KyroSpades Linux.zip',
+                      'KyroSpades MacOS.zip', 'KyroSpades Android arm64-v8a.apk'):
+            assert asset in check[0]['run'], f'{path.name}: {asset} is not required'
+        assert 'refusing to publish a partial update' in check[0]['run']
+        assert 'missing' in check[0]['run'] and 'exit 1' in check[0]['run']
+    else:
+        assert 'refusing to publish an empty release' in check[0]['run'], \
+            f'{path.name}: no empty-release guard'
 
     build_steps = jobs['build']['steps']
     names = [s.get('name') for s in build_steps]

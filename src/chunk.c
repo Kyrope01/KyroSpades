@@ -958,6 +958,8 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
         float baked_sunlight = lighting_world_supported() ? 1.0F : sun;
         bool baked_shadows = shadow_baked_enabled() && sun > 0.0F;
         float baked_shadow_intensity = settings.shadow_intensity * sun;
+        if(baked_shadows)
+                map_read_lock();
 
         /* NOTE: deliberately do NOT hold map_read_lock() here. blocks is a
            local snapshot taken under the map lock earlier (map_copy_blocks),
@@ -1157,6 +1159,9 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
                 }
         }
 
+        if(baked_shadows)
+                map_read_unlock();
+
         /* max_height bounds vertex positions, not block indices: the highest
            block's top face is at y + 1. Match the greedy/textured meshers. */
         (*max_height)++;
@@ -1344,6 +1349,9 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
                 }
         }
 
+        if(baked_shadows)
+                map_read_unlock();
+
         (*max_height)++;
 }
 
@@ -1368,24 +1376,15 @@ void chunk_update_all() {
         int quads_processed = 0;
         float elapsed = 0.0F;
 
-        while(1) {
-                if(chunk_result_deferred) {
-                        result = chunk_result_stash;
-                        chunk_result_deferred = false;
-                } else if(!channel_try_await(&chunk_result_queue, &result))
-                        break;
-        
+        while(channel_try_await(&chunk_result_queue, &result)) {
                 /* Estimate cost before starting work on this result. A single
                    large textured chunk can exceed the whole 6 ms budget alone;
                    defer it rather than stalling the frame. */
                 if(quads_processed > 0 && ms_per_quad > 0.0F) {
                         float remaining = budget - elapsed;
                         float est_ms = result.tesselator.quad_count * ms_per_quad * 0.001F;
-                        if(est_ms > remaining) {
-                                chunk_result_stash = result;
-                                chunk_result_deferred = true;
+                        if(est_ms > remaining)
                                 break;
-                        }
                 }
 
                 float chunk_start = window_time();

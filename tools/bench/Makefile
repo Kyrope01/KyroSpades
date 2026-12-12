@@ -65,7 +65,7 @@ CHECK_SRCS := $(ENGINE)/charset.c $(ENGINE)/water.c $(ENGINE)/chunk.c $(ENGINE)/
               $(ENGINE)/hud.c $(ENGINE)/network.c $(ENGINE)/ping.c $(ENGINE)/demo.c $(ENGINE)/list.c \
               $(ENGINE)/player.c $(ENGINE)/lighting.c $(ENGINE)/sky.c $(ENGINE)/damagenumbers.c \
               $(ENGINE)/pie_menu.c $(ENGINE)/pie_menu_ext.c $(ENGINE)/teamplay.c \
-              $(ENGINE)/teamplay_draw.c $(ENGINE)/flashlight_ext.c $(ENGINE)/client_key.c $(ENGINE)/killfeed.c \
+              $(ENGINE)/teamplay_draw.c $(ENGINE)/flashlight_ext.c $(ENGINE)/vr_presence_ext.c $(ENGINE)/client_key.c $(ENGINE)/killfeed.c \
               $(ENGINE)/daytime_weather.c $(ENGINE)/glowing_blocks.c
 
 # CMake normally injects these from the build configuration.

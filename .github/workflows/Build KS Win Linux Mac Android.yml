@@ -588,8 +588,9 @@ jobs:
 
   release:
     name: Create GitHub Release
-    # Run even when one platform's build fails: a broken macOS/iOS job must not
-    # block the users on the platforms that did build.
+    # Let the job reach the artifact validation even when a platform fails.
+    # The check below blocks publication unless every self-updating platform
+    # was built by this run; an optional iOS failure does not block the rest.
     needs: [build, build-android, build-ios]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -605,11 +606,25 @@ jobs:
       - name: Check what was built
         run: |
           ls -la release-artifacts/
-          count=$(find release-artifacts -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.ipa' \) | wc -l)
-          if [ "$count" -lt 1 ]; then
-            echo "::error::No build artifacts downloaded; refusing to publish an empty release."
+          # Every self-updating platform must come from this run. Publishing
+          # beside an older rolling-release asset would offer that old binary
+          # as if it were the new build. iOS is optional because it cannot
+          # self-install and only uses the release page.
+          missing=0
+          for expected in \
+            "KyroSpades Windows.zip" \
+            "KyroSpades Linux.zip" \
+            "KyroSpades MacOS.zip" \
+            "KyroSpades Android arm64-v8a.apk"; do
+            if [ ! -f "release-artifacts/$expected" ]; then
+              echo "::error::$expected is missing; refusing to publish a partial update."
+              missing=1
+            fi
+          done
+          if [ "$missing" != "0" ]; then
             exit 1
           fi
+          count=$(find release-artifacts -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.ipa' \) | wc -l)
           echo "Publishing $count artifact(s)."
       - name: Get date for release tag
         id: date
@@ -619,8 +634,8 @@ jobs:
         with:
           tag_name: release
           name: Latest Win Mac Linux, Android & iOS Build
-          # Globs so a platform that failed to build is omitted rather than
-          # failing the whole release by listing a file that does not exist.
+          # The required desktop/Android assets were checked above. Globs also
+          # include the optional iOS package when its build succeeded.
           files: |
             release-artifacts/*.zip
             release-artifacts/*.apk

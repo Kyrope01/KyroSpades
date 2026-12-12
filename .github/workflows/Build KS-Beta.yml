@@ -60,6 +60,16 @@ jobs:
             zip
             make
 
+      - name: Apply Windows fixes (Windows)
+        if: matrix.platform == 'windows'
+        shell: msys2 {0}
+        run: |
+          sed -i '1s/^/#include <stdint.h>\n/' src/network.h || true
+          sed -i '1s/^/#include <sys\/stat.h>\n/' src/texture.c || true
+          # demo.c now uses portable ks_mkdir(path, mode); do not rewrite it.
+          sed -i '1s/^/#include <sys\/stat.h>\n/' src/skins.c || true
+          sed -i 's/if(entry->d_type == DT_REG || entry->d_type == DT_UNKNOWN) {/struct stat st; char _stat_path[512]; snprintf(_stat_path, sizeof(_stat_path), "kv6\/%s", entry->d_name); stat(_stat_path, \&st); if(S_ISREG(st.st_mode)) {/g' src/skins.c || true
+
       - name: Build (Windows)
         if: matrix.platform == 'windows'
         shell: msys2 {0}
@@ -245,6 +255,14 @@ jobs:
             cmake --build libdeflate-build
             cmake --install libdeflate-build
           fi
+
+      - name: Apply macOS fixes
+        if: matrix.platform == 'macos'
+        run: |
+          # Fix abs() on float values in camera.c
+          sed -i '' 's/int xr = abs(errx)/int xr = (int)fabsf(errx)/' src/camera.c
+          sed -i '' 's/int yr = abs(erry)/int yr = (int)fabsf(erry)/' src/camera.c
+          sed -i '' 's/int zr = abs(errz)/int zr = (int)fabsf(errz)/' src/camera.c
 
       - name: Build (macOS)
         if: matrix.platform == 'macos'

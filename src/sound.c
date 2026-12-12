@@ -321,7 +321,10 @@ struct steal_ctx {
 static bool sound_steal_visit(void* obj, void* user) {
         struct Sound_source* s = (struct Sound_source*)obj;
         struct steal_ctx* c = (struct steal_ctx*)user;
-        if(s->local)
+        /* Stolen voices stay in the entity list until the next update. Never
+         * select the same dead victim again when several sounds start in one
+         * frame, otherwise the retry has no voice to allocate. */
+        if(!s->openal_handle || s->local)
                 return false;
         float d2 = distance3D(camera_x, camera_y, camera_z, s->x, s->y, s->z);
         if(d2 > c->best_d2) {
@@ -525,8 +528,12 @@ static void sound_createEx(enum sound_space option, struct Sound_wav* w, float x
 
         alSourcef(s.openal_handle, AL_PITCH, pitch);
         alSourcef(s.openal_handle, AL_GAIN, gain);
-        alSourcef(s.openal_handle, AL_REFERENCE_DISTANCE, s.local ? 0.0F : w->min * SOUND_SCALE);
-        alSourcef(s.openal_handle, AL_MAX_DISTANCE, s.local ? 2048.0F : w->max * SOUND_SCALE);
+        /* OpenSpades-style inverse attenuation keeps a faint long-range tail
+         * instead of cutting world sounds to zero at each wav's max distance.
+         * Local sources need a positive reference to avoid a 0/0 formula even
+         * though their zero rolloff makes them non-attenuating. */
+        alSourcef(s.openal_handle, AL_REFERENCE_DISTANCE, s.local ? 1.0F : 15.0F);
+        alSourcef(s.openal_handle, AL_MAX_DISTANCE, s.local ? 2048.0F : 1e10F);
         alSourcef(s.openal_handle, AL_ROLLOFF_FACTOR, s.local ? 0.0F : 1.0F);
         alSource3f(s.openal_handle, AL_POSITION, s.local ? 0.0F : x * SOUND_SCALE, s.local ? 0.0F : y * SOUND_SCALE,
                            s.local ? 0.0F : z * SOUND_SCALE);

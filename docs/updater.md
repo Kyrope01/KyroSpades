@@ -31,11 +31,14 @@ The updater finds the build in two steps:
 1. The release API publishes the release and its assets, each with an
    `updated_at` timestamp. The newest of those is when the release was
    built.
-2. The workflow runs are listed, and the successful run that finished closest
-   to that time is the build the release was made from. Its `head_sha` is the
-   commit that was compiled, and the date of that commit is when the build
-   was made -- not the moment the run finished, which is much later because
-   the assets are uploaded at the end.
+2. The workflow runs are listed, and the completed run of the exact release
+   workflow that finished closest to that time is the build the release was
+   made from. Its `head_sha` is the commit that was compiled, and the date of
+   that commit is when the build was made -- not the moment the run finished,
+   which is much later because the assets are uploaded at the end. A failed
+   platform job can make the overall run a failure even when the release job
+   succeeds, so completed runs are considered rather than only fully
+   successful ones. Unrelated workflows are never used as identity guesses.
 
 The running client knows its own commit (`KYROSPADES_COMMIT_SHA`, filled in
 by CMake from `git rev-parse HEAD`) and when that commit was made
@@ -43,7 +46,13 @@ by CMake from `git rev-parse HEAD`) and when that commit was made
 offered an update. A client that is **newer** than the published release (a
 local development build) is never pushed backwards.
 
-When the workflow runs cannot be reached, the timestamps alone decide.
+When the workflow runs cannot be reached, an identified client does not
+automatically install an unverified release: publication time alone cannot
+distinguish the same build from a newer one. Timestamp-only comparison remains
+available for builds that have no git identity of their own. A previously
+verified update remains available through a later network failure, but a
+release already known to be installed, older, or the current build never
+becomes available merely because a recheck failed.
 
 ## The GitHub API rate limit
 
@@ -68,12 +77,22 @@ client therefore
 One check costs one request; the first one costs three, because the
 identity of the published build has to be found first. Clients behind one
 address share the limit of that address, so a busy network can run out of
-it. When that happens the check fails, and the game simply does not offer
-an update until the next check succeeds.
+it. When that happens the check fails, and the game does not offer a new or
+unverified update until a later check succeeds.
 
-A check that fails never offers an update. A lookup of the commit that
-failed is tried again with the next check, so that a hiccup of the network
-does not leave the client without the identity of the published build.
+A failed first check never offers an update. A failed recheck preserves only
+an update whose safety was already established; it cannot turn an up-to-date
+release into an available one. A lookup of the commit that failed is tried
+again with the next check, so that a hiccup of the network does not leave the
+client without the identity of the published build.
+
+## Publishing
+
+The release job requires Windows, Linux, macOS, and Android artifacts from the
+current workflow run before it publishes. If any of those builds failed, the
+rolling release is left alone rather than combining an old platform asset with
+newer ones. The iOS artifact is optional because iOS cannot self-install and
+uses the release page instead.
 
 ## Installing
 
@@ -130,6 +149,7 @@ settings page for it and says so.
 | Test | What it covers |
 |---|---|
 | `tests/updater_test.py` | The timestamp parser, the asset matcher, the "is it newer" decision, the memory of the published commit and the request that can be given up. |
+| `tests/updater_state_test.py` | The full check state machine: partially successful release identity, failed rechecks, safe handling of unknown identity and preservation of a verified update. |
 | `tests/zip_test.py` | Unpacking, the refusal to write outside the destination directory, and the refusal of a damaged archive. |
 | `tests/httpclient_test.py` | The framing of a response (length and chunked), redirects, that a failed request is not repeated, and that a transfer can be given up. Needs no network. |
 | `tests/updater_install_test.py` | The real install: the running client is replaced and the new one is started with `--updated`. |

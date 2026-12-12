@@ -65,10 +65,12 @@ __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(struct HINSTANC
 #include "texture.h"
 #include "player.h"
 extern float tactical_sprint_amount;
+#include "localserver.h"
+#include "mapsearch.h"
+#include "httpclient.h"
 #include "hud.h"
 #include "recorder.h"
 #include "http.h"
-#include "httpclient.h"
 #include "parson.h"
 #include "config.h"
 #include "daytime_weather.h"
@@ -222,12 +224,12 @@ void hud_init() {
         hud_macros.ctx = malloc(sizeof(mu_Context));
         hud_recording.ctx = malloc(sizeof(mu_Context));
         hud_replay.ctx = malloc(sizeof(mu_Context));
-        hud_towerdefense.ctx = malloc(sizeof(mu_Context));
+        hud_singleplayer.ctx = malloc(sizeof(mu_Context));
+            hud_towerdefense.ctx = malloc(sizeof(mu_Context));
 
         if(!hud_serverlist.ctx || !hud_settings.ctx || !hud_controls.ctx ||
            !hud_chatlog.ctx || !hud_demolist.ctx || !hud_skins.ctx ||
-           !hud_macros.ctx || !hud_recording.ctx || !hud_replay.ctx ||
-           !hud_towerdefense.ctx) {
+           !hud_macros.ctx || !hud_recording.ctx || !hud_replay.ctx || !hud_singleplayer.ctx || !hud_towerdefense.ctx) {
                 log_error("hud_init: failed to allocate microui contexts");
                 free(hud_serverlist.ctx);
                 free(hud_settings.ctx);
@@ -238,11 +240,12 @@ void hud_init() {
                 free(hud_macros.ctx);
                 free(hud_recording.ctx);
                 free(hud_replay.ctx);
+                free(hud_singleplayer.ctx);
                 free(hud_towerdefense.ctx);
                 hud_serverlist.ctx = hud_settings.ctx = hud_controls.ctx = NULL;
                 hud_chatlog.ctx = hud_demolist.ctx = hud_skins.ctx = NULL;
-                hud_macros.ctx = hud_recording.ctx = hud_replay.ctx = NULL;
-                hud_towerdefense.ctx = NULL;
+                hud_macros.ctx = hud_recording.ctx = hud_replay.ctx = hud_singleplayer.ctx = NULL;
+                    hud_towerdefense.ctx = NULL;
                 return;
         }
 
@@ -5640,6 +5643,7 @@ struct hud hud_ingame = {
 
 static http_t* request_serverlist = NULL;
 static http_t* request_version = NULL;
+static http_t* request_news = NULL;
 static int server_count = 0;
 static int player_count = 0;
 static struct serverlist_entry* serverlist;
@@ -6165,6 +6169,13 @@ static void pinned_toggle(const char* identifier) {
         pinned_save();
 }
 
+/* a room that wants a password: asked for in a popup, then joined again */
+static char hud_room_pending[16] = "";
+static char hud_room_password[64] = "";
+static bool hud_room_asking = false;
+
+static void server_c(char* address, char* name, int slots);
+
 static void server_c(char* address, char* name, int slots) {
         chat_clear(0);
 
@@ -6197,11 +6208,28 @@ static void server_c(char* address, char* name, int slots) {
                 } else {
                         rpc_seti(RPC_VALUE_SLOTS, 0);
                 }
-                if(network_connect_string(address))
+                char room_code[16], room_password[64];
+                if(network_room_parse(address, room_code, room_password, sizeof room_password)) {
+                        /* a friend's match by its room code */
+                        if(network_connect_room(room_code, room_password))
+                                hud_change(&hud_ingame);
+                        else if(network_room_needs_password()) {
+                                snprintf(hud_room_pending, sizeof hud_room_pending, "%s", room_code);
+                                hud_room_password[0] = 0;
+                                hud_room_asking = true;
+                        }
+                } else if(network_connect_string(address))
                         hud_change(&hud_ingame);
         }
 
-        snprintf(settings.last_address, sizeof(settings.last_address), "%s", address);
+        {
+                /* the address is kept for next time; a room's password never is */
+                char kept_code[16], kept_password[64];
+                if(network_room_parse(address, kept_code, kept_password, sizeof kept_password))
+                        snprintf(settings.last_address, sizeof(settings.last_address), "%s", kept_code);
+                else
+                        snprintf(settings.last_address, sizeof(settings.last_address), "%s", address);
+        }
         config_save();
 }
 
@@ -6279,9 +6307,11 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
 
         if(!network_connected && !aimtrainer_active()) {
                 hud_nav_button(ctx, &hud_serverlist, "Servers");
+                if(localserver_available())
+                        hud_nav_button(ctx, &hud_singleplayer, "Singleplayer");
+                hud_nav_button(ctx, &hud_towerdefense, "Tower Defense (beta)");
                 if(mu_button(ctx, "Aim Trainer"))
                         aimtrainer_requested = true;
-                hud_nav_button(ctx, &hud_towerdefense, "Tower Defense (beta)");
         }
         if(aimtrainer_active() && mu_button(ctx, "Resume training")) {
                 show_exit = 0;
@@ -6343,6 +6373,14 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
                                 updater_request_check();
                         mu_text_color_default(ctx);
                 }
+        }
+
+        /* the code friends type to join this match, when it is open to them */
+        if(network_connected && localserver_code()[0]) {
+                mu_label(ctx, "Room code:");
+                mu_text_color(ctx, 120, 230, 120);
+                mu_label(ctx, localserver_code());
+                mu_text_color_default(ctx);
         }
 
         mu_text_color(ctx, 255, 60, 60);
@@ -6487,6 +6525,10 @@ static void hud_common_nav(mu_Context* ctx, mu_Rect* frame, float scalex, float 
 
 static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
         hud_common_render(ctx);
+
+        /* back at the menu: the match of your own is over */
+        if(!network_connected && localserver_running())
+                localserver_stop();
 
         mu_Rect frame = mu_rect(0, 0, settings.window_width, settings.window_height);
 
@@ -6789,6 +6831,31 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_end_window(ctx);
         }
 
+        /* the room asks for a password */
+        if(hud_room_asking && mu_begin_window_ex(ctx, "This room needs a password", mu_rect(200, 200, 360, 130),
+                                                 MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
+                mu_Container* pcnt = mu_get_current_container(ctx);
+                mu_bring_to_front(ctx, pcnt);
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                mu_label(ctx, hud_room_pending);
+                bool submit = hud_textbox(ctx, hud_room_password, sizeof hud_room_password, 0) & MU_RES_SUBMIT;
+                mu_layout_row(ctx, 2, (int[]) {-90, -1}, 0);
+                if(mu_button(ctx, "Join") || submit) {
+                        char address[96];
+                        snprintf(address, sizeof address, "%s/%s", hud_room_pending, hud_room_password);
+                        hud_room_asking = false;
+                        hud_room_password[0] = 0;
+                        server_c(address, NULL, 0);
+                        /* the password is not kept: the line above wiped the copy server_c saved */
+                        memset(address, 0, sizeof address);
+                }
+                if(mu_button(ctx, "Cancel")) {
+                        hud_room_asking = false;
+                        hud_room_password[0] = 0;
+                }
+                mu_end_window(ctx);
+        }
+
         if(window_time() - chat_popup_timer < chat_popup_duration
            && mu_begin_window_ex(ctx, "Disconnected from server", mu_rect(200, 250, 300, 100),
                                                          MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
@@ -6811,6 +6878,60 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_text(ctx, "Reason:");
                 mu_text(ctx, chat_popup);
                 mu_end_window(ctx);
+        }
+
+        if(request_news) {
+                switch(http_process(request_news)) {
+                        case HTTP_STATUS_PENDING:
+                                break;
+                        case HTTP_STATUS_COMPLETED: {
+                                JSON_Value* js = json_parse_string(request_news->response_data);
+                                JSON_Array* news = json_value_get_array(js);
+                                int news_entries = json_array_get_count(news);
+
+                                hud_serverlist_clear_news();
+                                struct serverlist_news_entry* current = &serverlist_news;
+
+                                for(int k = 0; k < news_entries; k++) {
+                                        JSON_Object* s = json_array_get_object(news, k);
+                                        if(json_object_get_string(s, "caption"))
+                                                strncpy(current->caption, json_object_get_string(s, "caption"), sizeof(current->caption) - 1);
+                                        if(json_object_get_string(s, "url"))
+                                                strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
+                                        current->tile_size = json_object_get_number(s, "tilesize");
+                                        current->color = json_object_get_number(s, "color");
+                                        if(json_object_get_string(s, "image")) {
+                                                char* img = (char*)json_object_get_string(s, "image");
+                                                int size = base64_decode(img, strlen(img));
+                                                unsigned char* buffer = NULL;
+                                                unsigned width = 0, height = 0;
+                                                unsigned err = size > 0
+                                                        ? lodepng_decode32(&buffer, &width, &height, (const unsigned char*)img,
+                                                                          (size_t)size)
+                                                        : 1;
+                                                if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
+                                                        texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
+                                                        texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
+                                                } else {
+                                                        free(buffer);
+                                                }
+                                        }
+                                        current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
+                                        if(k < news_entries - 1 && !current->next) break;
+                                        current = current->next;
+                                }
+
+                                json_value_free(js);
+                                http_release(request_news);
+                                serverlist_news_exists = 1;
+                                request_news = NULL;
+                                break;
+                        }
+                        case HTTP_STATUS_FAILED:
+                                http_release(request_news);
+                                request_news = NULL;
+                                break;
+                }
         }
 
 #ifdef JENKINS_BUILD
@@ -8918,6 +9039,201 @@ static void hud_replay_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_end_window(ctx);
         }
 }
+
+/* ── Singleplayer ────────────────────────────────────────────────────────────
+   A match of your own: the ngspades server runs on this machine with bots, and the game
+   joins it. "Friends can join" also opens it under a room code (Atyha: WebRTC, no port to
+   forward); the code is in the menu while you play. */
+static int hud_sp_mode = 0;       /* 0 capture the flag, 1 babel */
+static int hud_sp_bots = 4;       /* bots on each team */
+static int hud_sp_friends = 0;
+static char hud_sp_password[32] = "";
+static bool hud_sp_starting = false;
+static char hud_sp_search[48] = "";
+static char hud_sp_map[64] = "";      /* the chosen map's folder, "" the mode's own rotation */
+static char hud_sp_map_name[64] = ""; /* and its name, for the screen */
+
+static void hud_singleplayer_init(void) {
+}
+
+static void hud_singleplayer_stop(void) {
+        localserver_stop();
+        hud_sp_starting = false;
+}
+
+static void hud_singleplayer_start(void) {
+        struct localserver_options o = {
+                .mode = hud_sp_mode == 1 ? "babel" : "ctf",
+                .bots_per_team = hud_sp_bots,
+                .friends = hud_sp_friends != 0,
+                .password = hud_sp_password,
+                .map = hud_sp_map,
+        };
+        hud_sp_starting = localserver_start(&o);
+}
+
+static void hud_singleplayer_keyboard(int key, int action, int mods, int internal) {
+        if(key == WINDOW_KEY_ESCAPE && action == WINDOW_PRESS) {
+                hud_singleplayer_stop();
+                hud_change(&hud_serverlist);
+        }
+}
+
+static void hud_singleplayer_render(mu_Context* ctx, float scalex, float scaley) {
+        hud_common_render(ctx);
+
+        /* the server says it is up: join it */
+        if(hud_sp_starting) {
+                enum localserver_state state = localserver_poll();
+                if(state == LOCALSERVER_READY) {
+                        hud_sp_starting = false;
+                        char address[64];
+                        snprintf(address, sizeof address, "aos://16777343:%d", localserver_port());
+                        server_c(address, "Singleplayer", 32);
+                        if(!network_connected) {
+                                hud_singleplayer_stop(); /* could not join: do not leave it running */
+                        } else if(localserver_code()[0]) {
+                                char popup[64];
+                                snprintf(popup, sizeof popup, "Friends join with the code %s", localserver_code());
+                                chat_showpopup(popup, 12.0F, rgb(120, 230, 120));
+                        }
+                } else if(state == LOCALSERVER_FAILED) {
+                        hud_sp_starting = false;
+                }
+        }
+
+        mu_Rect frame = mu_rect(0, 0, settings.window_width, settings.window_height);
+        if(mu_begin_window_ex(ctx, "Main", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
+                mu_Container* cnt = mu_get_current_container(ctx);
+                cnt->rect = frame;
+                hud_common_sidebar(ctx, scalex, scaley);
+                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
+                mu_begin_panel(ctx, "Content");
+                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+
+                mu_text(ctx, "Singleplayer");
+                mu_text(ctx, "A match on this computer, against bots.");
+
+                int label_w = 150;
+                mu_layout_row(ctx, 2, (int[]) {label_w, -1}, 0);
+
+                mu_label(ctx, "Mode:");
+                if(mu_button(ctx, hud_sp_mode == 1 ? "Babel" : "Capture the flag") && !hud_sp_starting) {
+                        hud_sp_mode = !hud_sp_mode;
+                        hud_sp_map[0] = hud_sp_map_name[0] = 0; /* the maps differ by mode */
+                }
+
+                mu_label(ctx, "Map:");
+                mu_text(ctx, hud_sp_map[0] ? hud_sp_map_name : "Random (the mode's own maps)");
+                if(!hud_sp_starting) {
+                        mapsearch_request();
+                        mu_label(ctx, "Search maps:");
+                        hud_textbox(ctx, hud_sp_search, sizeof hud_sp_search, 0);
+                        enum mapsearch_state ms = mapsearch_state();
+                        if(ms == MAPSEARCH_LOADING) {
+                                mu_label(ctx, "");
+                                mu_text(ctx, "Loading the map list...");
+                        } else if(ms == MAPSEARCH_FAILED) {
+                                mu_label(ctx, "");
+                                mu_text_color(ctx, 255, 60, 60);
+                                mu_text(ctx, "Could not load the map list (github.com/ngspades/maps)");
+                                mu_text_color_default(ctx);
+                        } else if(ms == MAPSEARCH_READY) {
+                                size_t found[6];
+                                size_t total = mapsearch_find(hud_sp_search, hud_sp_mode == 1 ? "babel" : "ctf", found, 6);
+                                if(hud_sp_map[0]) {
+                                        mu_label(ctx, "");
+                                        if(mu_button(ctx, "Random again"))
+                                                hud_sp_map[0] = hud_sp_map_name[0] = 0;
+                                }
+                                for(size_t i = 0; i < total && i < 6; i++) {
+                                        mu_label(ctx, i == 0 ? "Results:" : "");
+                                        mu_push_id(ctx, &i, sizeof i);
+                                        if(mu_button(ctx, mapsearch_name(found[i]))) {
+                                                snprintf(hud_sp_map, sizeof hud_sp_map, "%s", mapsearch_folder(found[i]));
+                                                snprintf(hud_sp_map_name, sizeof hud_sp_map_name, "%s", mapsearch_name(found[i]));
+                                        }
+                                        mu_pop_id(ctx);
+                                }
+                                if(total > 6) {
+                                        char more[48];
+                                        snprintf(more, sizeof more, "%zu more: keep typing", total - 6);
+                                        mu_label(ctx, "");
+                                        mu_text(ctx, more);
+                                } else if(total == 0) {
+                                        mu_label(ctx, "");
+                                        mu_text(ctx, "No map matches");
+                                }
+                        }
+                }
+
+                mu_label(ctx, "Bots on each team:");
+                if(!hud_sp_starting) {
+                        int_slider(ctx, &hud_sp_bots, 0, 16);
+                } else {
+                        char bots[16];
+                        snprintf(bots, sizeof bots, "%d", hud_sp_bots);
+                        mu_text(ctx, bots);
+                }
+
+                mu_label(ctx, "Friends can join:");
+                if(!hud_sp_starting)
+                        mu_checkbox(ctx, "By a room code", &hud_sp_friends);
+                else
+                        mu_text(ctx, hud_sp_friends ? "By a room code" : "No");
+
+                if(hud_sp_friends) {
+                        mu_label(ctx, "Room code:");
+                        mu_text_color(ctx, 120, 230, 120);
+                        mu_text(ctx, localserver_next_code());
+                        mu_text_color_default(ctx);
+                        mu_label(ctx, "Password (optional):");
+                        if(!hud_sp_starting)
+                                hud_textbox(ctx, hud_sp_password, sizeof hud_sp_password, 0);
+                        else
+                                mu_text(ctx, hud_sp_password[0] ? "set" : "none");
+                } else {
+                        localserver_forget_code();
+                }
+
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                if(hud_sp_starting) {
+                        mu_text(ctx, "Starting the server...");
+                        if(mu_button(ctx, "Cancel"))
+                                hud_singleplayer_stop();
+                } else {
+                        if(mu_button(ctx, "Start"))
+                                hud_singleplayer_start();
+                        if(localserver_error()[0]) {
+                                mu_text_color(ctx, 255, 60, 60);
+                                mu_text(ctx, localserver_error());
+                                mu_text_color_default(ctx);
+                        }
+                }
+
+                mu_layout_row(ctx, 1, (int[]) {-1}, -1);
+                mu_end_panel(ctx);
+                mu_paint_reset(ctx);
+                mu_end_window(ctx);
+        }
+}
+
+struct hud hud_singleplayer = {
+        hud_singleplayer_init,
+        NULL,
+        hud_singleplayer_render,
+        hud_singleplayer_keyboard,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        hud_settings_ui_images, /* the checkbox's tick */
+        0,
+        0,
+        NULL,
+        /* render_2D_overlay */ NULL,
+};
 
 struct hud hud_recording = {
         hud_recording_init,
