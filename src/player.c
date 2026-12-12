@@ -340,8 +340,11 @@ static bool send_block(int x, int y, int z) {
     /* Stock is server-authoritative through PlayerProperties/Restock, but
        waiting for the echo would make the HUD lag a full round trip. Predict
        the decrement here only -- the echo handlers must not decrement again
-       or every build is counted twice and the stock never refills correctly. */
-    if(local_player_blocks)
+       or every build is counted twice and the stock never refills correctly.
+       the tower spends no block: the store's word heard once is the tower's
+       own mark, and the hand it raises stands in a standing fifty, built
+       with and never spent, the same word the wire keeps saying. */
+    if(!smoke_ext_store() && local_player_blocks)
         local_player_blocks--;
     p->item_showup = window_time();
     return true;

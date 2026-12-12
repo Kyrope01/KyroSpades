@@ -5764,3 +5764,20 @@ assert grenade_c58.count('GrenadeRPG/Rocket.kv6') == 1
 assert grenade_c58.count('if(g->rocket && grenade_rocket_model.voxels)') == 1
 
 print('Rocket round pins passed')
+
+# td_c59: the tower spends no block. The server never books a block spent
+# and the wire keeps saying fifty, so the client's own prediction was the
+# only count that ever fell: it stands down in the tower - the store's word
+# heard once - and the fifty stands the whole defence, in the hand and on
+# the wire the same.
+player_c59 = (root / 'src/player.c').read_text()
+assert player_c59.count('if(!smoke_ext_store() && local_player_blocks)') == 1
+assert player_c59.count('local_player_blocks--;') == 1
+assert 'the tower spends no block' in player_c59
+# the destroy's own give-back stays, capped at the fifty as it always was
+assert player_c59.count('local_player_blocks = min(local_player_blocks + 1, 50);') == 1
+# the gate stands in the build's own send, after the word it predicts
+assert player_c59.index('network_send(PACKET_BLOCKACTION_ID, &blk, sizeof(blk));') \
+    < player_c59.index('if(!smoke_ext_store() && local_player_blocks)')
+
+print('Standing fifty pins passed')
