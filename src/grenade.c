@@ -291,6 +291,10 @@ bool grenade_render_single(void* obj, void* user) {
 		}
 		matrix_pointAt(matrix_model, ox, oy, oz);
 		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+		/* the community round keeps its warhead on its own -Y: the
+		   tracer's stand taken, one tilt more puts the nose where
+		   the road goes, the word xrs confirmed in its own game */
+		matrix_rotate(matrix_model, -90.0F, 1.0F, 0.0F, 0.0F);
 	}
 	matrix_upload();
 

@@ -5784,18 +5784,25 @@ assert player_c59.index('network_send(PACKET_BLOCKACTION_ID, &blk, sizeof(blk));
 print('Standing fifty pins passed')
 
 # td_c60: the round's own polish. The model rides its road at a quarter
-# of the parts' scale, its nose turned to the way it flies - the same
-# turn any player's front rides on his own gaze - and the wake it leaves
-# is white and thinned in eight tenths, while the landing speaks one
-# orange bloom where the grenade threw its whole debris show.
+# of the parts' scale, its nose turned to the way it flies - the stand
+# of the tracers plus one tilt for the community model's -Y warhead -
+# and the wake it leaves is white and thinned in eight tenths, while
+# the landing speaks one orange bloom where the grenade threw its
+# whole debris show.
 grenade_c60 = (root / 'src/grenade.c').read_text()
 # the scale: a quarter of the parts' own word
 assert grenade_c60.count('0.025F);') == 1
-# the nose: the round's own face turned to the road it flies
+# the nose: the round's own face turned to the road it flies - the
+# community model keeps its warhead on its -Y, so the tracer's stand
+# alone left it sideways; one tilt more puts the nose where the road
+# goes, the same word xrs confirmed in its own game
 assert grenade_c60.count('matrix_pointAt(matrix_model, ox, oy, oz);') == 1
-assert grenade_c60.index('matrix_pointAt(matrix_model, ox, oy, oz);') \
-    < grenade_c60.index('matrix_upload();')
 assert grenade_c60.count('matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);') == 1
+assert grenade_c60.count('matrix_rotate(matrix_model, -90.0F, 1.0F, 0.0F, 0.0F);') == 1
+assert grenade_c60.index('matrix_pointAt(matrix_model, ox, oy, oz);') \
+    < grenade_c60.index('matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);') \
+    < grenade_c60.index('matrix_rotate(matrix_model, -90.0F, 1.0F, 0.0F, 0.0F);') \
+    < grenade_c60.index('matrix_upload();')
 # the landing: one orange bloom, the debris show left to the grenade
 assert grenade_c60.count('particle_create_smoke(0xFF8000, g->pos.x, g->pos.y + 0.5F,') == 1
 assert grenade_c60.count('particle_create_smoke(0x505050, g->pos.x, g->pos.y,') == 0
