@@ -132,9 +132,11 @@ static bool particle_update_single(void* obj, void* user) {
         }
 
         // Determine fade time based on particle type (snow lingers, a
-        // trail knot outlives the session, a muzzle flash is 0.2 s)
+        // trail knot outlives the session, a muzzle flash is 0.2 s,
+        // the rocket's wake thins in 0.8 s)
         float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F
-            : (p->type == 251) ? 1.0e9F : (p->type == 250) ? 0.2F : 2.6F;
+            : (p->type == 251) ? 1.0e9F : (p->type == 250) ? 0.2F
+            : (p->type == 249) ? 0.8F : 2.6F;
         float size = p->size * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F) {
@@ -142,12 +144,18 @@ static bool particle_update_single(void* obj, void* user) {
         } else {
                 // Extension smoke (types 252/251): no gravity, no block
                 // hits - the server owns the shape. A puff (252) rises
-                // slowly; a trail crumb (251) sits still on its point.
-                if(p->type == 252 || p->type == 251 || p->type == 250) {
+                // slowly; a trail crumb (251) sits still on its point;
+                // the rocket's wake (249) drifts its own seed and thins.
+                if(p->type == 252 || p->type == 251 || p->type == 250 || p->type == 249) {
                         if(p->type == 252) {
                                 p->vy += 0.6F * dt;
                                 if(p->vy > 0.8F)
                                         p->vy = 0.8F;
+                                p->x += p->vx * dt;
+                                p->y += p->vy * dt;
+                                p->z += p->vz * dt;
+                        }
+                        if(p->type == 249) {
                                 p->x += p->vx * dt;
                                 p->y += p->vy * dt;
                                 p->z += p->vz * dt;
@@ -295,9 +303,11 @@ static bool particle_render_single(void* obj, void* user) {
         }
 
         // Determine fade time based on particle type (snow lingers, a
-        // trail knot outlives the session, a muzzle flash is 0.2 s)
+        // trail knot outlives the session, a muzzle flash is 0.2 s,
+        // the rocket's wake thins in 0.8 s)
         float fade_time = (p->type == 254) ? 16.0F : (p->type == 252) ? 6.0F
-            : (p->type == 251) ? 1.0e9F : (p->type == 250) ? 0.2F : 2.6F;
+            : (p->type == 251) ? 1.0e9F : (p->type == 250) ? 0.2F
+            : (p->type == 249) ? 0.8F : 2.6F;
         float size = p->size / 2.0F * (1.0F - ((ctx->now - p->fade) / fade_time));
 
         if(size < 0.01F)
@@ -319,10 +329,10 @@ static bool particle_render_single(void* obj, void* user) {
                 return false;
         }
 
-        // Extension smoke puffs and the muzzle flash (types 252/250): one
-        // camera-facing square, no texture, no alpha - the puff thins as
-        // its fade eats its size.
-        if(p->type == 252 || p->type == 250) {
+        // Extension smoke puffs, the muzzle flash and the rocket's wake
+        // (types 252/250/249): one camera-facing square, no texture, no
+        // alpha - the puff thins as its fade eats its size.
+        if(p->type == 252 || p->type == 250 || p->type == 249) {
                 float dx = camera_x - p->x;
                 float dz = camera_z - p->z;
                 float len = sqrtf(dx * dx + dz * dz);
@@ -706,6 +716,38 @@ void particle_create_smoke(unsigned int color, float x, float y, float z, float 
                                                   .fade = window_time(),
                                                   .color = color,
                                                   .type = 252,
+                                          });
+                particle_stats_total_created++;
+        }
+}
+
+// The rocket's wake (type 249): a wisp of the round's own white,
+// seeded where it flew and thinned in eight tenths - no rise, no
+// bed of smoke, only the drift of its own seed. The scarf the road
+// keeps for a breath, the way the flash keeps none.
+void particle_create_wisp(unsigned int color, float x, float y, float z, float radius, int amount) {
+        if(radius < 0.1F)
+                radius = 0.1F;
+        for(int k = 0; k < amount; k++) {
+                float a = ((float)rand() / (float)RAND_MAX) * 6.2831853F;
+                float u = ((float)rand() / (float)RAND_MAX) * 2.0F - 1.0F;
+                float r = ((float)rand() / (float)RAND_MAX) * radius;
+                float s = sqrtf(1.0F - u * u);
+                float dx = cosf(a) * s * r;
+                float dy = u * r;
+                float dz = sinf(a) * s * r;
+                entitysys_add(&particles,
+                                          &(struct Particle) {
+                                                  .size = radius * (0.4F + 0.4F * ((float)rand() / (float)RAND_MAX)),
+                                                  .x = x + dx,
+                                                  .y = y + dy,
+                                                  .z = z + dz,
+                                                  .vx = dx * 0.05F,
+                                                  .vy = dy * 0.05F,
+                                                  .vz = dz * 0.05F,
+                                                  .fade = window_time(),
+                                                  .color = color,
+                                                  .type = 249,
                                           });
                 particle_stats_total_created++;
         }

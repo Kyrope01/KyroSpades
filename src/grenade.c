@@ -42,7 +42,9 @@ struct entity_system grenades;
 /* The acid's and the fury's own faces: the spitter's spitball and the
    boss's thrown head, loaded once from the mode's tree at the scale
    the player parts wear. A face the folder does not ship falls back
-   to the stock grenade's own shape. */
+   to the stock grenade's own shape. The rocket rides its road at a
+   quarter of that: the round is a smaller word in flight, three
+   quarters off the scale the parts wear. */
 static struct kv6_t grenade_acid_model, grenade_head_model,
                    grenade_rocket_model;
 static bool grenade_models_tried = false;
@@ -60,7 +62,7 @@ static struct kv6_t* grenade_face(const struct Grenade* g) {
 		kv6_reload(&grenade_head_model, "TowerDefense/kv6/Boss/Head.kv6", 0.1F);
 		kv6_reload(&grenade_rocket_model,
 		           "TowerDefense/kv6/WeaponMods/GrenadeRPG/Rocket.kv6",
-		           0.1F);
+		           0.025F);
 	}
 	if(g->head && grenade_head_model.voxels)
 		return &grenade_head_model;
@@ -265,11 +267,31 @@ bool grenade_render_single(void* obj, void* user) {
 	matrix_translate(matrix_model, rx,
 					 ry + (face->zpiv + face->zsiz * 2) * face->scale, rz);
 	/* the round keeps its own nose to the wind: no spin on the
-	   rocket, the grenade's tumble alone */
-	if(!g->rocket
-	   && (fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F
-	       || fabs(g->velocity.z) > 0.05F))
-		matrix_rotate(matrix_model, -window_time() * 720.0F, -g->velocity.z, 0.0F, g->velocity.x);
+	   rocket, only its own face turned to the road it flies - the
+	   same turn any player's front rides on his own gaze - while
+	   the grenade's tumble stays the grenade's alone */
+	if(!g->rocket) {
+		if(fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F
+		   || fabs(g->velocity.z) > 0.05F)
+			matrix_rotate(matrix_model, -window_time() * 720.0F,
+			                      -g->velocity.z, 0.0F, g->velocity.x);
+	} else {
+		float vl = sqrtf(g->velocity.x * g->velocity.x
+		                 + g->velocity.y * g->velocity.y
+		                 + g->velocity.z * g->velocity.z);
+		float ox, oy, oz;
+		if(vl > 0.0001F) {
+			ox = g->velocity.x / vl;
+			oy = g->velocity.y / vl;
+			oz = g->velocity.z / vl;
+		} else {
+			ox = 1.0F;
+			oy = 0.0F;
+			oz = 0.0F;
+		}
+		matrix_pointAt(matrix_model, ox, oy, oz);
+		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+	}
 	matrix_upload();
 
 	kv6_calclight(rx, ry, rz);
@@ -301,7 +323,7 @@ bool grenade_update_single(void* obj, void* user) {
 		if(!burst)
 			burst = grenade_rocket_move(g, dt) != 0;
 		if(!burst)
-			particle_create_smoke(0x505050, g->pos.x, g->pos.y,
+			particle_create_wisp(0xFFFFFF, g->pos.x, g->pos.y,
 			                      g->pos.z, 0.5F, 1);
 	} else if(!burst && grenade_move(g, dt) == 2) {
 		sound_create(SOUND_WORLD, &sound_grenade_bounce, g->pos.x,
@@ -338,7 +360,14 @@ bool grenade_update_single(void* obj, void* user) {
 			cameracontroller_add_shake(fminf(9.0F / (dist + 2.0F), 1.0F) * 0.7F);
 		}
 		bool exploded_in_water = grenade_inwater(g);
-		particle_create(exploded_in_water ? map_get(g->pos.x, 0, g->pos.z) : 0x505050, g->pos.x, g->pos.y + 1.5F,
+		/* the RPG own landing is the pared word: one orange bloom
+		   where the grenade threw its sixty-four motes, smoke the
+		   colour of fire standing in for the whole debris show */
+		if(g->rocket)
+			particle_create_smoke(0xFF8000, g->pos.x, g->pos.y + 0.5F,
+			                      g->pos.z, 1.0F, 12);
+		else
+			particle_create(exploded_in_water ? map_get(g->pos.x, 0, g->pos.z) : 0x505050, g->pos.x, g->pos.y + 1.5F,
 						g->pos.z, 20.0F, 1.5F, 64, 0.1F, 0.5F);
 		/* A decaying point light survives after the grenade entity is removed,
 		   so overlapping explosions can illuminate terrain simultaneously. */
