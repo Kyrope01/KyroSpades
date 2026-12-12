@@ -103,6 +103,10 @@ void read_PacketVersionGet(void* data, int len);
 
 extern void (*packets[256])(void* data, int len);
 extern int network_connected;
+/* Protocol version the current connection negotiated: VERSION_075 or
+   VERSION_076. Set when the connect attempt succeeds; used to pick the
+   WorldUpdate layout and stamped into the demo header. */
+extern int network_protocol_version;
 extern int network_logged_in;
 extern char network_current_ip[64];
 extern int  network_current_port;

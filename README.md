@@ -27,8 +27,11 @@ the host through public Nostr relays). The code is in the menu while you play.
 
 Desktop Unix only for now (macOS, Linux). Build needs OpenSSL 3 and libsodium
 (<code>brew install openssl@3 libsodium</code>), and the submodules:
-<code>git submodule update --init --recursive</code>. Without them the game
-builds as before, without these two features.
+<code>git submodule update --init --recursive</code>. The server and WebRTC
+dependencies add several minutes to a clean build, so they are off by default;
+pass <code>-DKS_LOCAL_SERVER=ON</code> when configuring to build Singleplayer
+and rooms by code. Without the submodules the game builds as before, without
+these two features.
 
 ## New Features
 <dl>

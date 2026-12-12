@@ -30,7 +30,7 @@ assert "packets[PACKET_DAMAGEMARKER_ID] = read_PacketDamageMarker;" in network
 # The client answers the offer and stops estimating what it deals itself.
 assert "damagenumbers_set_server_authoritative(supports_damage_markers);" in network
 assert "reply.entries[next_entry++] = (struct PacketExtInfoEntry){ EXT_DAMAGE_MARKERS, 1 };" in network
-assert network.count("damagenumbers_set_server_authoritative(false);") == 3
+assert network.count("damagenumbers_set_server_authoritative(false);") == 4
 assert "void damagenumbers_add_server(int victim_id, int amount);" in numbers
 
 # The estimate is suppressed whenever the server is the authority.

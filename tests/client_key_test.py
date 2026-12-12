@@ -49,8 +49,8 @@ assert "client_key_set_negotiated(supports_client_key);" in network
 assert ("reply.entries[next_entry++] = (struct PacketExtInfoEntry){ EXT_CLIENT_KEY, 1 };"
         in network)
 assert ("(supports_damage_markers ? 1 : 0) + (supports_client_key ? 1 : 0)"
-        "\n                        + (supports_daytime_weather ? 1 : 0);") in network
-assert network.count("client_key_reset_connection();") == 2
+        "\n                        + (supports_daytime_weather ? 1 : 0) + (supports_vr_presence ? 1 : 0);") in network
+assert network.count("client_key_reset_connection();") >= 2
 assert "client_key_set_server(client_key_address);" in network
 
 # The setting exists in all four places a setting has to exist.

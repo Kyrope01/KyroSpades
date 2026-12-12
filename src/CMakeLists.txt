@@ -559,7 +559,10 @@ target_include_directories(${KS_TARGET} PRIVATE ${OPENAL_INCLUDE_DIR} ${OPENAL_I
 # forward), and the same code is typed into the server list to join one. The
 # server is built as its own project (it has its own dependencies and toolchain
 # needs) and copied next to the client. Needs OpenSSL 3 and libsodium.
-option(KS_LOCAL_SERVER "Singleplayer and rooms by code (ngspades server, ngnet/Atyha)" ON)
+# Off by default: it also builds libdatachannel, libjuice, usrsctp, libsecp256k1
+# and the whole server, which turns a ~15 second local build into a multi-minute
+# one. Release builds pass -DKS_LOCAL_SERVER=ON.
+option(KS_LOCAL_SERVER "Singleplayer and rooms by code (ngspades server, ngnet/Atyha)" OFF)
 set(KS_NGNET_DIR "${KyroSpades_SOURCE_DIR}/deps/ngspades-server/common/ngnet")
 if(KS_LOCAL_SERVER AND NOT EXISTS "${KS_NGNET_DIR}/deps/atyha/c/CMakeLists.txt")
 	message(WARNING "KS_LOCAL_SERVER: deps/ngspades-server is not checked out (with its submodules), "

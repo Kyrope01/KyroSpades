@@ -70,6 +70,7 @@
 void (*packets[256])(void* data, int len) = {NULL};
 
 int network_connected = 0;
+int network_protocol_version = VERSION_075;
 int network_logged_in = 0;
 int network_map_transfer = 0;
 int network_map_transfer_end = 0;
@@ -882,12 +883,35 @@ void read_PacketWorldUpdate(void* data, int len) {
                 }
                 network_wu_last = now;
 
-                int is_076 = (len % sizeof(struct PacketWorldUpdate076) == 0);
-                int is_075 = (len % sizeof(struct PacketWorldUpdate075) == 0);
-
-                /* Check 0.76 first: lengths that are multiples of both struct
-                   sizes (LCM 168) must be decoded as 0.76 to avoid corrupt
-                   positions. */
+                /* Pick the layout from the negotiated protocol version: a 0.75
+                   WorldUpdate whose slot count is a multiple of 25 (len 600,
+                   1200, ...) is also a multiple of 25, so the old length-only
+                   sniffing decoded it as 0.76 and scrambled every position.
+                   The header version decides; length only serves as a sanity
+                   check. When the layout does not match the expected slot size
+                   (e.g. a demo written before the header fix), fall back to the
+                   other layout if that fits. */
+                int proto = demo_is_playing() ? DemoPlaybackState.protocol_version
+                                              : network_protocol_version;
+                int slot_075 = (int)sizeof(struct PacketWorldUpdate075);
+                int slot_076 = (int)sizeof(struct PacketWorldUpdate076);
+                int is_076 = (proto == VERSION_076);
+                int want = is_076 ? slot_076 : slot_075;
+                if(len % want != 0) {
+                        int other = is_076 ? slot_075 : slot_076;
+                        if(len % other == 0) {
+                                static int layout_warned;
+                                if(!layout_warned) {
+                                        layout_warned = 1;
+                                        log_warn("WorldUpdate: length %d does not match %s layout; decoding as %s",
+                                                 len, is_076 ? "0.76" : "0.75", is_076 ? "0.75" : "0.76");
+                                }
+                                is_076 = !is_076;
+                        } else {
+                                log_warn("WorldUpdate: length %d matches neither 0.75 nor 0.76 layout", len);
+                                return;
+                        }
+                }
                 if(is_076) {
                         if(len / (int)sizeof(struct PacketWorldUpdate076) > PLAYERS_MAX)
                                 return;
@@ -906,7 +930,7 @@ void read_PacketWorldUpdate(void* data, int len) {
                                         player_set_orientation(p->player_id, p->ox, -p->oz, p->oy);
                                 }
                         }
-                } else if(is_075) {
+                } else {
                         if(len / (int)sizeof(struct PacketWorldUpdate075) > PLAYERS_MAX)
                                 return;
                         /* 255 real players, plus the reserved server-action slot. */
@@ -2056,6 +2080,10 @@ void network_disconnect() {
                 demo_playback_close();
                 return;
         }
+        /* A recording belongs to the connection being torn down; close it so
+           the tail is flushed and the handle doesn't leak. network_connect
+           would otherwise truncate it on the next recording. */
+        demo_stop_record();
         player_stats_reset();
         if(network_connected) {
                 if(peer) enet_peer_disconnect(peer, 0);
@@ -2115,6 +2143,10 @@ int network_connect_sub(char* ip, int port, int version) {
         if(enet_host_service(client, &event, 2500) > 0 && event.type == ENET_EVENT_TYPE_CONNECT) {
                 network_received_packets = 0;
                 network_connected = 1;
+                network_protocol_version = version;
+                /* The demo header was written before the version was known;
+                   stamp it now so external tools decode WorldUpdates right. */
+                demo_set_protocol_version(version);
                 strncpy(network_current_ip, ip, sizeof(network_current_ip) - 1);
                 network_current_ip[sizeof(network_current_ip) - 1] = 0;
                 network_current_port = port;
@@ -2228,6 +2260,8 @@ static int network_connect_room_sub(const char* code, const char* password, int 
         network_room = 1;
         network_received_packets = 0;
         network_connected = 1;
+        network_protocol_version = version;
+        demo_set_protocol_version(version);
         snprintf(network_current_ip, sizeof(network_current_ip), "%s", code);
         network_current_port = 0;
         char client_key_address[CLIENT_KEY_ADDRESS_LEN + 16];
@@ -2384,6 +2418,11 @@ void network_service(void) {
                                         log_error("Invalid packet id %i, length: %i", id, (int)event.packet->dataLength - 1);
                                 }
                                 register_demo_packet(event.packet);
+                                /* A just-recorded StateData means ExtInfo has
+                                   been processed: deliver the synthesized
+                                   initial-state packets right after it. */
+                                if (id == PACKET_STATEDATA_ID)
+                                        demo_record_initial_state();
                                 network_received_packets++;
                                 enet_packet_destroy(event.packet);
                                 break;
@@ -2408,6 +2447,7 @@ void network_service(void) {
                                 network_connected = 0;
                                 network_logged_in = 0;
                                 network_map_transfer_end = 0;
+                                demo_stop_record();
                                 teamplay_reset_connection();
                                 daytime_weather_reset_connection();
                                 flashlight_ext_reset_connection();

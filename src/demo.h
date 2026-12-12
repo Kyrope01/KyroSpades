@@ -30,7 +30,15 @@ FILE* create_demo_file(void);
 void  register_demo_packet(ENetPacket* packet);
 void  demo_start_record(void);
 void  demo_stop_record(void);
-bool  demo_is_server_omited_packet(int id);
+/* Rewrite the version byte of the recorder header (offset 1) with the
+   protocol version actually negotiated (3 = 0.75, 4 = 0.76). Safe to call
+   when no recording is active; a no-op then. */
+void  demo_set_protocol_version(int version);
+/* Write the synthesized "state in force" packets (teamplay config/marks,
+   Sky) into the active recording. Called by network.c after the first
+   recorded StateData; a no-op if nothing is being recorded or the initial
+   state was already written. */
+void  demo_record_initial_state(void);
 
 /* ─── Playback ─────────────────────────────────────────────────── */
 

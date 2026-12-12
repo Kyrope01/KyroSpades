@@ -20,3 +20,9 @@ skin-flips.txt
 __pycache__/
 *.py[cod]
 # The mode's whole asset tree rides git; dev.sh refreshes the regenerable parts from the local XRSpades checkout every run.
+# Demo recordings (contain player names and chat; never commit)
+*.demo
+demos/
+
+# Local reference clone of the demo spec repo
+tmp/
