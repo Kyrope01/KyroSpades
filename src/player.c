@@ -49,6 +49,7 @@
 #include "damagenumbers.h"
 #include "lighting.h"
 #include "flashlight_ext.h"
+#include "smoke_ext.h"
 #include "smoke_ext_outfits.h"
 #include "smoke_ext_store.h"
 #include <math.h>

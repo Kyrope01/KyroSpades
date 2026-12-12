@@ -5772,6 +5772,9 @@ print('Rocket round pins passed')
 # heard once - and the fifty stands the whole defence, in the hand and on
 # the wire the same.
 player_c59 = (root / 'src/player.c').read_text()
+# the store's own word is spoken in smoke_ext.h, not the store's own
+# head - the build refused the gate until the file was let in
+assert player_c59.count('#include "smoke_ext.h"') == 1
 assert player_c59.count('if(!smoke_ext_store() && local_player_blocks)') == 1
 assert player_c59.count('local_player_blocks--;') == 1
 assert 'the tower spends no block' in player_c59
