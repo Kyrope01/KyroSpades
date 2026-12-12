@@ -4407,6 +4407,20 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                                         local_player_grenades = max(local_player_grenades - 1, 0);
                                         struct PacketGrenade g;
                                         g.player_id = local_player_id;
+                                        /* The RPG's own round speaks another word
+                                           on the wire: a fuse below zero, the
+                                           direction alone in the velocity - the
+                                           dress the store sold decides which
+                                           throw leaves the tube */
+                                        if(smoke_ext_store_tier(4) >= 1) {
+                                                g.fuse_length = -1.0F;
+                                                g.x = players[local_player_id].pos.x;
+                                                g.y = players[local_player_id].pos.z;
+                                                g.z = 63.0F - players[local_player_id].pos.y;
+                                                g.vx = players[local_player_id].orientation.x;
+                                                g.vy = players[local_player_id].orientation.z;
+                                                g.vz = -players[local_player_id].orientation.y;
+                                        } else {
                                         g.fuse_length
                                                 = max(3.0F - (window_time() - players[local_player_id].input.buttons.lmb_start), 0.0F);
                                         g.x = players[local_player_id].pos.x;
@@ -4421,6 +4435,7 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                                         g.vz = (g.fuse_length == 0.0F) ?
                                                 0.0F :
                                                 (-players[local_player_id].orientation.y - players[local_player_id].physics.velocity.y);
+                                        }
                                         network_send(PACKET_GRENADE_ID, &g, sizeof(g));
                                         read_PacketGrenade(&g, sizeof(g)); // server won't loop packet back
                                         players[local_player_id].item_showup = window_time();

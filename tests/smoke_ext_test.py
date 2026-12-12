@@ -2738,7 +2738,7 @@ assert 'unsigned char head;' in grenade_h2
 grenade_c2 = (root / 'src/grenade.c').read_text()
 assert 'TowerDefense/kv6/Player/ZombieSpitter/Grenade.kv6' in grenade_c2
 assert 'TowerDefense/kv6/Boss/Head.kv6' in grenade_c2
-assert grenade_c2.count('kv6_reload(&grenade_') == 2
+assert grenade_c2.count('kv6_reload(&grenade_') == 3
 assert ', 0.1F);' in grenade_c2
 assert 'if(g->acid)' in grenade_c2
 assert 'return &model_grenade;' in grenade_c2
@@ -4747,7 +4747,7 @@ assert td_c40.count('td_core_column_cell(nx, ny, nz)') == 1
 assert td_c40.count('libvxl_map_setair(&td_world, nx, ny, nz);') == 1
 assert td_c40.count('static void td_nade_book(int seat, const unsigned char* data, size_t len) {') == 1
 assert td_c40.count('if(fuse < 0.0f)') == 1
-assert td_c40.count('--td_player_grenades;') == 1
+assert td_c40.count('--td_player_grenades;') == 2
 assert td_c40.count('fuse = TD_NADE_MAX_FUSE') == 1
 assert td_c40.count('td_thrown_nades[best].at = td_world_time + (double)fuse;') == 1
 assert td_c40.count('static void td_nade_tick(double now) {') == 1
@@ -5692,3 +5692,75 @@ _fire = td_c57[td_c57.index("the ball's own read, on the gun's own clock"):
 assert 'td_hurt_zombie' not in _fire
 
 print('Walker hit word pins passed')
+
+td_c58 = (root / 'src/td_server.c').read_text()
+# the rocket's own numbers, read straight off the wire's contract
+assert td_c58.count('#define TD_NADE_ROCKET_SPEED 60.0f') == 1
+assert td_c58.count('#define TD_NADE_ROCKET_GRAVITY 0.138f') == 1
+assert td_c58.count('#define TD_NADE_ROCKET_RANGE 300.0f') == 1
+assert td_c58.count('#define TD_NADE_ROCKET_SCALE 1.5f') == 1
+assert td_c58.count('#define TD_NADE_ROCKET_REACH 0.5f') == 1
+# the slot keeps the round's own name
+assert td_c58.count('\tint rocket;') == 1
+# the flight read whole at the release, before the booking that owes it
+assert td_c58.count('static void td_nade_rocket_impact(') == 1
+assert td_c58.index('static void td_nade_rocket_impact(') \
+    < td_c58.index('static void td_nade_book(')
+assert td_c58.count('td_nade_rocket_impact(pos, dir, at_pos, &at_t);') == 1
+# the dress must be bought before the word is honoured, host and seat
+assert td_c58.count('if(td_store_level[rpg] < 1 || td_player_grenades <= 0)') == 1
+assert td_c58.count('|| td_seat_store_level[seat][rpg] < 1)') == 1
+assert td_c58.count('td_thrown_nades[slot].rocket = 1;') == 1
+# the grenade's own booking clears the round's name
+assert td_c58.count('td_thrown_nades[best].rocket = 0;') == 1
+# the silent refusal of the fuse below zero is gone: the word is spoken
+assert 'no dress the store sells speaks it here' not in td_c58
+# the blast learned the rocket's narrower word; the boss keeps its own
+assert td_c58.count('static float td_blast_at(') == 1
+assert td_c58.count('return td_blast_at(blast, who, scale, 1.0f);') == 1
+assert td_c58.index('static float td_blast_at(') \
+    < td_c58.index('static float td_boss_blast(')
+assert td_c58.count('td_blast_at(pos, who, scale, reach_scale)') == 3
+assert td_c58.count('td_blast_at(pos, b->pos, scale, reach_scale)') == 1
+assert td_c58.count('const float scale = g->rocket ? TD_NADE_ROCKET_SCALE : 1.0f;') == 1
+assert td_c58.count('const float reach_scale = g->rocket ? TD_NADE_ROCKET_REACH : 1.0f;') == 1
+# the pocket: the grenade's own cube grown into a rounded one
+assert td_c58.count('const float crater = scale * sqrtf(3.0f);') == 1
+assert td_c58.count('const int span = (int)crater;') == 1
+assert td_c58.count('for(dx = -span; dx <= span; ++dx)') == 1
+assert td_c58.count('> crater * crater)') == 1
+
+hud_c58 = (root / 'src/hud.c').read_text()
+assert hud_c58.count('smoke_ext_store_tier(4) >= 1') == 1
+assert hud_c58.count('g.fuse_length = -1.0F;') == 1
+
+main_c58 = (root / 'src/main.c').read_text()
+assert main_c58.count('smoke_ext_store_tier(4) >= 1') == 1
+assert main_c58.count('g.fuse_length = -1.0F;') == 1
+assert main_c58.count('#include "smoke_ext_store.h"') == 1
+
+net_c58 = (root / 'src/network.c').read_text()
+# the validation no longer refuses the rocket's own word
+assert 'p->fuse_length < 0.0F ||' not in net_c58
+assert net_c58.count('if(p->fuse_length < 0.0F && !grenade.acid) {') == 1
+assert net_c58.count('grenade.fuse_length = GRENADE_ROCKET_RANGE / GRENADE_ROCKET_SPEED;') == 1
+
+grenade_h58 = (root / 'src/grenade.h').read_text()
+assert grenade_h58.count('unsigned char rocket;') == 1
+assert grenade_h58.count('#define GRENADE_ROCKET_SPEED 60.0F') == 1
+assert grenade_h58.count('#define GRENADE_ROCKET_GRAVITY 0.138F') == 1
+assert grenade_h58.count('#define GRENADE_ROCKET_RANGE 300.0F') == 1
+
+grenade_c58 = (root / 'src/grenade.c').read_text()
+assert grenade_c58.count('static int grenade_rocket_move(') == 1
+assert grenade_c58.count('static int grenade_rocket_ball_met(') == 1
+assert grenade_c58.index('static int grenade_rocket_ball_met(') \
+    < grenade_c58.index('static int grenade_move(')
+assert grenade_c58.count('if(g->rocket)\n\t\treturn grenade_rocket_move(g, dt);') == 1
+assert grenade_c58.count('burst = grenade_rocket_move(g, dt) != 0;') == 1
+assert grenade_c58.count('particle_create_smoke(0x505050, g->pos.x, g->pos.y,') == 1
+assert grenade_c58.count('if(!g->rocket') == 1
+assert grenade_c58.count('GrenadeRPG/Rocket.kv6') == 1
+assert grenade_c58.count('if(g->rocket && grenade_rocket_model.voxels)') == 1
+
+print('Rocket round pins passed')

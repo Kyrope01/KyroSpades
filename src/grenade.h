@@ -27,12 +27,20 @@
    pool; the head flies a boomer's head and bursts as a grenade. */
 #define GRENADE_THROWER_BOSS_BOLT 254
 #define GRENADE_THROWER_BOSS_HEAD 255
+/* The RPG's own round, the word the wire speaks with a fuse below
+   zero: a straight cruise a block a tick, a light bow to the pull,
+   and a burst of air at the range's own end when nothing stands in
+   the way. */
+#define GRENADE_ROCKET_SPEED 60.0F
+#define GRENADE_ROCKET_GRAVITY 0.138F
+#define GRENADE_ROCKET_RANGE 300.0F
 
 struct Grenade {
 	unsigned char team;
 	unsigned char owner_id; /* player who threw it; used for grenade damage-number attribution */
 	unsigned char acid; /* a spitter's or the boss's bolt: a pool, not a crater */
 	unsigned char head; /* the boss's fury throw: a boomer's head that bursts */
+	unsigned char rocket; /* the RPG's round: straight, no bounce, no fuse */
 	float fuse_length;
 	float created;
 	struct Position pos;

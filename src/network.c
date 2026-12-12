@@ -1135,7 +1135,7 @@ void read_PacketGrenade(void* data, int len) {
                 return;
         /* Simulation casts positions to int and integrates velocity. Reject
            nonfinite and wildly unreasonable values before they reach it. */
-        if(!isfinite(p->fuse_length) || p->fuse_length < 0.0F || p->fuse_length > 60.0F ||
+        if(!isfinite(p->fuse_length) || p->fuse_length > 60.0F ||
            !isfinite(p->x) || !isfinite(p->y) || !isfinite(p->z) ||
            !isfinite(p->vx) || !isfinite(p->vy) || !isfinite(p->vz) ||
            fabsf(p->x) > 1000000.0F || fabsf(p->y) > 1000000.0F || fabsf(p->z) > 1000000.0F ||
@@ -1166,6 +1166,26 @@ void read_PacketGrenade(void* data, int len) {
                 grenade.team = TEAM_2;
         } else if(player_team_is_zombie(grenade.team)) {
                 grenade.acid = 1;
+        }
+        /* The RPG's own round: the fuse below zero is its word, and
+           the velocity the direction alone. The flight is the
+           entity's own straight cruise - a block a tick, a light bow
+           - and the fuse it keeps is the range's own span, the burst
+           of air at the end of the road when nothing stood in it. */
+        if(p->fuse_length < 0.0F && !grenade.acid) {
+                float vlen = sqrtf(grenade.velocity.x * grenade.velocity.x
+                                  + grenade.velocity.y * grenade.velocity.y
+                                  + grenade.velocity.z * grenade.velocity.z);
+                grenade.rocket = 1;
+                grenade.fuse_length = GRENADE_ROCKET_RANGE / GRENADE_ROCKET_SPEED;
+                if(vlen > 0.0001F) {
+                        grenade.velocity.x = grenade.velocity.x / vlen
+                                             * (GRENADE_ROCKET_SPEED / 32.0F);
+                        grenade.velocity.y = grenade.velocity.y / vlen
+                                             * (GRENADE_ROCKET_SPEED / 32.0F);
+                        grenade.velocity.z = grenade.velocity.z / vlen
+                                             * (GRENADE_ROCKET_SPEED / 32.0F);
+                }
         }
         grenade_add(&grenade);
 }

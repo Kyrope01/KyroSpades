@@ -5058,6 +5058,15 @@ static void td_turret_tick(double now) {
 #define TD_NADE_BOUNCE 0.36f
 #define TD_NADE_THROW_NEAR 10.0f
 #define TD_NADE_IN_FLIGHT 16
+/* the RPG's own round, the word the wire speaks with a fuse below
+   zero: a straight cruise a block a tick, a light bow to the pull,
+   a burst of air at the range's own end - and a burst that pays one
+   and a half the grenade's toll inside half its reach */
+#define TD_NADE_ROCKET_SPEED 60.0f
+#define TD_NADE_ROCKET_GRAVITY 0.138f
+#define TD_NADE_ROCKET_RANGE 300.0f
+#define TD_NADE_ROCKET_SCALE 1.5f
+#define TD_NADE_ROCKET_REACH 0.5f
 /* the hunt's own name for a gun: above every seat, so a turret's
    heat is never a defender's own */
 #define TD_BOSS_TURRET_TARGET_BASE 1000
@@ -5167,6 +5176,7 @@ static td_head_spit td_head_spits[TD_BOSS_HEAD_SPITS];
 typedef struct {
 	int used;
 	int seat;
+	int rocket;
 	float pos[3];
 	double at;
 } td_thrown_nade;
@@ -6383,11 +6393,12 @@ static int td_boss_can_see(const float* a, const float* b) {
 /* The blast's own damage, the grenade's own bell: a box of reach
    tested before anything else, a wall between stopping all of it,
    and the fall alone with the distance. */
-static float td_boss_blast(const float* blast, const float* who, float scale) {
+static float td_blast_at(const float* blast, const float* who, float scale,
+                        float reach_scale) {
 	const float dx = who[0] - blast[0];
 	const float dy = who[1] - blast[1];
 	const float dz = who[2] - blast[2];
-	const float cutoff = TD_BOSS_BLAST_CUTOFF * scale;
+	const float cutoff = TD_BOSS_BLAST_CUTOFF * scale * reach_scale;
 	if(fabsf(dx) >= cutoff || fabsf(dy) >= cutoff || fabsf(dz) >= cutoff)
 		return 0.0f;
 	if(!td_boss_can_see(blast, who))
@@ -6398,6 +6409,12 @@ static float td_boss_blast(const float* blast, const float* who, float scale) {
 			return 100.0f;
 		return TD_BOSS_BLAST_K * scale / v;
 	}
+}
+
+/* the burst the whole room shares, the grenade's own reach held
+   whole; the rocket's narrower word is spoken where the round pays */
+static float td_boss_blast(const float* blast, const float* who, float scale) {
+	return td_blast_at(blast, who, scale, 1.0f);
 }
 
 /* The burst's own bite on one body, the fall alone credited on the
@@ -7379,6 +7396,74 @@ static void td_nade_simulate(const float* from, const float* vel,
 	out[2] = p[2];
 }
 
+/* The RPG's own flight, read whole at the release: no fuse, no
+   bounce - a straight cruise a block a tick with a light bow to
+   the pull, the first solid cell it enters the place it goes off,
+   sitting where it was at the top of that tick, and a burst of
+   air at the range's own end when nothing stands in the way. The
+   ball's own hide is read before the map, tick by tick, the same
+   order the word on the wire reads it. */
+static void td_nade_rocket_impact(const float* from, const float* dir,
+                                  float* out_pos, double* out_t) {
+	const float speed_v = TD_NADE_ROCKET_SPEED / TD_BOSS_NADE_UNITS;
+	const float gravity_v = TD_NADE_ROCKET_GRAVITY / TD_BOSS_NADE_UNITS;
+	const float f = TD_BOSS_NADE_TICK * TD_BOSS_NADE_UNITS;
+	float p[3], v[3];
+	float t = 0.0f;
+	float traveled = 0.0f;
+	int guard;
+	p[0] = from[0];
+	p[1] = from[1];
+	p[2] = from[2];
+	v[0] = dir[0] * speed_v;
+	v[1] = dir[1] * speed_v;
+	v[2] = dir[2] * speed_v;
+	for(guard = 0; guard < 512; ++guard) {
+		float fpos[3];
+		float nx, ny, nz;
+		t += TD_BOSS_NADE_TICK;
+		v[2] += gravity_v * TD_BOSS_NADE_TICK;
+		fpos[0] = p[0];
+		fpos[1] = p[1];
+		fpos[2] = p[2];
+		p[0] += v[0] * f;
+		p[1] += v[1] * f;
+		p[2] += v[2] * f;
+		traveled += TD_NADE_ROCKET_SPEED * TD_BOSS_NADE_TICK;
+		{
+			const float tb = td_nade_ball_hit(fpos, p, &nx, &ny,
+			                               &nz);
+			if(tb >= 0.0f) {
+				out_pos[0] = fpos[0] + (p[0] - fpos[0]) * tb;
+				out_pos[1] = fpos[1] + (p[1] - fpos[1]) * tb;
+				out_pos[2] = fpos[2] + (p[2] - fpos[2]) * tb;
+				*out_t = (double)t;
+				return;
+			}
+		}
+		if(!td_nade_clip((int)floorf(p[0]), (int)floorf(p[1]),
+		                 (int)floorf(p[2]))) {
+			if(traveled >= TD_NADE_ROCKET_RANGE) {
+				out_pos[0] = p[0];
+				out_pos[1] = p[1];
+				out_pos[2] = p[2];
+				*out_t = (double)t;
+				return;
+			}
+			continue;
+		}
+		out_pos[0] = fpos[0];
+		out_pos[1] = fpos[1];
+		out_pos[2] = fpos[2];
+		*out_t = (double)t;
+		return;
+	}
+	out_pos[0] = p[0];
+	out_pos[1] = p[1];
+	out_pos[2] = p[2];
+	*out_t = (double)t;
+}
+
 /* The burst the server owes the throw: the people the blast reaches
    pay the grenade's own toll - and a fellow defender never does, for
    every defender stands on the thrower's own team, so the toll reads
@@ -7392,6 +7477,17 @@ static void td_nade_explode(const td_thrown_nade* g) {
 	const int y = (int)floorf(pos[1]);
 	const int z = (int)floorf(pos[2]);
 	int k, dx, dy, dz;
+	/* the rocket's burst pays one and a half times the grenade's -
+	   the hurt on the people and the bite in the blocks both - and
+	   lands it inside half the reach, so no round fired thirty
+	   blocks off reaches back to eat its own thrower */
+	const float scale = g->rocket ? TD_NADE_ROCKET_SCALE : 1.0f;
+	const float reach_scale = g->rocket ? TD_NADE_ROCKET_REACH : 1.0f;
+	/* the pocket it digs: the grenade's own cube grown by the
+	   rocket's one and a half into a rounded one, the cells out to
+	   one and a half times the cube's own corner */
+	const float crater = scale * sqrtf(3.0f);
+	const int span = (int)crater;
 	if(!td_world_valid || x < 0 || x >= td_world_w || y < 0 || y >= td_world_h
 	   || z < 0 || z >= td_world_d)
 		return;
@@ -7399,7 +7495,7 @@ static void td_nade_explode(const td_thrown_nade* g) {
 		if(td_player.spawned && td_player.alive) {
 			const float who[3] = { td_player.body.pos.x, td_player.body.pos.y,
 			                       td_player.body.pos.z + 2.25f };
-			const int dmg = (int)td_boss_blast(pos, who, 1.0f);
+			const int dmg = (int)td_blast_at(pos, who, scale, reach_scale);
 			if(dmg > 0)
 				td_set_player_hp(td_player.hp - dmg, TD_KILL_GRENADE,
 				                 pos[0], pos[1], pos[2]);
@@ -7408,7 +7504,7 @@ static void td_nade_explode(const td_thrown_nade* g) {
 	          && td_seat_pos_known[g->seat]) {
 		const float who[3] = { td_seat_pos[g->seat][0], td_seat_pos[g->seat][1],
 		                       td_seat_pos[g->seat][2] + 2.25f };
-		const int dmg = (int)td_boss_blast(pos, who, 1.0f);
+		const int dmg = (int)td_blast_at(pos, who, scale, reach_scale);
 		if(dmg > 0) {
 			td_seat_hp[g->seat] -= dmg;
 			if(td_seat_hp[g->seat] <= 0) {
@@ -7440,7 +7536,7 @@ static void td_nade_explode(const td_thrown_nade* g) {
 		who[0] = z->body.pos.x;
 		who[1] = z->body.pos.y;
 		who[2] = z->body.pos.z + 2.25f;
-		dmg = (int)td_boss_blast(pos, who, 1.0f);
+		dmg = (int)td_blast_at(pos, who, scale, reach_scale);
 		if(dmg <= 0)
 			continue;
 		td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE);
@@ -7450,16 +7546,19 @@ static void td_nade_explode(const td_thrown_nade* g) {
 		int dmg;
 		if(!b->used || !b->alive)
 			continue;
-		dmg = (int)td_boss_blast(pos, b->pos, 1.0f);
+		dmg = (int)td_blast_at(pos, b->pos, scale, reach_scale);
 		if(dmg <= 0)
 			continue;
 		td_boss_hurt(b, dmg, pos, g->seat);
 		td_boss_damage_send(g->seat, b, dmg, pos);
 	}
-	for(dx = -1; dx <= 1; ++dx)
-		for(dy = -1; dy <= 1; ++dy)
-			for(dz = -1; dz <= 1; ++dz) {
+	for(dx = -span; dx <= span; ++dx)
+		for(dy = -span; dy <= span; ++dy)
+			for(dz = -span; dz <= span; ++dz) {
 				const int nx = x + dx, ny = y + dy, nz = z + dz;
+				if((float)(dx * dx + dy * dy + dz * dz)
+				   > crater * crater)
+					continue;
 				if(nx < 0 || nx >= td_world_w || ny < 0 || ny >= td_world_h
 				   || nz < 0)
 					continue;
@@ -7510,10 +7609,81 @@ static void td_nade_book(int seat, const unsigned char* data, size_t len) {
 	   || !isfinite(pos[2]) || !isfinite(vel[0]) || !isfinite(vel[1])
 	   || !isfinite(vel[2]))
 		return;
-	/* a fuse below zero is the rocket's own word, and no dress the
-	   store sells speaks it here */
-	if(fuse < 0.0f)
+	/* a fuse below zero is the wire's word for the RPG's own round:
+	   the dress must be bought before the word is honoured, the
+	   pouch pays its hand, and the flight is known the moment it
+	   leaves the tube - straight, a block a tick - so the burst is
+	   booked now, the same word every client's own flight says */
+	if(fuse < 0.0f) {
+		const int rpg = td_store_find("rpg", 3);
+		float dir[3], at_pos[3];
+		double oldest = 0.0, at_t = 0.0;
+		float len;
+		int slot = -1;
+		int k;
+		if(rpg < 0)
+			return;
+		if(seat == 0) {
+			if(td_store_level[rpg] < 1 || td_player_grenades <= 0)
+				return;
+			--td_player_grenades;
+			if((pos[0] - td_player.body.pos.x)
+			       * (pos[0] - td_player.body.pos.x)
+			   + (pos[1] - td_player.body.pos.y)
+			         * (pos[1] - td_player.body.pos.y)
+			   + (pos[2] - td_player.body.pos.z)
+			         * (pos[2] - td_player.body.pos.z)
+			   > TD_NADE_THROW_NEAR * TD_NADE_THROW_NEAR) {
+				pos[0] = td_player.body.pos.x;
+				pos[1] = td_player.body.pos.y;
+				pos[2] = td_player.body.pos.z;
+			}
+		} else {
+			if(!td_seats[seat] || !td_seat_alive[seat]
+			   || !td_seat_pos_known[seat]
+			   || td_seat_store_level[seat][rpg] < 1)
+				return;
+			if((pos[0] - td_seat_pos[seat][0])
+			       * (pos[0] - td_seat_pos[seat][0])
+			   + (pos[1] - td_seat_pos[seat][1])
+			         * (pos[1] - td_seat_pos[seat][1])
+			   + (pos[2] - td_seat_pos[seat][2])
+			         * (pos[2] - td_seat_pos[seat][2])
+			   > TD_NADE_THROW_NEAR * TD_NADE_THROW_NEAR) {
+				pos[0] = td_seat_pos[seat][0];
+				pos[1] = td_seat_pos[seat][1];
+				pos[2] = td_seat_pos[seat][2];
+			}
+		}
+		len = sqrtf(vel[0] * vel[0] + vel[1] * vel[1]
+		            + vel[2] * vel[2]);
+		if(len < 0.01f)
+			return;
+		dir[0] = vel[0] / len;
+		dir[1] = vel[1] / len;
+		dir[2] = vel[2] / len;
+		td_nade_rocket_impact(pos, dir, at_pos, &at_t);
+		for(k = 0; k < TD_NADE_IN_FLIGHT; ++k) {
+			if(!td_thrown_nades[k].used) {
+				slot = k;
+				break;
+			}
+			if(slot < 0 || td_thrown_nades[k].at < oldest) {
+				oldest = td_thrown_nades[k].at;
+				slot = k;
+			}
+		}
+		if(slot < 0)
+			return;
+		td_thrown_nades[slot].used = 1;
+		td_thrown_nades[slot].seat = seat;
+		td_thrown_nades[slot].rocket = 1;
+		td_thrown_nades[slot].pos[0] = at_pos[0];
+		td_thrown_nades[slot].pos[1] = at_pos[1];
+		td_thrown_nades[slot].pos[2] = at_pos[2];
+		td_thrown_nades[slot].at = td_world_time + at_t;
 		return;
+	}
 	if(seat == 0) {
 		const float l = sqrtf((vel[0] - td_player.body.vel.x)
 		                      * (vel[0] - td_player.body.vel.x)
@@ -7569,6 +7739,7 @@ static void td_nade_book(int seat, const unsigned char* data, size_t len) {
 		return;
 	td_thrown_nades[best].used = 1;
 	td_thrown_nades[best].seat = seat;
+	td_thrown_nades[best].rocket = 0;
 	td_thrown_nades[best].pos[0] = landing[0];
 	td_thrown_nades[best].pos[1] = landing[1];
 	td_thrown_nades[best].pos[2] = landing[2];

@@ -35,6 +35,7 @@
 #include "camera.h"
 #include "cameracontroller.h"
 #include "lighting.h"
+#include "smoke_ext.h"
 
 struct entity_system grenades;
 
@@ -42,7 +43,8 @@ struct entity_system grenades;
    boss's thrown head, loaded once from the mode's tree at the scale
    the player parts wear. A face the folder does not ship falls back
    to the stock grenade's own shape. */
-static struct kv6_t grenade_acid_model, grenade_head_model;
+static struct kv6_t grenade_acid_model, grenade_head_model,
+                   grenade_rocket_model;
 static bool grenade_models_tried = false;
 
 /* The spit's own splash: the set's impact sample, loaded once. A
@@ -56,9 +58,14 @@ static struct kv6_t* grenade_face(const struct Grenade* g) {
 		grenade_models_tried = true;
 		kv6_reload(&grenade_acid_model, "TowerDefense/kv6/Player/ZombieSpitter/Grenade.kv6", 0.1F);
 		kv6_reload(&grenade_head_model, "TowerDefense/kv6/Boss/Head.kv6", 0.1F);
+		kv6_reload(&grenade_rocket_model,
+		           "TowerDefense/kv6/WeaponMods/GrenadeRPG/Rocket.kv6",
+		           0.1F);
 	}
 	if(g->head && grenade_head_model.voxels)
 		return &grenade_head_model;
+	if(g->rocket && grenade_rocket_model.voxels)
+		return &grenade_rocket_model;
 	if(g->acid && grenade_acid_model.voxels)
 		return &grenade_acid_model;
 	return &model_grenade;
@@ -103,7 +110,82 @@ static int grenade_clipworld(int x, int y, int z) {
 	return !map_isair((int)x, (map_size_y - 1) - sz, (int)y);
 }
 
+/* The ball's own hide in the round's way, read on the wire's own
+   word: the first skin the step crosses, the same bet the server's
+   booking took at the release. The centres stand in wire blocks,
+   the same axes the move below works in once its swizzle is done. */
+static int grenade_rocket_ball_met(const struct Position* from,
+                                   const struct Position* to) {
+	const int count = smoke_ext_boss_count();
+	const float dx = to->x - from->x, dy = to->y - from->y,
+	            dz = to->z - from->z;
+	const float len2 = dx * dx + dy * dy + dz * dz;
+	int k;
+	for(k = 0; k < count; ++k) {
+		const struct smoke_boss* b = smoke_ext_boss_get(k);
+		const float ox = b->x - from->x, oy = b->y - from->y,
+		            oz = b->z - from->z;
+		const float oc2 = ox * ox + oy * oy + oz * oz;
+		float proj, miss2, disc;
+		if(oc2 <= 7.84F) /* 2.8F squared: the ball's own hide */
+			return 1;
+		if(len2 < 1e-12F)
+			continue;
+		proj = ox * dx + oy * dy + oz * dz;
+		if(proj <= 0.0F)
+			continue; /* the centre behind the step's start */
+		miss2 = oc2 - proj * proj / len2;
+		disc = 7.84F - miss2;
+		if(disc < 0.0F)
+			continue; /* the step passes it by */
+		if((proj - sqrtf(disc * len2)) / len2 <= 1.0F)
+			return 1;
+	}
+	return 0;
+}
+
+/* The RPG's own flight, the client's own read of the same word the
+   server booked: a straight cruise a block a tick with a light bow
+   to the pull, no bounce, the first solid cell entered the place
+   it goes off - the move undone, the burst left to the fuse - and
+   the ball's hide read before the map, the same order the booking
+   reads it. */
+static int grenade_rocket_move(struct Grenade* g, float dt) {
+	struct Position fpos;
+	float tmp;
+	int met = 0;
+	tmp = g->pos.z;
+	g->pos.z = 63.0F - g->pos.y;
+	g->pos.y = tmp;
+	tmp = g->velocity.z;
+	g->velocity.z = -g->velocity.y;
+	g->velocity.y = tmp;
+	fpos = g->pos;
+	g->velocity.z += (GRENADE_ROCKET_GRAVITY / 32.0F) * dt;
+	g->pos.x += g->velocity.x * dt * 32.0F;
+	g->pos.y += g->velocity.y * dt * 32.0F;
+	g->pos.z += g->velocity.z * dt * 32.0F;
+	if(grenade_rocket_ball_met(&fpos, &g->pos)) {
+		g->pos = fpos;
+		met = 1;
+	} else if(grenade_clipworld((int)floorf(g->pos.x),
+	                            (int)floorf(g->pos.y),
+	                            (int)floorf(g->pos.z))) {
+		g->pos = fpos;
+		met = 1;
+	}
+	tmp = g->pos.y;
+	g->pos.y = 63.0F - g->pos.z;
+	g->pos.z = tmp;
+	tmp = g->velocity.y;
+	g->velocity.y = -g->velocity.z;
+	g->velocity.z = tmp;
+	return met;
+}
+
 static int grenade_move(struct Grenade* g, float dt) {
+	if(g->rocket)
+		return grenade_rocket_move(g, dt);
 	float tmp;
 	tmp = g->pos.z;
 	g->pos.z = 63.0F - g->pos.y;
@@ -182,7 +264,11 @@ bool grenade_render_single(void* obj, void* user) {
 	matrix_push(matrix_model);
 	matrix_translate(matrix_model, rx,
 					 ry + (face->zpiv + face->zsiz * 2) * face->scale, rz);
-	if(fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F || fabs(g->velocity.z) > 0.05F)
+	/* the round keeps its own nose to the wind: no spin on the
+	   rocket, the grenade's tumble alone */
+	if(!g->rocket
+	   && (fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F
+	       || fabs(g->velocity.z) > 0.05F))
 		matrix_rotate(matrix_model, -window_time() * 720.0F, -g->velocity.z, 0.0F, g->velocity.x);
 	matrix_upload();
 
@@ -205,7 +291,23 @@ bool grenade_update_single(void* obj, void* user) {
 	   fixed 60 Hz physics tick) */
 	g->prev_pos = g->pos;
 
-	if(window_time() - g->created > g->fuse_length) {
+	bool burst = window_time() - g->created > g->fuse_length;
+	if(g->rocket) {
+		/* the RPG's own round: no fuse burns on the way, the
+		   landing is met in flight - the first solid cell or the
+		   ball's own hide - and the fuse it keeps is only the
+		   range's own span, the burst of air at the end of the
+		   road when nothing stood in it */
+		if(!burst)
+			burst = grenade_rocket_move(g, dt) != 0;
+		if(!burst)
+			particle_create_smoke(0x505050, g->pos.x, g->pos.y,
+			                      g->pos.z, 0.5F, 1);
+	} else if(!burst && grenade_move(g, dt) == 2) {
+		sound_create(SOUND_WORLD, &sound_grenade_bounce, g->pos.x,
+		             g->pos.y, g->pos.z);
+	}
+	if(burst) {
 		/* The acid lands as a pool, never a crater: no burst, no
 		   flash - the wire paints the ground and its beds of vapour
 		   on its own. The spit lands quiet, except the impact sound
@@ -288,12 +390,9 @@ bool grenade_update_single(void* obj, void* user) {
 		}
 
 		return true;
-	} else {
-		if(grenade_move(g, dt) == 2)
-			sound_create(SOUND_WORLD, &sound_grenade_bounce, g->pos.x, g->pos.y, g->pos.z);
-
-		return false;
 	}
+
+	return false;
 }
 
 void grenade_update(float dt) {

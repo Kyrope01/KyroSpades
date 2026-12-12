@@ -67,6 +67,7 @@
 #include "flashlight_ext.h"
 #include "glowing_blocks.h"
 #include "smoke_ext.h"
+#include "smoke_ext_store.h"
 #include "shadow.h"
 #include "water.h"
 #include "postprocess.h"
@@ -1255,7 +1256,15 @@ void display() {
                                         g.x = players[local_player_id].pos.x;
                                         g.y = players[local_player_id].pos.z;
                                         g.z = 63.0F - players[local_player_id].pos.y;
-                                        g.fuse_length = g.vx = g.vy = g.vz = 0.0F;
+                                        /* the pin's own clock speaks the rocket's
+                                           word too, when the dress is bought */
+                                        if(smoke_ext_store_tier(4) >= 1) {
+                                            g.fuse_length = -1.0F;
+                                            g.vx = players[local_player_id].orientation.x;
+                                            g.vy = players[local_player_id].orientation.z;
+                                            g.vz = -players[local_player_id].orientation.y;
+                                        } else
+                                            g.fuse_length = g.vx = g.vy = g.vz = 0.0F;
                                         network_send(PACKET_GRENADE_ID, &g, sizeof(g));
                                         read_PacketGrenade(&g, sizeof(g));
                                         players[local_player_id].input.buttons.lmb_start = window_time();
