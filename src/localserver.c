@@ -43,6 +43,7 @@ const char* localserver_error(void) { return "This build has no local server"; }
 #include <time.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -50,7 +51,9 @@ const char* localserver_error(void) { return "This build has no local server"; }
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <SDL.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <ngnet/p2p.h>
 
 #include "file.h"
@@ -83,16 +86,39 @@ static void ls_fail(const char* why) {
 	log_error("Local server: %s", why);
 }
 
+/* the folder the running client was started from, without SDL: the game also
+   builds against GLFW, where SDL.h is not even on the include path */
+static void ls_executable_dir(char* out, size_t out_size) {
+	out[0] = 0;
+#ifdef __APPLE__
+	uint32_t size = (uint32_t)out_size;
+	if(_NSGetExecutablePath(out, &size) != 0)
+		out[0] = 0;
+#elif defined(__linux__)
+	ssize_t length = readlink("/proc/self/exe", out, out_size - 1);
+	if(length > 0)
+		out[length] = 0;
+	else
+		out[0] = 0;
+#endif
+	if(!out[0])
+		return;
+	char* slash = strrchr(out, '/');
+	if(slash)
+		*slash = 0;
+	else
+		out[0] = 0;
+}
+
 /* the server folder: <dir>/server/ngspades-server with its Resources/ beside it */
 static bool ls_find(void) {
 	char candidates[2][1024];
 	int count = 0;
 	snprintf(candidates[count++], sizeof candidates[0], "server");
-	char* base = SDL_GetBasePath();
-	if(base) {
-		snprintf(candidates[count++], sizeof candidates[0], "%sserver", base);
-		SDL_free(base);
-	}
+	char exe_dir[1024];
+	ls_executable_dir(exe_dir, sizeof exe_dir);
+	if(exe_dir[0])
+		snprintf(candidates[count++], sizeof candidates[0], "%s/server", exe_dir);
 	for(int i = 0; i < count; i++) {
 		char binary[1100];
 		snprintf(binary, sizeof binary, "%s/ngspades-server", candidates[i]);
