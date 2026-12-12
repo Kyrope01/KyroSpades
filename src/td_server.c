@@ -495,7 +495,8 @@ typedef struct {
 	double next_spit;  /* the spitter's clock: when its next breath may leave */
 	int spit_warned;   /* the plume lit for the spit about to fly */
 	float spit_off;    /* how far the last breath fell from its aim */
-	int hunts;         /* the leaper drawn a hunter of the living at its door */
+	int hunts;         /* the hunter's own flag: the spitter at its door,
+	                      the leaper by the roll the spawner draws */
 	int leap_stage;    /* the leap's leg: 0 the ground, 1 the perch flight,
 	                      2 the coil, 3 the pounce */
 	double leap_until; /* when the leg it stands on ends */
@@ -2210,6 +2211,11 @@ static void td_spawn_zombie(const td_horde_spawn_at* at, int special,
 		z->hunts = (int)(td_rng() % 100u) < TD_LEAPER_HUNT_CHANCE ? 1 : 0;
 		z->leap_ready = td_world_time + 2.0;
 	}
+	/* The spitter hunts from the door itself: no roll holds its
+	   stand back, for a hunt with no other name to it still owes
+	   the hunt a name - its press begins with its own vote. */
+	if(special == TD_SPECIAL_SPITTER)
+		z->hunts = 1;
 	z->spawn_corner = at->corner >= 0 ? at->corner : -1;
 	if(z->spawn_corner >= 0 && z->spawn_corner < TD_H_SITES) {
 		if(td_pack_tail[z->spawn_corner] >= 0) {
