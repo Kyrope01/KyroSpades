@@ -33,6 +33,7 @@
 #include "bloodmarks.h"
 #include "damagenumbers.h"
 #include "lighting.h"
+#include "smoke_ext_store.h"
 
 float weapon_reload_start, weapon_last_shot;
 unsigned char weapon_reload_inprogress = 0;
@@ -49,6 +50,21 @@ static void weapon_muzzle_light(struct Player* player) {
 }
 
 void weapon_update() {
+	/* The store's word on tiers: a rung bought mid-fight re-dresses
+	   the gun, and the magazine owes the new rung its own numbers, not
+	   the ones the last spawn left standing (the first spawn included:
+	   the M14's five, not the stock rifle's ten). The watch fires once
+	   per change, so a world the store never stood in keeps the stock
+	   table untouched. */
+	static int weapon_tier_last = -1;
+	const int weapon_tier = smoke_ext_store_tier(players[local_player_id].weapon);
+	if(weapon_tier != weapon_tier_last) {
+		weapon_tier_last = weapon_tier;
+		local_player_ammo = weapon_ammo(players[local_player_id].weapon);
+		local_player_ammo_reserved = weapon_ammo_reserved(players[local_player_id].weapon);
+		weapon_reload_inprogress = 0;
+	}
+
 	float t, delay = weapon_delay(players[local_player_id].weapon);
 	int bullets = weapon_can_reload();
 	switch(players[local_player_id].weapon) {
@@ -64,7 +80,8 @@ void weapon_update() {
 				local_player_ammo_reserved--;
 
 				struct Sound_wav* snd;
-				if(local_player_ammo < 6) {
+				if(local_player_ammo
+				   < weapon_ammo(players[local_player_id].weapon)) {
 					weapon_reload_start = window_time();
 					snd = &sound_shotgun_reload;
 				} else {
@@ -116,11 +133,34 @@ int weapon_block_damage(int gun) {
 	}
 }
 
+/* The ladder's own bite, the source's own damage columns (WeaponTiers.h
+   kGuns): the M14 eighty percent of the stock rifle, the SV99's head a
+   double hundred, the Remington's torso half again the stock shape's.
+   The rows are the store's: index 0 the class's own starting shape
+   (rung 1), the ladder climbing above it, the stock table below still
+   the word for a world the store never stood in. */
+static const int weapon_tier_damage[3][4][4] = {
+	{{39, 80, 26, 26}, {59, 120, 40, 40}, {78, 160, 53, 53}, {98, 200, 66, 66}},
+	{{17, 45, 11, 11}, {29, 75, 18, 18}, {35, 90, 22, 22}, {41, 105, 25, 25}},
+	{{22, 30, 13, 13}, {32, 44, 19, 19}, {54, 74, 32, 32}, {54, 74, 32, 32}},
+};
+
 /* Client-side estimate of per-hit body damage, used only to draw the cosmetic
    floating "damage numbers" HUD element. The server remains authoritative for
-   actual HP -- this table (classic AoS 0.75 values) exists purely so the
-   number shown to the shooter is in the right ballpark. */
+   actual HP -- and pays by the rung the store's word has the class in, so
+   the estimate climbs the same ladder (WeaponTiers.h) the server's own
+   table does; the stock rows below stand in for every world the store
+   never stood in. */
 int weapon_get_damage(int gun, int hit_type) {
+	const int rung = smoke_ext_store_tier(gun);
+	if(rung >= 1 && rung <= 4 && gun >= 0 && gun <= 2) {
+		switch(hit_type) {
+			case HITTYPE_HEAD: return weapon_tier_damage[gun][rung - 1][1];
+			case HITTYPE_ARMS: return weapon_tier_damage[gun][rung - 1][2];
+			case HITTYPE_LEGS: return weapon_tier_damage[gun][rung - 1][3];
+			default: return weapon_tier_damage[gun][rung - 1][0]; /* torso */
+		}
+	}
 	switch(gun) {
 		case WEAPON_RIFLE:
 			switch(hit_type) {
@@ -147,7 +187,20 @@ int weapon_get_damage(int gun, int hit_type) {
 	}
 }
 
+/* The ladder's own cadence: the rung's delay a shot owes, the
+   stock's own when the store never stood in. The source's numbers
+   (WeaponTiers.h kGuns): the SV99 a hair under a third of a second,
+   the M134 sixteen a second. */
+static const float weapon_tier_delay[3][4] = {
+	{0.5F, 0.4545F, 0.3571F, 0.3125F},
+	{0.11F, 0.1F, 0.0917F, 0.0611F},
+	{1.0F, 1.0F, 1.0F, 1.0F},
+};
+
 float weapon_delay(int gun) {
+	const int tier = smoke_ext_store_tier(gun);
+	if(tier >= 1 && tier <= 4 && gun >= 0 && gun <= 2)
+		return weapon_tier_delay[gun][tier - 1];
 	switch(gun) {
 		case WEAPON_RIFLE: return 0.5F;
 		case WEAPON_SMG: return 0.1F;
@@ -189,25 +242,59 @@ void weapon_spread(struct Player* p, float* d) {
 		* ((p->input.keys.crouch && p->weapon != WEAPON_SHOTGUN) ? 0.5F : 1.0F);
 }
 
+/* The rung's share of the kick, the source's own recoil column: the
+   MP5K half the stock gun's, the AK-47 and the M134 double, the
+   rifle's and the shotgun's rungs never different from the stock's. */
+static const float weapon_tier_recoil[3][4] = {
+	{1.0F, 1.0F, 1.0F, 1.0F},
+	{0.5F, 2.0F, 1.0F, 2.0F},
+	{1.0F, 1.0F, 1.0F, 1.0F},
+};
+
 void weapon_recoil(int gun, double* horiz_recoil, double* vert_recoil) {
+	float share = 1.0F;
+	const int tier = smoke_ext_store_tier(gun);
+	if(tier >= 1 && tier <= 4 && gun >= 0 && gun <= 2)
+		share = weapon_tier_recoil[gun][tier - 1];
 	switch(gun) {
 		case WEAPON_RIFLE:
-			*horiz_recoil = 0.0001;
-			*vert_recoil = 0.050000001;
+			*horiz_recoil = 0.0001 * share;
+			*vert_recoil = 0.050000001 * share;
 			break;
 		case WEAPON_SMG:
-			*horiz_recoil = 0.00005;
-			*vert_recoil = 0.0125;
+			*horiz_recoil = 0.00005 * share;
+			*vert_recoil = 0.0125 * share;
 			break;
 		case WEAPON_SHOTGUN:
-			*horiz_recoil = 0.0002;
-			*vert_recoil = 0.1;
+			*horiz_recoil = 0.0002 * share;
+			*vert_recoil = 0.1 * share;
 			break;
 		default: *horiz_recoil = 0.0F; *vert_recoil = 0.0F;
 	}
 }
 
+/* The Tower Defense ladders, a row a rung: the clip and the reserve
+   the wire's tiers fight with, the same numbers the server's own
+   table carries (WeaponTiers.h kGuns), so the client's magazine and
+   the server's never disagree. Rung 0 is the stock gun, the switch
+   below; the rungs are the store's: rifle 1 M14 2 Ballista 3 Rifolver
+   4 SV99, SMG 1 MP5K 2 AK-47 3 M4 Magpul 4 M134, shotgun 1 the stock
+   shape 2 SPAS-12 3 Remington. */
+static const int weapon_tier_clip[3][4] = {
+	{5, 7, 10, 12},
+	{18, 24, 32, 240},
+	{6, 8, 12, 12},
+};
+static const int weapon_tier_stock[3][4] = {
+	{25, 35, 50, 60},
+	{72, 96, 128, 480},
+	{48, 64, 96, 96},
+};
+
 int weapon_ammo(int gun) {
+	const int tier = smoke_ext_store_tier(gun);
+	if(tier >= 1 && tier <= 4 && gun >= 0 && gun <= 2)
+		return weapon_tier_clip[gun][tier - 1];
 	switch(gun) {
 		case WEAPON_RIFLE: return 10;
 		case WEAPON_SMG: return 30;
@@ -217,6 +304,9 @@ int weapon_ammo(int gun) {
 }
 
 int weapon_ammo_reserved(int gun) {
+	const int tier = smoke_ext_store_tier(gun);
+	if(tier >= 1 && tier <= 4 && gun >= 0 && gun <= 2)
+		return weapon_tier_stock[gun][tier - 1];
 	switch(gun) {
 		case WEAPON_RIFLE: return 50;
 		case WEAPON_SMG: return 120;

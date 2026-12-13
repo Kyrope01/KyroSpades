@@ -26,9 +26,32 @@
 #include <float.h>
 #include <limits.h>
 #include <ctype.h>
+#include <pthread.h>
+#if defined(USE_SDL)
+#include <SDL.h> /* SDL_GetBasePath: the TD maps travel with the exe */
+#endif
+
+#ifdef _WIN32
+#include <direct.h>
+/* Local prototype only: windows.h would drag min/max macros everywhere.
+   It must match winbase.h exactly (HMODULE = struct HINSTANCE__*,
+   DWORD = unsigned long, WINAPI = __stdcall), because ENet pulls the
+   real windows.h in later through winsock2.h. */
+struct HINSTANCE__;
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(struct HINSTANCE__* module, char* out, unsigned long cap);
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#include <sys/stat.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include "lodepng/lodepng.h"
 #include "aimtrainer.h"
+#include "td_server.h"
 #include "main.h"
 #include "file.h"
 #include "common.h"
@@ -44,6 +67,7 @@
 extern float tactical_sprint_amount;
 #include "localserver.h"
 #include "mapsearch.h"
+#include "httpclient.h"
 #include "hud.h"
 #include "recorder.h"
 #include "http.h"
@@ -75,6 +99,10 @@ extern float tactical_sprint_amount;
 #include "model.h"
 #include "skins.h"
 #include "damagenumbers.h"
+#include "smoke_ext.h"
+#include "smoke_ext_intro.h"
+#include "smoke_ext_outfits.h"
+#include "smoke_ext_store.h"
 
 struct hud* hud_active;
 struct window_instance* hud_window;
@@ -197,10 +225,11 @@ void hud_init() {
         hud_recording.ctx = malloc(sizeof(mu_Context));
         hud_replay.ctx = malloc(sizeof(mu_Context));
         hud_singleplayer.ctx = malloc(sizeof(mu_Context));
+        hud_towerdefense.ctx = malloc(sizeof(mu_Context));
 
         if(!hud_serverlist.ctx || !hud_settings.ctx || !hud_controls.ctx ||
            !hud_chatlog.ctx || !hud_demolist.ctx || !hud_skins.ctx ||
-           !hud_macros.ctx || !hud_recording.ctx || !hud_replay.ctx || !hud_singleplayer.ctx) {
+           !hud_macros.ctx || !hud_recording.ctx || !hud_replay.ctx || !hud_singleplayer.ctx || !hud_towerdefense.ctx) {
                 log_error("hud_init: failed to allocate microui contexts");
                 free(hud_serverlist.ctx);
                 free(hud_settings.ctx);
@@ -212,9 +241,11 @@ void hud_init() {
                 free(hud_recording.ctx);
                 free(hud_replay.ctx);
                 free(hud_singleplayer.ctx);
+                free(hud_towerdefense.ctx);
                 hud_serverlist.ctx = hud_settings.ctx = hud_controls.ctx = NULL;
                 hud_chatlog.ctx = hud_demolist.ctx = hud_skins.ctx = NULL;
                 hud_macros.ctx = hud_recording.ctx = hud_replay.ctx = hud_singleplayer.ctx = NULL;
+                hud_towerdefense.ctx = NULL;
                 return;
         }
 
@@ -1990,6 +2021,555 @@ static void hud_join_loading_bar(float height, float progress) {
         glx_batch2d_enable(batched);
 }
 
+/* Tower Defense HUD: the store's own word drives it. The status line
+   names the purse, the wave and the core; the mode's presentation is
+   a page of the pak's own words, raised once a match and again by the
+   /tips chat command, which never reaches the wire. */
+static bool td_intro_open = false;
+static bool td_intro_shown = false;
+static float td_intro_scroll = 0.0F;
+
+static void td_intro_close(void) {
+        td_intro_open = false;
+        td_intro_scroll = 0.0F;
+}
+
+/* The wave's own name, as the server's phase byte says it. */
+static const char* td_phase_name(unsigned char phase) {
+        switch(phase) {
+                case 0: return "Prep";
+                case 1: return "Wave";
+                case 2: return "Intermission";
+                case 3: return "Victory";
+                case 4: return "Defeat";
+                default: return "Hold";
+        }
+}
+
+/* One source line wrapped at the width the page gives it: whole words
+   to a line, a word too long standing on its own. y drops one row a
+   line, the GL's own coordinates; rows off the page are skipped, not
+   drawn. */
+static void td_page_line(const char* text, size_t len, float x, float width,
+                         float* y, float page_top, float page_bottom) {
+        char line[160];
+        char join[192];
+        size_t i = 0;
+        line[0] = '\0';
+        while(i < len) {
+                while(i < len && text[i] == ' ') i++;
+                if(i >= len) break;
+                size_t word = i;
+                while(word < len && text[word] != ' ') word++;
+                if(line[0]) {
+                        snprintf(join, sizeof(join), "%s %.*s", line,
+                                  (int)(word - i), text + i);
+                        if(font_length(16.0F, join) <= width) {
+                                snprintf(line, sizeof(line), "%s", join);
+                        } else {
+                                if(*y <= page_top + 16.0F && *y >= page_bottom)
+                                        font_render(x, *y, 16.0F, line);
+                                *y -= 15.0F;
+                                snprintf(line, sizeof(line), "%.*s",
+                                         (int)(word - i), text + i);
+                        }
+                } else {
+                        snprintf(line, sizeof(line), "%.*s", (int)(word - i), text + i);
+                }
+                i = word;
+        }
+        if(*y <= page_top + 16.0F && *y >= page_bottom && line[0])
+                font_render(x, *y, 16.0F, line);
+        *y -= 15.0F; /* an empty source line keeps its blank row */
+}
+
+/* One head in its square: the world's own model renderer, borrowed for
+   the moment the square stands on the page. The scissor keeps the
+   square to itself; the depth it needs is cleared inside it. */
+static void td_head_render(struct kv6_t* head, float x, float y, float size) {
+        /* The skins menu's own recipe: the page's ortho carries the
+           head whole, the model matrix stands it in its square, and
+           the mesh draws painter sorted, so no depth is borrowed
+           from the world. Any quads still waiting in the 2D batch
+           go out under the page's own matrices first. */
+        glx_batch2d_flush();
+        int depth_on = glIsEnabled(GL_DEPTH_TEST);
+        glDisable(GL_DEPTH_TEST);
+        mat4 saved_proj, saved_view, saved_model;
+        memcpy(saved_view, matrix_view, sizeof(mat4));
+        matrix_identity(matrix_view);
+        memcpy(saved_proj, matrix_projection, sizeof(mat4));
+        matrix_ortho(matrix_projection, 0.0, settings.window_width, 0.0,
+                     settings.window_height, -100.0, 100.0);
+        matrix_upload_p();
+        memcpy(saved_model, matrix_model, sizeof(mat4));
+        /* The square's own fit: the head's bounds through the whole
+           turn never leave its margins. */
+        float hx = head->xsiz * head->scale * 0.5F;
+        float hy = head->zsiz * head->scale * 0.5F;
+        float hz = head->ysiz * head->scale * 0.5F;
+        float s = size * 1.0F;
+        float horizontal = hypotf(hx, hz);
+        if(horizontal > 0.0F)
+                s = fminf(s, size * 0.9F / horizontal);
+        if(hy > 0.0F)
+                s = fminf(s, size * 0.9F / hy);
+        matrix_identity(matrix_model);
+        matrix_translate(matrix_model, x + size * 0.5F, y - size * 0.5F, 0.0F);
+        matrix_scale(matrix_model, s, s, s);
+        /* Kyro reads the kv6 mirrored, so the heads already face the
+           reader; only the little sideways look is added. */
+        matrix_rotate(matrix_model, 28.6478898F, 0.0F, 1.0F, 0.0F);
+        matrix_translate(matrix_model,
+                         (head->xpiv - head->xsiz * 0.5F) * head->scale,
+                         (head->zpiv - head->zsiz * 0.5F) * head->scale,
+                         (head->ypiv - head->ysiz * 0.5F) * head->scale);
+        /* The world's own shader, whatever program the HUD last
+           left bound. */
+#ifdef GLX_PROGRAMMABLE
+        glx_use_default_shader();
+#else
+        glx_use_program(0);
+#endif
+        matrix_upload();
+        kv6_render(head, 0);
+        memcpy(matrix_model, saved_model, sizeof(mat4));
+        memcpy(matrix_view, saved_view, sizeof(mat4));
+        memcpy(matrix_projection, saved_proj, sizeof(mat4));
+        matrix_upload();
+        matrix_upload_p();
+        if(depth_on) glEnable(GL_DEPTH_TEST);
+}
+
+/* One piece of the page: a block of words, a heading, or one special's
+   card, its head in its square and its words standing beside it. */
+static void td_page_piece(const struct smoke_intro_piece* piece, float x,
+                          float width, float* y, float page_top, float page_bottom,
+                          float scalef) {
+        const char* text = piece->text;
+        if(piece->kind == SMOKE_INTRO_CARD) {
+                const char* nl = strchr(text, '\n');
+                char name[96];
+                size_t name_len = nl ? (size_t)(nl - text) : strlen(text);
+                if(name_len >= sizeof(name)) name_len = sizeof(name) - 1;
+                memcpy(name, text, name_len);
+                name[name_len] = '\0';
+                /* The card's head: the skin folder its name points at,
+                   a black square for the redacted one, no square at
+                   all for a name with no skin. */
+                float head_size = 48.0F * scalef;
+                struct kv6_t* head = smoke_ext_outfits_intro_head(name);
+                bool square = *y <= page_top + 16.0F
+                        && *y - head_size >= page_bottom;
+                if(square && head) {
+                        td_head_render(head, x, *y, head_size);
+                } else if(square && name[0] == '[') {
+                        glEnable(GL_BLEND);
+                        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                        glColor4f(0.0F, 0.0F, 0.0F, 0.8F);
+                        texture_draw_empty(x, *y, head_size, head_size);
+                        glDisable(GL_BLEND);
+                        glColor3ub(255, 255, 255);
+                }
+                float top = *y;
+                float text_x = x + head_size + 12.0F;
+                float text_w = width - head_size - 12.0F;
+                if(*y <= page_top + 16.0F && *y >= page_bottom) {
+                        int ar, ag, ab;
+                        hud_accent_rgb(&ar, &ag, &ab);
+                        glColor3ub(ar, ag, ab);
+                        font_render(text_x, *y, 16.0F, name);
+                        glColor3ub(255, 255, 255);
+                }
+                *y -= 15.0F;
+                text = nl ? nl + 1 : "";
+                while(*text) {
+                        const char* dnl = strchr(text, '\n');
+                        size_t len = dnl ? (size_t)(dnl - text) : strlen(text);
+                        td_page_line(text, len, text_x, text_w, y, page_top, page_bottom);
+                        text = dnl ? dnl + 1 : text + len;
+                }
+                /* The row is never shorter than the head it shows. */
+                if(top - *y < head_size + 8.0F)
+                        *y = top - head_size - 8.0F;
+                return;
+        }
+        if(piece->kind == SMOKE_INTRO_HEADING)
+                *y -= 6.0F; /* a heading stands clear of the rows around it */
+        while(*text) {
+                const char* nl = strchr(text, '\n');
+                size_t len = nl ? (size_t)(nl - text) : strlen(text);
+                td_page_line(text, len, x, width, y, page_top, page_bottom);
+                text = nl ? nl + 1 : text + len;
+        }
+}
+
+/* The store's status line and the mode's page, drawn last so the page
+   covers the HUD's own words. */
+static void hud_td_render(float scalef) {
+        if(!network_connected || !network_logged_in || network_map_transfer
+           || demo_is_playing()) {
+                td_intro_shown = false;
+                td_intro_close();
+                return;
+        }
+        if(smoke_ext_intro_take_request() && !show_exit) td_intro_open = true;
+        const struct smoke_store* td_store = smoke_ext_store();
+        if(!td_store) {
+                td_intro_shown = false; /* a fresh match shows its page again */
+                return;
+        }
+        if(!td_intro_shown) {
+                td_intro_shown = true;
+                /* The page stands once a match, when the store is heard. */
+                if(smoke_ext_intro_available()) {
+                        td_intro_open = true;
+                        td_intro_scroll = 0.0F;
+                }
+        }
+        if(!td_intro_open) {
+                if(camera_mode == CAMERAMODE_FPS && screen_current == SCREEN_NONE
+                   && !show_exit && !cp_open) {
+                        char mid[24];
+                        char status[96];
+                        if(td_store->phase == 1)
+                                snprintf(mid, sizeof(mid), "Wave %d", (int)td_store->wave);
+                        else
+                                snprintf(mid, sizeof(mid), "%s", td_phase_name(td_store->phase));
+                        snprintf(status, sizeof(status), "ZC %d   %s   Core %d/%d",
+                                 (int)td_store->zedcred, mid,
+                                 (int)td_store->core_hp, (int)td_store->core_max_hp);
+                        font_select(FONT_FIXEDSYS);
+                        hud_font_render_centered(settings.window_width * 0.5F,
+                                                 (float)settings.window_height - 30.0F * scalef,
+                                                 16.0F, status, 1.0F);
+                }
+                return;
+        }
+
+        /* The page: a veil over the world, the mode's own words on it.
+           The drawing calls take the GL's own coordinates, y up from
+           the window's floor, so the page is laid out from its ceiling. */
+        float page_h = (float)settings.window_height;
+        float page_w = (float)settings.window_width;
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.0F, 0.0F, 0.0F, 0.8F);
+        texture_draw_empty(0.0F, page_h, page_w, page_h);
+        glDisable(GL_BLEND);
+        glColor3ub(255, 255, 255);
+        font_select(FONT_FIXEDSYS);
+        font_centered(page_w * 0.5F, page_h - 16.0F * scalef, 16.0F,
+                      "Tower Defense");
+        float page_top = page_h - 44.0F * scalef;
+        float page_bottom = 34.0F;
+        float page_width = fminf(page_w - 64.0F, 560.0F);
+        float x = (page_w - page_width) * 0.5F;
+        float y = page_top + td_intro_scroll;
+        for(int k = 0;; ++k) {
+                const struct smoke_intro_piece* piece = smoke_ext_intro_get(k);
+                if(!piece) break;
+                td_page_piece(piece, x, page_width, &y, page_top, page_bottom,
+                              scalef);
+        }
+        /* The wheel's scroll is clamped to the words the page holds. */
+        float content = page_top + td_intro_scroll - y;
+        if(content < page_top - page_bottom)
+                td_intro_scroll = 0.0F;
+        else if(td_intro_scroll > content - (page_top - page_bottom))
+                td_intro_scroll = content - (page_top - page_bottom);
+        font_centered(page_w * 0.5F, 26.0F, 16.0F,
+                      "Any key closes. The wheel turns the page.");
+}
+
+/* The store's own window: the wire's purse, the pak's cards, the
+   server's prices. A middle click by the core stands it up, a Buy
+   asks the server with /buy, and any key closes it. */
+static bool td_store_open = false;
+static float td_store_scroll = 0.0F;
+
+/* The window's own memory of where it drew its parts, in the mouse's
+   own coordinates, y down from the screen's top. */
+static float td_store_win[4];
+static float td_store_buy_rects[SMOKE_STORE_CATALOG][4];
+static int td_store_buy_item[SMOKE_STORE_CATALOG];
+static int td_store_buy_count = 0;
+
+static void td_store_close(void) {
+        if(!td_store_open)
+                return;
+        td_store_open = false;
+        td_store_scroll = 0.0F;
+        /* Give the look back and release anything held. */
+        button_map[0] = button_map[1] = button_map[2] = 0;
+        window_mousemode(WINDOW_CURSOR_DISABLED);
+        mouse_seed_pending = 1; /* no camera jump from the cursor travel */
+}
+
+/* The server's own word of a card's price, the pak's as fallback. */
+static int td_store_price(const struct smoke_store* store, int index) {
+        for(int k = 0; k < store->price_count; ++k)
+                if(store->priced[k].index == (unsigned char)index)
+                        return store->priced[k].price;
+        const struct smoke_store_item* it = smoke_ext_store_item(index);
+        return it ? it->price : 0;
+}
+
+/* The times a card was bought, the wire's own count. */
+static int td_store_level(const struct smoke_store* store, int index) {
+        for(int k = 0; k < store->owned_count; ++k)
+                if(store->owned[k].index == (unsigned char)index)
+                        return store->owned[k].level;
+        return 0;
+}
+
+/* XRspades' own reading of the middle click: the defender stands by
+   the core and looks at its heart. */
+static bool td_store_near_core(const struct smoke_store* store) {
+        if(store->core_ground_z == 0)
+                return false; /* no core to stand by */
+        struct Player* p = &players[local_player_id];
+        float core_z = ((float)store->core_top_z
+                        + (float)store->core_ground_z) * 0.5F;
+        float dx = (float)store->core_x - p->pos.x;
+        float dy = (63.0F - core_z) - p->pos.y;
+        float dz = (float)store->core_y - p->pos.z;
+        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if(dist > 6.0F)
+                return false;
+        if(dist < 0.01F)
+                return true;
+        float lx = p->orientation.x, ly = p->orientation.y,
+              lz = p->orientation.z;
+        float ll = sqrtf(lx * lx + ly * ly + lz * lz);
+        if(ll < 0.01F)
+                return false;
+        float look = (dx * lx + dy * ly + dz * lz) / (dist * ll);
+        return look > 0.7F; /* the eye rests on the core's heart */
+}
+
+/* A click in the mouse's own coordinates: a tab stands, a Buy asks
+   the server, a click outside closes. */
+static void td_store_click(float x, float y) {
+        if(x < td_store_win[0] || y < td_store_win[1]
+           || x > td_store_win[0] + td_store_win[2]
+           || y > td_store_win[1] + td_store_win[3]) {
+                td_store_close();
+                return;
+        }
+        for(int k = 0; k < td_store_buy_count; ++k) {
+                if(x >= td_store_buy_rects[k][0]
+                   && y >= td_store_buy_rects[k][1]
+                   && x <= td_store_buy_rects[k][0] + td_store_buy_rects[k][2]
+                   && y <= td_store_buy_rects[k][1] + td_store_buy_rects[k][3]) {
+                        const struct smoke_store_item* it =
+                                smoke_ext_store_item(td_store_buy_item[k]);
+                        if(it) {
+                                char cmd[48];
+                                snprintf(cmd, sizeof(cmd), "/buy %s", it->sku);
+                                network_send_chat(CHAT_ALL, cmd);
+                        }
+                        return;
+                }
+        }
+}
+
+/* The shelf itself: a veil, the purse, tabs and cards. The cards are
+   the catalogue's own shape, the wire's prices and owned levels are
+   the server's word. */
+static void td_store_render(float scalef) {
+        if(!td_store_open)
+                return;
+        if(!network_connected || !network_logged_in || network_map_transfer
+           || demo_is_playing()) {
+                td_store_close();
+                return;
+        }
+        const struct smoke_store* td_store = smoke_ext_store();
+        if(!td_store) {
+                td_store_close();
+                return;
+        }
+        float page_h = (float)settings.window_height;
+        float page_w = (float)settings.window_width;
+        /* The veil, the page's own. */
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.0F, 0.0F, 0.0F, 0.8F);
+        texture_draw_empty(0.0F, page_h, page_w, page_h);
+        glDisable(GL_BLEND);
+        glColor3ub(255, 255, 255);
+        font_select(FONT_FIXEDSYS);
+        int ar, ag, ab;
+        hud_accent_rgb(&ar, &ag, &ab);
+        font_centered(page_w * 0.5F, page_h - 16.0F * scalef, 16.0F,
+                      "Store");
+        /* The window, in the mouse's own coordinates. */
+        float w = fminf(page_w - 64.0F, 720.0F);
+        float h = fmaxf(220.0F, page_h - 110.0F);
+        float wx = (page_w - w) * 0.5F;
+        float wy = (page_h - h) * 0.5F;
+        td_store_win[0] = wx;
+        td_store_win[1] = wy;
+        td_store_win[2] = w;
+        td_store_win[3] = h;
+        char purse[32];
+        snprintf(purse, sizeof(purse), "ZC %d", (int)td_store->zedcred);
+        font_centered(wx + w - 56.0F, page_h - (wy + 6.0F), 16.0F, purse);
+        /* The cards of the standing shelf, in the order XRspades reads
+           them: the class the player stands in first, its rungs in
+           tier order, then the grenade's dress, then the spade's, and
+           the other classes' rungs veiled and grey, for a player buys
+           only the class they stand in. A rung owned stays off the
+           shelf: a rung no card needs to say again. */
+        td_store_buy_count = 0;
+        float cards_top = wy + 30.0F;
+        float cards_bottom = wy + h - 34.0F;
+        float cards_gl_top = page_h - cards_top;
+        float cards_gl_bottom = page_h - cards_bottom;
+        /* The rungs off the dress ladder's own table: gun 0 rifle,
+           1 SMG, 2 shotgun, 3 spade, 4 grenade, the tiers ascending. */
+        static const int td_store_rungs[5][4] = {
+                {26, 27, 36, -1}, /* rifle: Ballista, Rifolver, SV99 */
+                {29, 30, 37, -1}, /* SMG: AK-47, M4 Magpul, M134 */
+                {31, 32, -1, -1}, /* shotgun: SPAS-12, Remington */
+                {33, 34, -1, -1}, /* spade: Bastard Sword, Lightsaber */
+                {35, -1, -1, -1}  /* grenade: RPG-7 */
+        };
+        int my_gun = td_store->weapon <= 2 ? (int)td_store->weapon : -1;
+        int groups = 0;
+        int td_store_group[5][2];
+        if(my_gun >= 0) {
+                td_store_group[groups][0] = my_gun;
+                td_store_group[groups][1] = 0;
+                groups++;
+        }
+        td_store_group[groups][0] = 4; /* the grenade's dress */
+        td_store_group[groups][1] = 0;
+        groups++;
+        td_store_group[groups][0] = 3; /* the spade's */
+        td_store_group[groups][1] = 0;
+        groups++;
+        for(int g = 0; g <= 2; ++g) {
+                if(g == my_gun)
+                        continue;
+                td_store_group[groups][0] = g;
+                td_store_group[groups][1] = 1; /* another class's */
+                groups++;
+        }
+        float row_h = 108.0F;
+        float thumb_h = 92.0F;
+        float group_gap = 16.0F;
+        float y_row = cards_top - td_store_scroll;
+        float used = 0.0F;
+        bool any_card = false;
+        for(int s = 0; s < groups; ++s) {
+                int gun = td_store_group[s][0];
+                bool greyed = td_store_group[s][1] != 0;
+                bool group_open = false;
+                for(int r = 0; r < 4; ++r) {
+                        int i = td_store_rungs[gun][r];
+                        if(i < 0)
+                                break;
+                        const struct smoke_store_item* it =
+                                smoke_ext_store_item(i);
+                        if(!it || !it->shown)
+                                continue;
+                        if(td_store_level(td_store, i) >= 1)
+                                continue; /* owned: off the shelf */
+                        /* The band of air above a group, the shelf's
+                           first card excepted. */
+                        if(!group_open && any_card) {
+                                y_row += group_gap;
+                                used += group_gap;
+                        }
+                        group_open = true;
+                        any_card = true;
+                        bool visible = y_row + row_h >= cards_top
+                                       && y_row <= cards_bottom;
+                        if(visible) {
+                                int price = td_store_price(td_store, i);
+                                char price_text[24];
+                                if(price == 0)
+                                        snprintf(price_text,
+                                                 sizeof(price_text), "Free");
+                                else
+                                        snprintf(price_text,
+                                                 sizeof(price_text), "%d ZC",
+                                                 price);
+                                /* The card's square: the tier's own model,
+                                   the head's recipe borrowed for the shelf. */
+                                struct kv6_t* thumb = smoke_ext_store_thumb(i);
+                                if(thumb)
+                                        td_head_render(thumb, wx + 16.0F,
+                                                       page_h - y_row - 8.0F,
+                                                       thumb_h);
+                                /* Another class's rung stands veiled: seen
+                                   and not bought, not this player's to
+                                   buy. */
+                                if(thumb && greyed) {
+                                        glEnable(GL_BLEND);
+                                        glBlendFunc(GL_SRC_ALPHA,
+                                                    GL_ONE_MINUS_SRC_ALPHA);
+                                        glColor4f(0.0F, 0.0F, 0.0F, 0.55F);
+                                        texture_draw_empty(wx + 16.0F,
+                                                           page_h - y_row
+                                                           - 8.0F,
+                                                           thumb_h, thumb_h);
+                                        glDisable(GL_BLEND);
+                                }
+                                float text_x = thumb ? wx + 124.0F
+                                                     : wx + 16.0F;
+                                if(greyed)
+                                        glColor3ub(120, 120, 120);
+                                else
+                                        glColor3ub(255, 255, 255);
+                                font_render(text_x,
+                                            page_h - (y_row + 10.0F), 16.0F,
+                                            (char*)it->name);
+                                font_render(wx + w - 170.0F,
+                                            page_h - (y_row + 10.0F), 16.0F,
+                                            price_text);
+                                /* The description wraps like the page's own
+                                   words, grey to the greyed card. */
+                                float desc_y = page_h - (y_row + 32.0F);
+                                td_page_line(it->desc, strlen(it->desc),
+                                             text_x,
+                                             w - 210.0F - (text_x - wx),
+                                             &desc_y, cards_gl_top,
+                                             cards_gl_bottom);
+                                glColor3ub(255, 255, 255);
+                                /* The Buy button of a card not owned yet,
+                                   the veiled cards excepted. */
+                                if(!greyed && td_store_buy_count
+                                   < SMOKE_STORE_CATALOG) {
+                                        int slot = td_store_buy_count;
+                                        float* rect =
+                                                td_store_buy_rects[slot];
+                                        td_store_buy_item[slot] = i;
+                                        rect[0] = wx + w - 74.0F;
+                                        rect[1] = y_row + 42.0F;
+                                        rect[2] = 58.0F;
+                                        rect[3] = 24.0F;
+                                        td_store_buy_count++;
+                                        font_centered(wx + w - 45.0F,
+                                                      page_h - (y_row + 54.0F),
+                                                      16.0F, "[ Buy ]");
+                                }
+                        }
+                        y_row += row_h;
+                        used += row_h;
+                }
+        }
+        /* The wheel's scroll clamps to the cards the shelf holds. */
+        float shelf_h = cards_bottom - cards_top;
+        if(used < shelf_h)
+                td_store_scroll = 0.0F;
+        else if(td_store_scroll > used - shelf_h)
+                td_store_scroll = used - shelf_h;
+        font_centered(page_w * 0.5F, 26.0F, 16.0F,
+                      "Any key closes. The wheel turns the shelf.");
+}
 static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         if(local_player_id < 0 || local_player_id >= PLAYERS_MAX)
                 return; /* no valid local player to render a HUD for */
@@ -2016,7 +2596,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         /* A server's menu may be open on a context the client's own has no pies
            for, so only the built-in menu is dropped on death or spectating. */
         if(pie_menu_opened() && (!network_connected || !network_logged_in || network_map_transfer
-           || show_exit || cp_open || chat_input_mode != CHAT_NO_INPUT || screen_current != SCREEN_NONE
+           || show_exit || cp_open || td_intro_open || td_store_open || chat_input_mode != CHAT_NO_INPUT || screen_current != SCREEN_NONE
            || demo_is_playing()
            || (!pie_menu_server_menu()
                && (players[local_player_id].team == TEAM_SPECTATOR || camera_mode == CAMERAMODE_SPECTATOR
@@ -3502,11 +4082,26 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
         hud_colorpicker_render();
         demo_playback_render_overlay(scalef);
         pie_menu_draw();
+        hud_td_render(scalef);
+        td_store_render(scalef);
 }
 
 static void hud_ingame_scroll(double yoffset) {
         if(aimtrainer_active()) return;
         if(pie_menu_opened()) return;
+        /* The mode's page borrows the wheel for its scroll. */
+        if(td_intro_open) {
+                td_intro_scroll -= (float)yoffset * 20.0F;
+                if(td_intro_scroll < 0.0F) td_intro_scroll = 0.0F;
+                return;
+        }
+        /* The store shelf borrows the wheel the same way. */
+        if(td_store_open) {
+                td_store_scroll -= (float)yoffset * 30.0F;
+                if(td_store_scroll < 0.0F)
+                        td_store_scroll = 0.0F;
+                return;
+        }
         /* While the chat input is open, the scroll wheel pages through the
          * chat history instead of switching weapons. yoffset > 0 scrolls
          * toward older messages; yoffset < 0 scrolls back toward the newest. */
@@ -3644,6 +4239,17 @@ static void hud_switch_next_player() {
 }
 
 void hud_ingame_mouseclick(double x, double y, int button, int action, int mods) {
+        /* The mode's page swallows the click that closes it. */
+        if(td_intro_open) {
+                if(action == WINDOW_PRESS) td_intro_close();
+                return;
+        }
+        /* The store window owns the mouse: its tabs, its cards, the close. */
+        if(td_store_open) {
+                if(action == WINDOW_PRESS)
+                        td_store_click((float)x, (float)y);
+                return;
+        }
         if(pie_menu_opened() && (chat_input_mode != CHAT_NO_INPUT || show_exit || cp_open
            || screen_current != SCREEN_NONE)) pie_menu_close(false);
         /* The menu owns attack buttons: click to use a slice, right-click to
@@ -3753,6 +4359,22 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
         }
         if(button == WINDOW_MOUSE_MMB) {
                 button_map[2] = (action == WINDOW_PRESS);
+                /* XRspades' own reading of the middle click: near the
+                   core the wheel opens the store instead. */
+                if(action == WINDOW_PRESS && !td_store_open
+                   && camera_mode == CAMERAMODE_FPS && screen_current == SCREEN_NONE
+                   && !show_exit && !cp_open && chat_input_mode == CHAT_NO_INPUT
+                   && !demo_is_playing() && local_player_id >= 0
+                   && local_player_id < PLAYERS_MAX && players[local_player_id].alive) {
+                        const struct smoke_store* td_store = smoke_ext_store();
+                        if(td_store && td_store_near_core(td_store)) {
+                                td_store_open = true;
+                                td_store_scroll = 0.0F;
+                                button_map[0] = button_map[1] = button_map[2] = 0;
+                                window_mousemode(WINDOW_CURSOR_ENABLED);
+                                return;
+                        }
+                }
         }
         if(camera_mode == CAMERAMODE_BODYVIEW && button == WINDOW_MOUSE_MMB && action == WINDOW_PRESS) {
                 hud_switch_next_player();
@@ -3788,6 +4410,20 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                                         local_player_grenades = max(local_player_grenades - 1, 0);
                                         struct PacketGrenade g;
                                         g.player_id = local_player_id;
+                                        /* The RPG's own round speaks another word
+                                           on the wire: a fuse below zero, the
+                                           direction alone in the velocity - the
+                                           dress the store sold decides which
+                                           throw leaves the tube */
+                                        if(smoke_ext_store_tier(4) >= 1) {
+                                                g.fuse_length = -1.0F;
+                                                g.x = players[local_player_id].pos.x;
+                                                g.y = players[local_player_id].pos.z;
+                                                g.z = 63.0F - players[local_player_id].pos.y;
+                                                g.vx = players[local_player_id].orientation.x;
+                                                g.vy = players[local_player_id].orientation.z;
+                                                g.vz = -players[local_player_id].orientation.y;
+                                        } else {
                                         g.fuse_length
                                                 = max(3.0F - (window_time() - players[local_player_id].input.buttons.lmb_start), 0.0F);
                                         g.x = players[local_player_id].pos.x;
@@ -3802,6 +4438,7 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                                         g.vz = (g.fuse_length == 0.0F) ?
                                                 0.0F :
                                                 (-players[local_player_id].orientation.y - players[local_player_id].physics.velocity.y);
+                                        }
                                         network_send(PACKET_GRENADE_ID, &g, sizeof(g));
                                         read_PacketGrenade(&g, sizeof(g)); // server won't loop packet back
                                         players[local_player_id].item_showup = window_time();
@@ -3920,6 +4557,17 @@ static const char* hud_ingame_completeword(const char* s) {
 }
 
 static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
+        /* The mode's page owns the keyboard: any key closes it. */
+        if(td_intro_open) {
+                if(action == WINDOW_PRESS) td_intro_close();
+                return;
+        }
+        /* The store window owns the keyboard: any key closes it. */
+        if(td_store_open) {
+                if(action == WINDOW_PRESS)
+                        td_store_close();
+                return;
+        }
         if(key == WINDOW_KEY_TEAM_OVERLAY) {
                 if(action == WINDOW_PRESS && network_connected && network_logged_in
                    && camera_mode == CAMERAMODE_FPS && chat_input_mode == CHAT_NO_INPUT
@@ -3935,6 +4583,24 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                 if(action == WINDOW_RELEASE) pie_key_down = 0;
                 else if(action == WINDOW_PRESS && !pie_key_down) {
                         pie_key_down = 1; /* SDL repeats KEYDOWN, GLFW uses REPEAT */
+                        /* XRspades' own reading of the menu key: near the
+                           core the store stands up in the pie's place. */
+                        if(!td_store_open && !demo_is_playing() && !show_exit
+                           && !cp_open && chat_input_mode == CHAT_NO_INPUT
+                           && screen_current == SCREEN_NONE
+                           && camera_mode == CAMERAMODE_FPS && local_player_id >= 0
+                           && local_player_id < PLAYERS_MAX
+                           && players[local_player_id].alive) {
+                                const struct smoke_store* td_store = smoke_ext_store();
+                                if(td_store && td_store_near_core(td_store)) {
+                                        td_store_open = true;
+                                        td_store_scroll = 0.0F;
+                                        button_map[0] = button_map[1] = button_map[2] = 0;
+                                        local_player_drag_active = 0;
+                                        window_mousemode(WINDOW_CURSOR_ENABLED);
+                                        return;
+                                }
+                        }
                         if(pie_menu_opened()) pie_menu_cycle(1);
                         else if(!demo_is_playing() && !show_exit && !cp_open
                                 && chat_input_mode == CHAT_NO_INPUT && screen_current == SCREEN_NONE
@@ -4977,7 +5643,6 @@ struct hud hud_ingame = {
 
 static http_t* request_serverlist = NULL;
 static http_t* request_version = NULL;
-static http_t* request_news = NULL;
 static int server_count = 0;
 static int player_count = 0;
 static struct serverlist_entry* serverlist;
@@ -5009,6 +5674,10 @@ static char serverlist_join_name[32];
 static bool serverlist_join_has_name = false;
 static int serverlist_join_max = 0;
 
+/* The strip keeps at most this many tiles; whatever else the book holds is
+   read, not shown. */
+#define SERVERLIST_NEWS_MAX 7
+
 static struct serverlist_news_entry {
         struct texture image;
         char caption[65];
@@ -5035,8 +5704,195 @@ static void hud_serverlist_clear_news(void) {
         serverlist_news_exists = 0;
 }
 
+/* Fresh news at every launch: the book lives in the repo, and the client
+   asks for it each time it starts. The HTTPS client blocks, so the fetch
+   rides its own short-lived thread; until it lands the strip shows the
+   local copy, and the strip reloads as the book and then each of its
+   pictures land. Pictures download again at every launch - a download
+   that fails or stalls on a slow line leaves the old picture in place,
+   and the new one takes over the moment it has arrived. */
+#define SERVERLIST_NEWS_BASE_URL \
+        "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner"
+
+static pthread_t serverlist_news_thread;
+static int serverlist_news_fetch_started = 0;
+static volatile int serverlist_news_fresh = 0;
+
+/* Where the book is fetched from: the book itself names its home. The
+   "source" key holds, in plain text, the base URL of its own folder, so
+   the strip can be pointed at another repository without rebuilding the
+   client. The local copy carries the key between launches; a book that
+   carries none falls back to the built-in home above. */
+static void hud_serverlist_news_base(char* out, size_t out_size) {
+        snprintf(out, out_size, "%s", SERVERLIST_NEWS_BASE_URL);
+        size_t size = 0;
+        unsigned char* data = file_load_sized("Banner/news.json", &size);
+        JSON_Value* js = data ? json_parse_string((char*)data) : NULL;
+        JSON_Object* book = js ? json_value_get_object(js) : NULL;
+        const char* source = book ? json_object_get_string(book, "source") : NULL;
+        if(source && (!strncmp(source, "http://", 7) || !strncmp(source, "https://", 8))
+           && strlen(source) < out_size && !strpbrk(source, " \t\r\n"))
+                snprintf(out, out_size, "%s", source);
+        if(js)
+                json_value_free(js);
+        free(data);
+        size_t n = strlen(out);
+        while(n > 0 && out[n - 1] == '/')
+                out[--n] = '\0';
+}
+
+/* Every picture the fresh book names, downloaded again each launch. The
+   download renames into place, so the old picture shows until the new one
+   lands, and each arrival reloads the strip. Names stay plain file names:
+   never a path, never a traversal. */
+static void hud_serverlist_news_fetch_pictures(const char* base, const httpclient_options* opts) {
+        size_t size = 0;
+        unsigned char* data = file_load_sized("Banner/news.json", &size);
+        JSON_Value* js = data ? json_parse_string((char*)data) : NULL;
+        JSON_Object* book = js ? json_value_get_object(js) : NULL;
+        JSON_Array* tiles = book ? json_object_get_array(book, "tiles") : NULL;
+        for(size_t k = 0; tiles && k < json_array_get_count(tiles); k++) {
+                JSON_Object* s = json_array_get_object(tiles, (unsigned)k);
+                const char* image = s ? json_object_get_string(s, "image") : NULL;
+                if(!image || !*image || strchr(image, '/') || strchr(image, '\\') || strchr(image, ':'))
+                        continue;
+                char path[256];
+                snprintf(path, sizeof(path), "Banner/%s", image);
+                char url[768];
+                snprintf(url, sizeof(url), "%s/%s", base, image);
+                char err[256] = {0};
+                httpclient_response res;
+                httpclient_response_init(&res);
+                if(httpclient_download(url, path, opts, &res, err, sizeof(err)) == 0) {
+                        /* the new picture has landed: the strip swaps to it */
+                        serverlist_news_fresh = 1;
+                } else {
+                        log_warn("news fetch: picture %s did not arrive: %s", image, err);
+                }
+                httpclient_response_free(&res);
+        }
+        if(js)
+                json_value_free(js);
+        free(data);
+}
+
+static void* hud_serverlist_news_fetch(void* arg) {
+        (void)arg;
+        /* a release install may not ship the folder; the book needs it */
+#ifdef _WIN32
+        _mkdir("Banner");
+#else
+        mkdir("Banner", 0755);
+#endif
+        httpclient_options opts;
+        httpclient_options_init(&opts);
+        opts.user_agent = "KyroSpades";
+        opts.connect_timeout_ms = 5000;
+        opts.io_timeout_ms = 10000;
+        httpclient_response res;
+        httpclient_response_init(&res);
+        char err[256] = {0};
+        char base[512];
+        hud_serverlist_news_base(base, sizeof(base));
+        char url[576];
+        snprintf(url, sizeof(url), "%s/news.json", base);
+        /* the client writes through a temporary name and renames into
+           place, so a failed or interrupted fetch never breaks the local
+           copy the strip is already showing */
+        if(httpclient_download(url, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0) {
+                /* the fresh book landed - said out loud, so a strip that
+                   never changes can tell a failed fetch from a slow one */
+                log_info("news fetch: the fresh book arrived");
+                /* the fresh book may name a new home: its pictures come
+                   from there, and the next launch fetches from there */
+                hud_serverlist_news_base(base, sizeof(base));
+                hud_serverlist_news_fetch_pictures(base, &opts);
+                serverlist_news_fresh = 1;
+        } else {
+                log_warn("news fetch: the fresh book did not arrive: %s", err);
+        }
+        httpclient_response_free(&res);
+        return NULL;
+}
+
+/* The news strip rides a plain file in the game's own folder now, not the
+   defunct aos.party endpoint: Banner/news.json, one JSON object whose
+   "tiles" array carries the strip - the "_help" key beside it is the
+   book's own manual, read by people and skipped by the loader. A tile is
+   either a coloured card or a picture: the card names its caption and its
+   colour (color, the decimal form of 0xRRGGBB), the picture names a PNG
+   file that lives beside the book - "banner1.png" is Banner/banner1.png, a
+   living file, never base64 - and carries no caption. Both may carry the
+   link a click follows (url - an aos:// address joins that server,
+   anything else opens in the browser) and the tile's width factor
+   (tilesize, a multiple of the tile's height); the array's order is the
+   tiles' left-to-right position, and at most SERVERLIST_NEWS_MAX of them
+   load. */
+static void hud_serverlist_load_news(void) {
+        size_t size = 0;
+        unsigned char* data = file_load_sized("Banner/news.json", &size);
+        if(!data)
+                return;
+
+        JSON_Value* js = json_parse_string((char*)data);
+        JSON_Object* book = json_value_get_object(js);
+        JSON_Array* news = json_object_get_array(book, "tiles");
+        int news_entries = json_array_get_count(news);
+        if(!js || !book || !news || news_entries < 1) {
+                log_warn("Banner/news.json failed to parse; the strip keeps its tiles");
+                json_value_free(js);
+                free(data);
+                return;
+        }
+        if(news_entries > SERVERLIST_NEWS_MAX)
+                news_entries = SERVERLIST_NEWS_MAX;
+
+        hud_serverlist_clear_news();
+        struct serverlist_news_entry* current = &serverlist_news;
+
+        for(int k = 0; k < news_entries; k++) {
+                JSON_Object* s = json_array_get_object(news, k);
+                if(json_object_get_string(s, "caption"))
+                        strncpy(current->caption, json_object_get_string(s, "caption"), sizeof(current->caption) - 1);
+                if(json_object_get_string(s, "url"))
+                        strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
+                current->tile_size = json_object_get_number(s, "tilesize");
+                if(current->tile_size <= 0.0F)
+                        current->tile_size = 2.0F;
+                current->color = json_object_get_number(s, "color");
+                if(json_object_get_string(s, "image")) {
+                        /* the picture is a living file beside the book: a plain
+                           PNG in the Banner folder, named in the entry */
+                        char path[256];
+                        snprintf(path, sizeof(path), "Banner/%s", json_object_get_string(s, "image"));
+                        size_t img_size = 0;
+                        unsigned char* img_data = file_load_sized(path, &img_size);
+                        if(img_data && img_size) {
+                                unsigned char* buffer = NULL;
+                                unsigned width = 0, height = 0;
+                                unsigned err = lodepng_decode32(&buffer, &width, &height, img_data, img_size);
+                                if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
+                                        texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
+                                        texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
+                                } else {
+                                        free(buffer);
+                                }
+                        }
+                        free(img_data);
+                        log_info("news tile picture %s: %s", path,
+                                  (current->image.texture_id || current->image.pixels) ? "loaded" : "missing");
+                }
+                current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
+                if(k < news_entries - 1 && !current->next) break;
+                current = current->next;
+        }
+
+        json_value_free(js);
+        free(data);
+        serverlist_news_exists = 1;
+}
+
 void hud_deinit(void) {
-        if(request_news) http_release(request_news);
         if(request_serverlist) http_release(request_serverlist);
 #ifdef JENKINS_BUILD
         if(request_version) http_release(request_version);
@@ -5053,6 +5909,7 @@ void hud_deinit(void) {
         free(hud_macros.ctx);
         free(hud_recording.ctx);
         free(hud_replay.ctx);
+        free(hud_towerdefense.ctx);
 }
 
 static char serverlist_input[128];
@@ -5114,12 +5971,18 @@ static void hud_serverlist_init() {
                 serverlist_checked_for_updates = 1;
         }
 #endif
-#ifndef OS_IOS
-        /* The aos.party news endpoint is defunct; skip it on iOS. Other
-           platforms keep the request (it fails gracefully if the host is gone). */
+        /* The news tiles read the game's own copy first - instant, and
+           there even offline - then a fresh book is fetched once a launch;
+           the strip reloads in the render pass as the book and then each
+           of its pictures land. */
         if(!serverlist_news_exists)
-                request_news = http_get("http://aos.party/bs/news/", NULL);
-#endif
+                hud_serverlist_load_news();
+        if(!serverlist_news_fetch_started) {
+                if(pthread_create(&serverlist_news_thread, NULL, hud_serverlist_news_fetch, NULL) == 0) {
+                        pthread_detach(serverlist_news_thread);
+                        serverlist_news_fetch_started = 1;
+                }
+        }
 
         serverlist_con_established = request_serverlist != NULL;
         memcpy(serverlist_input, settings.last_address, sizeof settings.last_address);
@@ -5374,8 +6237,12 @@ static struct texture* hud_serverlist_ui_images(int icon_id, bool* resize) {
                 struct serverlist_news_entry* current = &serverlist_news;
                 int index = 32;
                 while(current) {
-                        if(index == icon_id)
-                                return &current->image;
+                        if(index == icon_id) {
+                                /* an entry without an image draws no picture: an empty
+                                   texture is nothing to sample, and the tile's own
+                                   coloured frame carries the entry alone */
+                                return (current->image.texture_id || current->image.pixels) ? &current->image : NULL;
+                        }
 
                         index++;
                         current = current->next;
@@ -5441,6 +6308,7 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
                 hud_nav_button(ctx, &hud_serverlist, "Servers");
                 if(localserver_available())
                         hud_nav_button(ctx, &hud_singleplayer, "Singleplayer");
+                hud_nav_button(ctx, &hud_towerdefense, "Tower Defense (beta)");
                 if(mu_button(ctx, "Aim Trainer"))
                         aimtrainer_requested = true;
         }
@@ -5675,36 +6543,94 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
 
                 mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.3F);
 
+                /* the fetch thread lands the book and then each picture;
+                   the strip rereads the folder the moment one arrives */
+                if(serverlist_news_fresh) {
+                        serverlist_news_fresh = 0;
+                        hud_serverlist_load_news();
+                }
                 if(serverlist_news_exists && settings.show_news) {
                         mu_begin_panel(ctx, "News");
+                        mu_Container* news_cnt = mu_get_current_container(ctx);
+                        /* The tiles ride the panel's full height: the strip owns no
+                           vertical overflow of its own, so no vertical scrollbar
+                           ever grows, and the wheel over the panel walks the width
+                           instead - the stride that would scroll nowhere vertically
+                           goes to the horizontal axis, the panel's own horizontal
+                           scrollbar still drags, and other panels keep their wheel. */
+                        int tile_h = news_cnt->body.h - ctx->style->padding * 2;
+                        if(ctx->scroll_target == news_cnt && ctx->scroll_delta_y)
+                                mu_input_scroll(ctx, ctx->scroll_delta_y, -ctx->scroll_delta_y);
                         mu_layout_row(ctx, 0, NULL, 0);
 
                         struct serverlist_news_entry* current = &serverlist_news;
                         int index = 0;
                         while(current) {
-                                mu_layout_begin_column(ctx);
-                                float size = settings.window_height * 0.3F - ctx->text_height(ctx->style->font) * 4.125F;
-                                mu_layout_row(ctx, 1, (int[]) {size * current->tile_size}, size);
-                                if(mu_button_ex(ctx, NULL, 32 + index, MU_OPT_NOFRAME)) {
-                                        if(!strncmp("aos://", current->url, 6)) {
-                                                strncpy(serverlist_join_addr, current->url,
-                                                                sizeof(serverlist_join_addr) - 1);
-                                                serverlist_join_addr[sizeof(serverlist_join_addr) - 1] = '\0';
-                                                strncpy(serverlist_join_name, current->caption,
-                                                                sizeof(serverlist_join_name) - 1);
-                                                serverlist_join_name[sizeof(serverlist_join_name) - 1] = '\0';
-                                                serverlist_join_has_name = true;
-                                                serverlist_join_max = 0; /* news tiles carry no player counts */
-                                                serverlist_join_pending = true;
-                                        } else {
-                                                file_url(current->url);
+                                int has_image = current->image.texture_id || current->image.pixels;
+                                /* an entry shows either its picture or its coloured card:
+                                   a caption names the card, a file names the picture, and
+                                   an entry with neither is a note the strip skips */
+                                if((current->caption[0] || has_image) && tile_h > 0) {
+                                        mu_layout_begin_column(ctx);
+                                        mu_layout_row(ctx, 1, (int[]) {tile_h * current->tile_size}, tile_h);
+                                        if(mu_button_ex(ctx, NULL, 32 + index, MU_OPT_NOFRAME)) {
+                                                if(!strncmp("aos://", current->url, 6)) {
+                                                        strncpy(serverlist_join_addr, current->url,
+                                                                        sizeof(serverlist_join_addr) - 1);
+                                                        serverlist_join_addr[sizeof(serverlist_join_addr) - 1] = '\0';
+                                                        strncpy(serverlist_join_name, current->caption,
+                                                                        sizeof(serverlist_join_name) - 1);
+                                                        serverlist_join_name[sizeof(serverlist_join_name) - 1] = '\0';
+                                                        serverlist_join_has_name = true;
+                                                        serverlist_join_max = 0; /* news tiles carry no player counts */
+                                                        serverlist_join_pending = true;
+                                                } else {
+                                                        file_url(current->url);
+                                                }
                                         }
+                                        if(!has_image) {
+                                                /* The card's own coloured frame, and the caption inside
+                                                   it: the entry's colour paints the field as a wash and
+                                                   the border at full strength, and the caption rides
+                                                   centred over it in the same colour. A picture tile
+                                                   draws its file and nothing else - no caption, no
+                                                   frame, the picture is the tile. */
+                                                mu_Rect tile = ctx->last_rect;
+                                                mu_Color tile_color = mu_color(red(current->color), green(current->color), blue(current->color), 255);
+                                                mu_draw_rect(ctx, tile, mu_color(red(current->color), green(current->color), blue(current->color), 48));
+                                                mu_draw_box(ctx, tile, tile_color);
+                                                mu_Color old_text = ctx->style->colors[MU_COLOR_TEXT];
+                                                ctx->style->colors[MU_COLOR_TEXT] = tile_color;
+/* the caption's own line breaks: a \n in the book splits the
+                                                   word over rows - each row centred in the tile, the stack
+                                                   itself centred top to bottom. A word without a break
+                                                   rides the old one-row answer. */
+                                                if(strchr(current->caption, '\n')) {
+                                                    char line[sizeof(current->caption)];
+                                                    const char* start = current->caption;
+                                                    int rows = 1;
+                                                    mu_Rect row_rect = tile;
+                                                    for(const char* p = current->caption; *p; p++)
+                                                        if(*p == '\n')
+                                                            rows++;
+                                                    row_rect.h = ctx->text_height(ctx->style->font);
+                                                    row_rect.y = tile.y + (tile.h - row_rect.h * rows) / 2;
+                                                    for(int r = 0; r < rows; r++) {
+                                                        size_t n = 0;
+                                                        while(start[n] && start[n] != '\n' && n < sizeof(line) - 1)
+                                                            n++;
+                                                        memcpy(line, start, n);
+                                                        line[n] = '\0';
+                                                        mu_draw_control_text(ctx, line, row_rect, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+                                                        start += n + (start[n] == '\n' ? 1 : 0);
+                                                        row_rect.y += row_rect.h;
+                                                    }
+                                                } else
+                                                    mu_draw_control_text(ctx, current->caption, tile, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+                                                ctx->style->colors[MU_COLOR_TEXT] = old_text;
+                                        }
+                                        mu_layout_end_column(ctx);
                                 }
-                                mu_layout_height(ctx, 0);
-                                mu_text_color(ctx, red(current->color), green(current->color), blue(current->color));
-                                mu_text(ctx, current->caption);
-                                mu_text_color_default(ctx);
-                                mu_layout_end_column(ctx);
                                 index++;
                                 current = current->next;
                         }
@@ -5953,59 +6879,6 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_end_window(ctx);
         }
 
-        if(request_news) {
-                switch(http_process(request_news)) {
-                        case HTTP_STATUS_PENDING:
-                                break;
-                        case HTTP_STATUS_COMPLETED: {
-                                JSON_Value* js = json_parse_string(request_news->response_data);
-                                JSON_Array* news = json_value_get_array(js);
-                                int news_entries = json_array_get_count(news);
-
-                                hud_serverlist_clear_news();
-                                struct serverlist_news_entry* current = &serverlist_news;
-
-                                for(int k = 0; k < news_entries; k++) {
-                                        JSON_Object* s = json_array_get_object(news, k);
-                                        if(json_object_get_string(s, "caption"))
-                                                strncpy(current->caption, json_object_get_string(s, "caption"), sizeof(current->caption) - 1);
-                                        if(json_object_get_string(s, "url"))
-                                                strncpy(current->url, json_object_get_string(s, "url"), sizeof(current->url) - 1);
-                                        current->tile_size = json_object_get_number(s, "tilesize");
-                                        current->color = json_object_get_number(s, "color");
-                                        if(json_object_get_string(s, "image")) {
-                                                char* img = (char*)json_object_get_string(s, "image");
-                                                int size = base64_decode(img, strlen(img));
-                                                unsigned char* buffer = NULL;
-                                                unsigned width = 0, height = 0;
-                                                unsigned err = size > 0
-                                                        ? lodepng_decode32(&buffer, &width, &height, (const unsigned char*)img,
-                                                                          (size_t)size)
-                                                        : 1;
-                                                if(!err && width > 0 && height > 0 && width <= INT_MAX && height <= INT_MAX) {
-                                                        texture_create_buffer(&current->image, (int)width, (int)height, buffer, 1);
-                                                        texture_filter(&current->image, TEXTURE_FILTER_LINEAR);
-                                                } else {
-                                                        free(buffer);
-                                                }
-                                        }
-                                        current->next = (k < news_entries - 1) ? calloc(1, sizeof(struct serverlist_news_entry)) : NULL;
-                                        if(k < news_entries - 1 && !current->next) break;
-                                        current = current->next;
-                                }
-
-                                json_value_free(js);
-                                http_release(request_news);
-                                serverlist_news_exists = 1;
-                                request_news = NULL;
-                                break;
-                        }
-                        case HTTP_STATUS_FAILED:
-                                http_release(request_news);
-                                request_news = NULL;
-                                break;
-                }
-        }
 
 #ifdef JENKINS_BUILD
         if(request_version) {
@@ -6135,6 +7008,556 @@ struct hud hud_serverlist = {
         NULL,
         hud_serverlist_touch,
         hud_serverlist_ui_images,
+        0,
+        0,
+        NULL,
+        /* render_2D_overlay */ NULL,
+};
+
+/*         HUD_TOWERDEFENSE START        */
+
+/* The mode's own home screen, opened by the sidebar's Tower Defense (beta)
+   tile. The course it plays against is the XRspades training server on
+   127.0.0.1:32890; its maps are the .vxl files of the Maps folder that
+   server runs beside, headed by the built-in Termina Fields course, and
+   its record book is towerdefense_scores.txt, one "mapname wave" line per
+   map - the same book XRspades reads its best waves from. The friend code
+   and the public games list are the coop plumbing: the code only sits in
+   its field for now, and the list stays empty until its lookup endpoint
+   exists. */
+
+#define TOWERDEFENSE_MAX_MAPS 48
+#define TOWERDEFENSE_MAX_SCORES 128
+#define TOWERDEFENSE_MAX_COOP_GAMES 32
+
+static char towerdefense_roster_path[TOWERDEFENSE_MAX_MAPS][256];
+static char towerdefense_roster_name[TOWERDEFENSE_MAX_MAPS][80];
+static int towerdefense_roster_count = 0;
+static int towerdefense_selected = 0;
+static char towerdefense_root[256] = "";
+static char towerdefense_maps_dir[512] = "";
+static char towerdefense_friend_code[24] = "";
+static char towerdefense_score_name[TOWERDEFENSE_MAX_SCORES][80];
+static int towerdefense_score_wave[TOWERDEFENSE_MAX_SCORES];
+static int towerdefense_score_count = 0;
+static char towerdefense_coop_name[TOWERDEFENSE_MAX_COOP_GAMES][48];
+static char towerdefense_coop_code[TOWERDEFENSE_MAX_COOP_GAMES][16];
+static int towerdefense_coop_players[TOWERDEFENSE_MAX_COOP_GAMES];
+static int towerdefense_coop_count = 0;
+/* The public games endpoint arrives with the coop feature; until then the
+   list stays empty and nothing is fetched. */
+static const char* towerdefense_coop_url = NULL;
+static http_t* towerdefense_coop_request = NULL;
+/* Joining waits for the end of the render pass: server_c() blocks until the
+   connection stands and switches huds, the same truncation the server list
+   defers. Both Start and Play only request the join here. */
+static bool towerdefense_join_pending = false;
+/* The join the Join button asks: a fellow's host, not the embedded
+   server - the field's word is the whole address. */
+static bool towerdefense_join_host = false;
+
+/* The short name of a map file: no folder, no suffix - the spelling the
+   server writes into its record book. */
+static void towerdefense_short_name(char* dst, size_t size, const char* path) {
+        const char* name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        snprintf(dst, size, "%s", name);
+        char* dot = strrchr(dst, '.');
+        if(dot)
+                *dot = '\0';
+}
+
+/* Where the training server lives: the folder that holds its record
+   book, towerdefense_scores.txt, and the mode's maps. An explicit
+   towerdefense_dir setting names it outright; otherwise the usual
+   XRspades checkout - the folder the training server runs from, beside
+   its towerdefense.toml - and only then the game folder itself. The
+   checkout comes first: on case-insensitive Windows the game folder's
+   stock bsresources "maps" also answers for "Maps", and its
+   shot0560.vxl would head the roster. The maps themselves live under
+   Resources/TowerDefense/Maps in the checkout; a runtime install
+   flattens that - cmake's copy_directory pours the contents of
+   resources/ out beside the exe, so TowerDefense/Maps sits at the
+   install's root - and a server of its own keeps a plain Maps folder
+   beside it. The mode's own spellings answer first; the plain one
+   waits. */
+/* Where the executable itself lives: shortcuts and launchers start the
+   game from working directories that are not the install folder, and the
+   maps travel with the exe. SDL answers this on the platforms that use it;
+   otherwise the OS does. */
+static void td_exe_dir(char* out, size_t cap) {
+        out[0] = '\0';
+#if defined(USE_SDL)
+        char* base = SDL_GetBasePath();
+        if(base) {
+                size_t n = strlen(base);
+                while(n > 0 && (base[n - 1] == '/' || base[n - 1] == '\\'))
+                        base[--n] = '\0';
+                snprintf(out, cap, "%s", base);
+                SDL_free(base);
+        }
+#elif defined(_WIN32)
+        if(GetModuleFileNameA(NULL, out, (unsigned long)cap)) {
+                char* slash = strrchr(out, '/');
+                char* bslash = strrchr(out, '\\');
+                char* cut = slash && bslash ? (slash > bslash ? slash : bslash) : (slash ? slash : bslash);
+                if(cut)
+                        cut[0] = '\0';
+        }
+#elif defined(__APPLE__)
+        {
+                unsigned int n = (unsigned int)cap;
+                if(_NSGetExecutablePath(out, &n) == 0) {
+                        char* slash = strrchr(out, '/');
+                        if(slash)
+                                slash[0] = '\0';
+                } else
+                        out[0] = '\0';
+        }
+#elif defined(__linux__)
+        {
+                ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+                if(n > 0) {
+                        out[n] = '\0';
+                        char* slash = strrchr(out, '/');
+                        if(slash)
+                                slash[0] = '\0';
+                } else
+                        out[0] = '\0';
+        }
+#endif
+}
+
+static void towerdefense_find_root(void) {
+        towerdefense_root[0] = '\0';
+        towerdefense_maps_dir[0] = '\0';
+        if(settings.towerdefense_dir[0] && file_dir_exists(settings.towerdefense_dir)) {
+                snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", settings.towerdefense_dir);
+        } else if(file_dir_exists("C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx")) {
+                snprintf(towerdefense_root, sizeof(towerdefense_root), "C:/Ace_of_Spades/ZEROSPADES/Seriuspadesx");
+        } else {
+                snprintf(towerdefense_root, sizeof(towerdefense_root), ".");
+        }
+        /* Two roots to search: the picked folder first, then the folder the
+           executable itself lives in. A shortcut, a launcher or an archive
+           viewer can start the game from a working directory that is not the
+           install folder, and the maps travel with the exe in resources/. */
+        char roots[2][512];
+        snprintf(roots[0], sizeof(roots[0]), "%s", towerdefense_root);
+        roots[1][0] = '\0';
+        td_exe_dir(roots[1], sizeof(roots[1]));
+        /* Both spellings: Windows matches any case, the case-sensitive Linux
+           and macOS file systems do not. A runtime install flattens
+           resources/ beside the exe (TowerDefense/Maps), so the mode's own
+           folders answer first on every root; the plain "Maps" - the stock
+           bsresources folder every install also carries, or a stale one an
+           old checkout keeps - only answers when no folder of the mode's
+           own does, or shot0560.vxl heads the roster again. */
+        static const char* maps_subdirs[] = {"Resources/TowerDefense/Maps", "resources/TowerDefense/Maps",
+                                             "TowerDefense/Maps", "TowerDefense/maps"};
+        static const char* stock_subdirs[] = {"Maps"};
+        for(int pass = 0; pass < 2; pass++) {
+                for(int r = 0; r < 2; r++) {
+                        if(!roots[r][0])
+                                continue;
+                        const char* const* list = pass ? stock_subdirs : maps_subdirs;
+                        const size_t listsz = pass ? 1 : sizeof(maps_subdirs) / sizeof(maps_subdirs[0]);
+                        for(size_t k = 0; k < listsz; k++) {
+                                char dir[600];
+                                snprintf(dir, sizeof(dir), "%s/%s", roots[r], list[k]);
+                                if(file_dir_exists(dir)) {
+                                        snprintf(towerdefense_root, sizeof(towerdefense_root), "%s", roots[r]);
+                                        snprintf(towerdefense_maps_dir, sizeof(towerdefense_maps_dir), "%s", dir);
+                                        return;
+                                }
+                        }
+                }
+        }
+        log_warn("Tower Defense: no Maps folder found beside the game or in %s", towerdefense_root);
+}
+
+static void towerdefense_roster_cb(const char* name, void* user) {
+        int* count = user;
+        if(*count >= TOWERDEFENSE_MAX_MAPS)
+                return;
+        char lowered[256];
+        snprintf(lowered, sizeof(lowered), "%s", name);
+        for(char* p = lowered; *p; p++)
+                *p = (char)tolower((unsigned char)*p);
+        size_t len = strlen(lowered);
+        if(len < 5 || strcmp(lowered + len - 4, ".vxl"))
+                return;
+        if(!strcmp(lowered, "termina_fieldstd.vxl") || !strcmp(lowered, "title.vxl"))
+                return;
+        snprintf(towerdefense_roster_path[*count], sizeof(towerdefense_roster_path[*count]),
+                 "%s/%s", towerdefense_maps_dir, name);
+        towerdefense_short_name(towerdefense_roster_name[*count],
+                                sizeof(towerdefense_roster_name[*count]), name);
+        (*count)++;
+}
+
+static void towerdefense_scan_maps(void) {
+        towerdefense_roster_count = 0;
+        if(!towerdefense_maps_dir[0])
+                return;
+        file_dir_list(towerdefense_maps_dir, towerdefense_roster_cb, &towerdefense_roster_count);
+        /* alphabetical, the order XRspades lists them in */
+        for(int i = 1; i < towerdefense_roster_count; i++) {
+                char path[256];
+                char name[80];
+                memcpy(path, towerdefense_roster_path[i], sizeof(path));
+                memcpy(name, towerdefense_roster_name[i], sizeof(name));
+                int j = i - 1;
+                while(j >= 0 && strcmp(towerdefense_roster_name[j], name) > 0) {
+                        memcpy(towerdefense_roster_path[j + 1], towerdefense_roster_path[j], sizeof(path));
+                        memcpy(towerdefense_roster_name[j + 1], towerdefense_roster_name[j], sizeof(name));
+                        j--;
+                }
+                memcpy(towerdefense_roster_path[j + 1], path, sizeof(path));
+                memcpy(towerdefense_roster_name[j + 1], name, sizeof(name));
+        }
+}
+
+static void towerdefense_scan_scores(void) {
+        towerdefense_score_count = 0;
+        char path[300];
+        if(towerdefense_root[0])
+                snprintf(path, sizeof(path), "%s/towerdefense_scores.txt", towerdefense_root);
+        else
+                snprintf(path, sizeof(path), "towerdefense_scores.txt");
+        size_t size = 0;
+        unsigned char* data = file_load_sized(path, &size);
+        if(!data)
+                return;
+        char* line = (char*)data;
+        while(line && towerdefense_score_count < TOWERDEFENSE_MAX_SCORES) {
+                char* end = strchr(line, '\n');
+                if(end)
+                        *end = '\0';
+                char* hash = strchr(line, '#');
+                if(hash)
+                        *hash = '\0';
+                char name[80] = "";
+                int wave = -1;
+                if(sscanf(line, "%79s %d", name, &wave) == 2 && name[0] && wave >= 0) {
+                        snprintf(towerdefense_score_name[towerdefense_score_count],
+                                 sizeof(towerdefense_score_name[towerdefense_score_count]), "%s", name);
+                        towerdefense_score_wave[towerdefense_score_count] = wave;
+                        towerdefense_score_count++;
+                }
+                line = end ? end + 1 : NULL;
+        }
+        free(data);
+}
+
+/* The best wave a map stood: the record book's key is the map's short
+   name, and the built-in course keeps its waves under Termina_FieldsTD. */
+static int towerdefense_best_wave(const char* map) {
+        const char* key = map && map[0] ? map : "Termina_FieldsTD";
+        for(int k = 0; k < towerdefense_score_count; k++)
+                if(!strcmp(towerdefense_score_name[k], key))
+                        return towerdefense_score_wave[k];
+        return -1;
+}
+
+/* The public games list: polled in the render pass like the server list,
+   parsed into the roster above. Stays empty while no endpoint is set. */
+static void towerdefense_coop_poll(void) {
+        if(!towerdefense_coop_request)
+                return;
+        switch(http_process(towerdefense_coop_request)) {
+                case HTTP_STATUS_PENDING:
+                        break;
+                case HTTP_STATUS_COMPLETED: {
+                        JSON_Value* js = json_parse_string(towerdefense_coop_request->response_data);
+                        JSON_Array* games = json_value_get_array(js);
+                        int entries = json_array_get_count(games);
+                        towerdefense_coop_count = 0;
+                        for(int k = 0; k < entries && towerdefense_coop_count < TOWERDEFENSE_MAX_COOP_GAMES; k++) {
+                                JSON_Object* g = json_array_get_object(games, k);
+                                const char* name = json_object_get_string(g, "name");
+                                const char* code = json_object_get_string(g, "code");
+                                if(!name || !code)
+                                        continue;
+                                snprintf(towerdefense_coop_name[towerdefense_coop_count],
+                                         sizeof(towerdefense_coop_name[towerdefense_coop_count]), "%s", name);
+                                snprintf(towerdefense_coop_code[towerdefense_coop_count],
+                                         sizeof(towerdefense_coop_code[towerdefense_coop_count]), "%s", code);
+                                towerdefense_coop_players[towerdefense_coop_count] = (int)json_object_get_number(g, "players");
+                                towerdefense_coop_count++;
+                        }
+                        json_value_free(js);
+                        http_release(towerdefense_coop_request);
+                        towerdefense_coop_request = NULL;
+                        break;
+                }
+                case HTTP_STATUS_FAILED:
+                        http_release(towerdefense_coop_request);
+                        towerdefense_coop_request = NULL;
+                        break;
+        }
+}
+
+/* The /va word's own client side: the roster of the course's maps is
+   the client's own, so the embedded server's word asks this hand. The
+   hand reads the roster against the map the host serves, moves the
+   menu's selection to the map after it - the flag read when the mode
+   starts again - and gives that map's own display name back, or NULL
+   when the course has no other map beside it. Leaving and pressing
+   Tower Defense plays the map the selection now names. */
+static const char* towerdefense_map_advance_next(void) {
+        const char* hosted = td_server_map_path();
+        int n = towerdefense_roster_count;
+        int idx = 0;
+        int i;
+        if(n <= 0)
+                return NULL;
+        for(i = 0; i < n; ++i) {
+                if(hosted[0] && !strcmp(hosted, towerdefense_roster_path[i])) {
+                        idx = (i + 1) % n;
+                        break;
+                }
+        }
+        towerdefense_selected = idx + 1;
+        return towerdefense_roster_name[idx];
+}
+
+static void hud_towerdefense_init() {
+        window_title(NULL);
+        window_mousemode(WINDOW_CURSOR_ENABLED);
+        towerdefense_find_root();
+        towerdefense_scan_maps();
+        towerdefense_scan_scores();
+        /* the server's /va word asks the roster through this hand */
+        td_server_set_map_advance_hook(towerdefense_map_advance_next);
+        if(towerdefense_selected > towerdefense_roster_count)
+                towerdefense_selected = 0;
+        if(towerdefense_coop_url && !towerdefense_coop_request) {
+                towerdefense_coop_count = 0;
+                towerdefense_coop_request = http_get(towerdefense_coop_url, NULL);
+        }
+}
+
+static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley) {
+        hud_common_render(ctx);
+
+        towerdefense_coop_poll();
+
+        mu_Rect frame = mu_rect(0, 0, settings.window_width, settings.window_height);
+        if(mu_begin_window_ex(ctx, "TowerDefense", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
+                mu_Container* cnt = mu_get_current_container(ctx);
+                cnt->rect = frame;
+
+                hud_common_sidebar(ctx, scalex, scaley);
+
+                hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
+                mu_begin_panel(ctx, "Content");
+                hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
+
+                /* microui expands a negative width from where the cell
+                   sits, so a filling cell only ever comes LAST: the button
+                   cells name the space they leave, {-start_w, -1}, the
+                   same convention the server list's Join/Local row uses.
+                   The old {-1, -start_w} let the first cell eat the whole
+                   row and clipped the button outside the panel. */
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                mu_button_ex(ctx, "Hold your ground against endless waves of zombies.", 0, MU_OPT_NOINTERACT);
+
+                /* the maps and their records: the panel the screen is about,
+                   close to half the window tall whatever the list holds */
+                mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.42F);
+                mu_begin_panel(ctx, "Maps");
+                int start_w = ctx->text_width(ctx->style->font, "Start", 0) * 2.0F;
+                mu_layout_row(ctx, 2, (int[]) {-start_w, -1}, 0);
+                char selected_label[96];
+                snprintf(selected_label, sizeof(selected_label), "Selected: %s",
+                         towerdefense_selected ? towerdefense_roster_name[towerdefense_selected - 1]
+                                               : "Termina Fields");
+                mu_button_ex(ctx, selected_label, 0, MU_OPT_NOINTERACT);
+                /* the one button that plays: it stands beside the selected
+                   map and launches the embedded server for it */
+                if(mu_button(ctx, "Start"))
+                        towerdefense_join_pending = true;
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                for(int i = 0; i <= towerdefense_roster_count; i++) {
+                        const char* name = i ? towerdefense_roster_name[i - 1] : "Termina Fields";
+                        int wave = towerdefense_best_wave(i ? towerdefense_roster_name[i - 1] : "");
+                        char caption[160];
+                        if(wave >= 0)
+                                snprintf(caption, sizeof(caption), "%s   (best wave %d)", name, wave);
+                        else
+                                snprintf(caption, sizeof(caption), "%s   - no wave survived yet", name);
+                        if(i == towerdefense_selected) {
+                                mu_Color old_button_bg = ctx->style->colors[MU_COLOR_BUTTON];
+                                ctx->style->colors[MU_COLOR_BUTTON] = ctx->style->colors[MU_COLOR_BORDER];
+                                mu_button_ex(ctx, caption, 0, MU_OPT_NOINTERACT);
+                                ctx->style->colors[MU_COLOR_BUTTON] = old_button_bg;
+                        } else if(mu_button(ctx, caption)) {
+                                towerdefense_selected = i;
+                        }
+                }
+                mu_end_panel(ctx);
+
+                /* the coop invite code: the field takes a host's own word -
+                   16777343:32890 or 192.168.1.4:32890 - and the Join button
+                   beside it walks there. The word a host hands its fellows
+                   is its own machine's address; the veils are gone, the
+                   field spends its word now */
+                int code_w = ctx->text_width(ctx->style->font, "Friend code:", 0) * 2.0F;
+                int join_w = ctx->text_width(ctx->style->font, "Join", 0) * 2.0F;
+                mu_layout_row(ctx, 3, (int[]) {code_w, -join_w, -1}, 0);
+                /* the coop invite code, stood down for the beta: the
+                   field and the Join beside it wear the border's own
+                   grey and answer nothing - the online coop is not
+                   supported yet, and the page says so below, where
+                   the games would stand */
+                {
+                        mu_Color old_button_bg = ctx->style->colors[MU_COLOR_BUTTON];
+                        mu_Color old_base_bg = ctx->style->colors[MU_COLOR_BASE];
+                        ctx->style->colors[MU_COLOR_BUTTON] = ctx->style->colors[MU_COLOR_BORDER];
+                        ctx->style->colors[MU_COLOR_BASE] = ctx->style->colors[MU_COLOR_BORDER];
+                        mu_button_ex(ctx, "Friend code:", 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
+                        hud_textbox(ctx, towerdefense_friend_code, sizeof(towerdefense_friend_code), MU_OPT_NOINTERACT);
+                        mu_button_ex(ctx, "Join", 0, MU_OPT_NOINTERACT);
+                        ctx->style->colors[MU_COLOR_BUTTON] = old_button_bg;
+                        ctx->style->colors[MU_COLOR_BASE] = old_base_bg;
+                }
+
+                /* half the space it used to fill: the maps own the screen */
+                mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.14F);
+                mu_begin_panel(ctx, "Public games");
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                if(!towerdefense_coop_count) {
+                        mu_button_ex(ctx, "Beta version - online co-op not yet supported", 0,
+                                     MU_OPT_NOFRAME | MU_OPT_ALIGNCENTER | MU_OPT_NOINTERACT);
+                }
+                for(int i = 0; i < towerdefense_coop_count; i++) {
+                        char caption[96];
+                        snprintf(caption, sizeof(caption), "%s   [%s]   %d player%s",
+                                 towerdefense_coop_name[i], towerdefense_coop_code[i],
+                                 towerdefense_coop_players[i], towerdefense_coop_players[i] == 1 ? "" : "s");
+                        mu_button_ex(ctx, caption, 0, MU_OPT_NOINTERACT);
+                }
+                mu_end_panel(ctx);
+
+                mu_end_panel(ctx);
+
+                mu_paint_reset(ctx);
+                mu_end_window(ctx);
+        }
+
+        /* the mode's own failures never showed: the chat popup only
+           draws in-game and on the server list, so the tower carries its
+           own copy of the modal, sized off the font like the server
+           list's reason box */
+        if(window_time() - chat_popup_timer < chat_popup_duration
+           && mu_begin_window_ex(ctx, "Tower Defense", mu_rect(200, 250, 300, 100),
+                                                         MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
+                mu_Container* cnt = mu_get_current_container(ctx);
+                mu_bring_to_front(ctx, cnt);
+                int th = ctx->text_height(ctx->style->font);
+                int pad = th;
+                int w = ctx->text_width(ctx->style->font, chat_popup, 0) + 4 * th;
+                int max_w = settings.window_width * 92 / 100;
+                if(w > max_w) w = max_w;
+                int h = ctx->style->title_height + 2 * th + 2 * pad;
+                cnt->rect = mu_rect((settings.window_width - w) / 2, (settings.window_height - h) / 3, w, h);
+                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                mu_text(ctx, chat_popup);
+                mu_end_window(ctx);
+        }
+
+        /* the join the buttons requested runs now that the frame is built */
+        if(towerdefense_join_pending) {
+                towerdefense_join_pending = false;
+                if(towerdefense_join_host) {
+                        /* The coop word: a fellow's own host, walked to
+                           directly - no embedded server to start, no map to
+                           pick, the field's whole word is the address. The
+                           dotted form is packed into the integer the aos://
+                           link speaks; the integer form rides as it is. */
+                        char addr[64];
+                        const char* code = towerdefense_friend_code;
+                        unsigned a, b, c, d, port;
+                        towerdefense_join_host = false;
+                        if(!code[0]) {
+                                log_warn("Tower Defense: no friend code to join");
+                                chat_showpopup("Type the host's code first", 5.0F, rgb(255, 0, 0));
+                                return;
+                        }
+                        if(sscanf(code, "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port) == 5
+                           && a < 256u && b < 256u && c < 256u && d < 256u
+                           && port > 0u && port < 65536u) {
+                                snprintf(addr, sizeof(addr), "aos://%u:%u",
+                                         (a << 24) | (b << 16) | (c << 8) | d, port);
+                        } else if(sscanf(code, "%u:%u", &a, &b) == 2 && b > 0u && b < 65536u) {
+                                snprintf(addr, sizeof(addr), "aos://%u:%u", a, b);
+                        } else {
+                                log_warn("Tower Defense: the code does not read as an address");
+                                chat_showpopup("The code does not read as an address", 5.0F, rgb(255, 0, 0));
+                                return;
+                        }
+                        server_c(addr, "Tower Defense", 0);
+                        return;
+                }
+                /* The mode's own ground: the embedded server hosts the picked
+                   map in-process on 127.0.0.1:32890 before the join walks the
+                   loopback to it - the same port the XRspades training host
+                   kept, so when an external host already owns the port the
+                   start call says so and the join below still finds that one.
+                   Every failure says so too now: a join at a dead port used
+                   to search for a few seconds and die without a word. */
+                const char* td_map_path = NULL;
+                if(towerdefense_selected > 0 && towerdefense_selected <= towerdefense_roster_count)
+                        td_map_path = towerdefense_roster_path[towerdefense_selected - 1];
+                if(!td_map_path) {
+                        /* the default row: the field the mode was born on */
+                        for(int i = 0; i < towerdefense_roster_count; i++) {
+                                if(!strcmp(towerdefense_roster_name[i], "Termina_FieldsTD")) {
+                                        td_map_path = towerdefense_roster_path[i];
+                                        break;
+                                }
+                        }
+                }
+                if(!td_map_path && towerdefense_maps_dir[0]) {
+                        static char td_default_map[512];
+                        snprintf(td_default_map, sizeof(td_default_map), "%s/Termina_FieldsTD.vxl", towerdefense_maps_dir);
+                        if(file_exists(td_default_map))
+                                td_map_path = td_default_map;
+                }
+                if(!td_map_path) {
+                        log_warn("Tower Defense: the map file could not be found");
+                        chat_showpopup("The map could not be found on disk", 5.0F, rgb(255, 0, 0));
+                        return;
+                }
+                if(!td_server_start(td_map_path)) {
+                        log_warn("Tower Defense: the embedded server could not start for %s", td_map_path);
+                        chat_showpopup("The embedded server could not start (see the log)", 5.0F, rgb(255, 0, 0));
+                        return;
+                }
+                server_c("aos://16777343:32890", "Tower Defense", 0);
+        }
+}
+
+static void hud_towerdefense_keyboard(int key, int action, int mods, int internal) {
+        (void)key; (void)action; (void)mods; (void)internal;
+}
+
+static void hud_towerdefense_touch(void* finger, int action, float x, float y, float dx, float dy) {
+        (void)finger; (void)action; (void)dx; (void)dy;
+        window_setmouseloc(x, y);
+}
+
+struct hud hud_towerdefense = {
+        hud_towerdefense_init,
+        NULL,
+        hud_towerdefense_render,
+        hud_towerdefense_keyboard,
+        NULL,
+        NULL,
+        NULL,
+        hud_towerdefense_touch,
+        NULL,
         0,
         0,
         NULL,

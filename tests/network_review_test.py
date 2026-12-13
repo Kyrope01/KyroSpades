@@ -68,9 +68,9 @@ int main(void){
  fail_alloc=0; fail_send=1; network_send_flags(1,bytes,1,0); assert(destroyed==1 && network_stats[0].outgoing==512);
  unsigned char shortchat[]={255,CHAT_BIG}; read_PacketChatMessage(shortchat,2); assert(!strcmp(shown,""));
  unsigned char popup[]={255,CHAT_INFO,'a','b'}; read_PacketChatMessage(popup,4); assert(!strcmp(shown,"ab"));
- bytes[0]=255;bytes[1]=CHAT_SYSTEM; read_PacketChatMessage(bytes,2000); assert(strlen(network_custom_reason)==252);
- bytes[0]=0;bytes[1]=CHAT_ALL; read_PacketChatMessage(bytes,2000); assert(chats==1 && strlen(shown)<=255);
- bytes[1]=200; read_PacketChatMessage(bytes,2000); assert(chats==1);
+ bytes[0]=255;bytes[1]=CHAT_SYSTEM; read_PacketChatMessage(bytes,2000); assert(strlen(network_custom_reason)==252 && chats==1); /* the mode's voice stands in the chat too */
+ bytes[0]=0;bytes[1]=CHAT_ALL; read_PacketChatMessage(bytes,2000); assert(chats==2 && strlen(shown)<=255);
+ bytes[1]=200; read_PacketChatMessage(bytes,2000); assert(chats==2);
  char ip[32];int port;
  assert(network_identifier_split("aos://4294967295:32887",ip,&port) && !strcmp(ip,"255.255.255.255"));
  assert(!network_identifier_split("aos://4294967296",ip,&port));
@@ -85,3 +85,6 @@ with tempfile.TemporaryDirectory() as d:
 assert 'territory_count >\n           sizeof(p->gamemode_data.tc.territory)' in s
 assert 'len < (int)sizeof(struct PacketMapStart076)' in s
 assert 'if(!network_connected || !network_update())' in s
+# The mode's own voice rides the system chat: the word stands in the
+# chat, and the kick's reason is only the last of it.
+assert '// dont add message to chat' not in s

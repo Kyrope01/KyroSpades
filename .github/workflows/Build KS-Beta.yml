@@ -1,12 +1,20 @@
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ci/beta-build, main]
 
 jobs:
   build:
     name: Build for ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # The hosted macOS runners go through capacity crunches for days on end
+    # ("not acquired by Runner of type hosted"); a leg that never started
+    # says nothing about the code and must not redden the whole run, spook
+    # the doctor or hold the Beta's users on the platforms that did build.
+    # The leg still shows its own red X in the Actions tab.
+    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +68,27 @@ jobs:
           cd build
           cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ..
           make -j$(nproc)
+
+      # The smoke suite, the same test dev.sh runs by default, on the same
+      # MSYS2 toolchain the players' builds use. The rest of tests/ stays a
+      # local dev.sh "test" mode affair: many harnesses need a desktop
+      # machine (audio, local servers, dev-only libs), so CI gates on the
+      # smoke suite only. A failed test reddens the job (the release still
+      # ships whatever built, its own job runs even on failure), and the
+      # log names the failures.
+      - name: Run smoke test (Windows)
+        if: matrix.platform == 'windows'
+        shell: msys2 {0}
+        run: |
+          failed=""
+          for t in tests/smoke_ext_test.py; do
+            echo "-- $t"
+            if python3 "$t"; then :; else echo "!! FAILED: $t"; failed="$failed $t"; fi
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Test failures:$failed"
+            exit 1
+          fi
 
       - name: Bundle DLLs (Windows)
         if: matrix.platform == 'windows'
@@ -463,6 +492,11 @@ jobs:
     name: Build for iOS
     runs-on: macos-15
     timeout-minutes: 90
+    # Same hosted-macOS capacity story as the macos-15-intel leg above: the
+    # run stays green when the runner never shows up, the job keeps its own
+    # red X, and the release (which globs its files) simply ships without
+    # the ipa until the runners come back.
+    continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4

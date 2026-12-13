@@ -181,6 +181,9 @@ list(APPEND CLIENT_SOURCES aabb.c localserver.c)
 list(APPEND CLIENT_SOURCES camera.c)
 list(APPEND CLIENT_SOURCES cameracontroller.c)
 list(APPEND CLIENT_SOURCES aimtrainer.c)
+list(APPEND CLIENT_SOURCES td_server.c)
+list(APPEND CLIENT_SOURCES td_horde.c)
+list(APPEND CLIENT_SOURCES td_physics.c)
 list(APPEND CLIENT_SOURCES chunk.c)
 list(APPEND CLIENT_SOURCES config.c)
 list(APPEND CLIENT_SOURCES dr_wav.c)
@@ -207,6 +210,7 @@ list(APPEND CLIENT_SOURCES model.c)
 list(APPEND CLIENT_SOURCES skins.c)
 list(APPEND CLIENT_SOURCES network.c teamplay.c pie_menu.c pie_menu_ext.c teamplay_draw.c flashlight_ext.c vr_presence_ext.c)
 list(APPEND CLIENT_SOURCES daytime_weather.c)
+list(APPEND CLIENT_SOURCES smoke_ext.c smoke_ext_render.c smoke_ext_turrets.c smoke_ext_boss.c smoke_ext_outfits.c smoke_ext_intro.c smoke_ext_store.c)
 list(APPEND CLIENT_SOURCES charset.c)
 list(APPEND CLIENT_SOURCES client_key.c)
 list(APPEND CLIENT_SOURCES killfeed.c)
@@ -632,6 +636,8 @@ if(NOT ANDROID)
                 TARGET ${KS_TARGET}
                 POST_BUILD
                 COMMENT "Copying resources..."
+                COMMAND ${CMAKE_COMMAND} -DRUNTIME_DIR=${KyroSpades_SOURCE_DIR}/build/KyroSpades
+                         -P ${KyroSpades_SOURCE_DIR}/cmake/config_stash.cmake
                 COMMAND ${CMAKE_COMMAND} -E copy_directory ${KyroSpades_SOURCE_DIR}/resources ${KyroSpades_SOURCE_DIR}/build/KyroSpades
         )
 
@@ -696,6 +702,8 @@ if(NOT ANDROID)
                 POST_BUILD
                 COMMENT "Copying overrides..."
                 COMMAND ${CMAKE_COMMAND} -E copy_directory ${KyroSpades_SOURCE_DIR}/resources.override ${KyroSpades_SOURCE_DIR}/build/KyroSpades
+                COMMAND ${CMAKE_COMMAND} -DRUNTIME_DIR=${KyroSpades_SOURCE_DIR}/build/KyroSpades
+                         -P ${KyroSpades_SOURCE_DIR}/cmake/config_restore.cmake
         )
 
         install(

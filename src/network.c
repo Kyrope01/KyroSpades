@@ -60,6 +60,8 @@
 #include "damagefx.h"
 #include "lighting.h"
 #include "glowing_blocks.h"
+#include "smoke_ext.h"
+#include "smoke_ext_intro.h"
 #ifdef KS_LOCAL_SERVER
 #include <ngnet/transport.h>
 #include <ngnet/p2p.h>
@@ -227,7 +229,11 @@ void read_PacketChatMessage(void* data, int len) {
                                 if(msg_len > NETWORK_CUSTOM_REASON_MAX) msg_len = NETWORK_CUSTOM_REASON_MAX;
                                 memcpy(network_custom_reason, p->message, msg_len);
                                 network_custom_reason[msg_len] = 0;
-                                return; // dont add message to chat
+                                /* The word also stands in the chat: the
+                                   mode's own voice - the store's
+                                   verdicts, the waves' own telling -
+                                   rides the same packet, and a kick's
+                                   reason is only the last of it. */
                         }
                         m[0] = 0;
                         break;
@@ -1182,14 +1188,14 @@ void read_PacketGrenade(void* data, int len) {
                 return;
         /* Simulation casts positions to int and integrates velocity. Reject
            nonfinite and wildly unreasonable values before they reach it. */
-        if(!isfinite(p->fuse_length) || p->fuse_length < 0.0F || p->fuse_length > 60.0F ||
+        if(!isfinite(p->fuse_length) || p->fuse_length > 60.0F ||
            !isfinite(p->x) || !isfinite(p->y) || !isfinite(p->z) ||
            !isfinite(p->vx) || !isfinite(p->vy) || !isfinite(p->vz) ||
            fabsf(p->x) > 1000000.0F || fabsf(p->y) > 1000000.0F || fabsf(p->z) > 1000000.0F ||
            fabsf(p->vx) > 10000.0F || fabsf(p->vy) > 10000.0F || fabsf(p->vz) > 10000.0F)
                 return;
 
-        grenade_add(&(struct Grenade) {
+        struct Grenade grenade = {
                 .team = players[p->player_id].team,
                 .owner_id = p->player_id,
                 .fuse_length = p->fuse_length,
@@ -1199,7 +1205,42 @@ void read_PacketGrenade(void* data, int len) {
                 .velocity.x = p->vx,
                 .velocity.y = -p->vz,
                 .velocity.z = p->vy,
-        });
+        };
+        /* The Tower Defense projectiles read their kind off the thrower:
+           the boss's own bolt (an id no slot holds) flies the spitter's
+           spitball, its fury's head throw flies a boomer's head, and a
+           zombie-team thrower's breath is the spitter's bile - all acid,
+           a pool on the landing and never a crater. */
+        if(p->player_id == GRENADE_THROWER_BOSS_BOLT) {
+                grenade.acid = 1;
+                grenade.team = TEAM_2;
+        } else if(p->player_id == GRENADE_THROWER_BOSS_HEAD) {
+                grenade.head = 1;
+                grenade.team = TEAM_2;
+        } else if(player_team_is_zombie(grenade.team)) {
+                grenade.acid = 1;
+        }
+        /* The RPG's own round: the fuse below zero is its word, and
+           the velocity the direction alone. The flight is the
+           entity's own straight cruise - a block a tick, a light bow
+           - and the fuse it keeps is the range's own span, the burst
+           of air at the end of the road when nothing stood in it. */
+        if(p->fuse_length < 0.0F && !grenade.acid) {
+                float vlen = sqrtf(grenade.velocity.x * grenade.velocity.x
+                                  + grenade.velocity.y * grenade.velocity.y
+                                  + grenade.velocity.z * grenade.velocity.z);
+                grenade.rocket = 1;
+                grenade.fuse_length = GRENADE_ROCKET_RANGE / GRENADE_ROCKET_SPEED;
+                if(vlen > 0.0001F) {
+                        grenade.velocity.x = grenade.velocity.x / vlen
+                                             * (GRENADE_ROCKET_SPEED / 32.0F);
+                        grenade.velocity.y = grenade.velocity.y / vlen
+                                             * (GRENADE_ROCKET_SPEED / 32.0F);
+                        grenade.velocity.z = grenade.velocity.z / vlen
+                                             * (GRENADE_ROCKET_SPEED / 32.0F);
+                }
+        }
+        grenade_add(&grenade);
 }
 
 void read_PacketSetHP(void* data, int len) {
@@ -1648,6 +1689,26 @@ static void read_PacketPlayerOutfit(void* data, int len) {
         }
 }
 
+/* Training's bosses knock their target away: one packet, sent only to the
+   client that owns the kicked player. Three floats of velocity: x and y
+   horizontal, z the jump lift. */
+#define PACKET_CRUSH_KICK_ID 40
+static void read_PacketCrushKick(void* data, int len) {
+        if(len != 12) {
+                log_warn("Invalid CrushKick packet size: %d", len + 1);
+                return;
+        }
+        struct Player* p = &players[local_player_id];
+        if(!p->connected || !p->alive)
+                return;
+        float kick[3];
+        memcpy(kick, data, sizeof(kick));
+        p->physics.velocity.x += kick[0];
+        p->physics.velocity.y += kick[1];
+        /* z is the jump lift: the strongest lift wins. */
+        p->physics.velocity.z = p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2];
+}
+
 /* Client Key (extension 2): the server sends one Challenge, this client answers
    it at most once per connection, and a client that was told not to identify
    itself stays quiet. */
@@ -1733,11 +1794,19 @@ void read_PacketExtInfo(void* data, int len) {
                            && p->entries[k].version >= DAYTIME_WEATHER_VERSION)
                                 supports_daytime_weather = true;
                 daytime_weather_set_negotiated(supports_daytime_weather);
+                /* Smoke: claim only what this module parses, and only
+                   when the player turns the extension on. */
+                bool supports_smoke = false;
+                for(int k = 0; k < p->length; k++)
+                        if(p->entries[k].id == SMOKE_EXT_ID
+                           && p->entries[k].version >= SMOKE_IMPLEMENTED_VERSION)
+                                supports_smoke = settings.smoke_extension != 0;
+                smoke_ext_set_negotiated(supports_smoke);
                 struct PacketExtInfo reply;
                 reply.length = 4 + (supports_teamplay ? 1 : 0) + (supports_flashlight ? 1 : 0)
                         + (supports_player_outfit ? 1 : 0) + (supports_pie_menu ? 1 : 0)
                         + (supports_damage_markers ? 1 : 0) + (supports_client_key ? 1 : 0)
-                        + (supports_daytime_weather ? 1 : 0) + (supports_vr_presence ? 1 : 0);
+                        + (supports_daytime_weather ? 1 : 0) + (supports_smoke ? 1 : 0) + (supports_vr_presence ? 1 : 0);
                 reply.entries[0] = (struct PacketExtInfoEntry) {
                         .id = EXT_PLAYER_PROPERTIES,
                         .version = 1,
@@ -1772,6 +1841,9 @@ void read_PacketExtInfo(void* data, int len) {
                 if(supports_daytime_weather)
                         reply.entries[next_entry++] =
                                 (struct PacketExtInfoEntry){ EXT_DAYTIME_WEATHER, DAYTIME_WEATHER_VERSION };
+                if(supports_smoke)
+                        reply.entries[next_entry++] =
+                                (struct PacketExtInfoEntry){ SMOKE_EXT_ID, SMOKE_IMPLEMENTED_VERSION };
                 if(supports_vr_presence)
                         reply.entries[next_entry++] = (struct PacketExtInfoEntry){ VR_PRESENCE_EXT_ID, 1 };
                 network_send(PACKET_EXTINFO_ID, &reply, reply.length * sizeof(struct PacketExtInfoEntry) + 1);
@@ -1958,6 +2030,9 @@ void network_send(int id, void* data, int len) {
 void network_send_chat(unsigned char chat_type, const char* text) {
         unsigned char packet[2 + sizeof(((struct PacketChatMessage*)0)->message)];
         if(!text) text = "";
+        /* The Tower Defense presentation: /tips raises the mode's page
+           and never reaches the wire. */
+        if(smoke_ext_intro_intercept_chat(text)) return;
         size_t length = strlen(text);
         /* The message field holds the prefix, the body and its terminator. */
         const size_t capacity = sizeof(((struct PacketChatMessage*)0)->message) - 1;
@@ -1990,6 +2065,7 @@ void network_disconnect() {
         flashlight_ext_reset_connection();
         vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();
@@ -2099,6 +2175,7 @@ int network_connect(char* ip, int port) {
         flashlight_ext_reset_connection();
         vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();
@@ -2207,6 +2284,7 @@ int network_connect_room(const char* code, const char* password) {
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
         pie_menu_ext_reset_connection();
+        smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
         player_outfit_ext_set_negotiated(false);
         player_outfit_ext_reset_map();
@@ -2371,6 +2449,7 @@ void network_service(void) {
                                 flashlight_ext_reset_connection();
                                 vr_presence_ext_reset_connection();
                                 pie_menu_ext_reset_connection();
+                                smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
                                 player_outfit_ext_set_negotiated(false);
                                 player_outfit_ext_reset_map();
@@ -2523,6 +2602,10 @@ static void read_PacketPieMenu(void* data, int len) {
         if(len > 0 && data) pie_menu_ext_receive((const uint8_t*)data, (size_t)len);
 }
 
+static void read_PacketSmoke(void* data, int len) {
+        if(len > 0 && data) smoke_ext_receive((const uint8_t*)data, (size_t)len);
+}
+
 static void read_PacketTeamplay(void* data, int len) {
         if(len <= 0 || !data) return;
         teamplay_receive(data, (size_t)len, demo_is_seeking(),
@@ -2580,4 +2663,6 @@ void network_init() {
         packets[PACKET_EXT_BASE + EXT_PLAYER_OUTFIT] = read_PacketPlayerOutfit;
         packets[PACKET_CLIENT_KEY_ID] = read_PacketClientKey;
         packets[DAYTIME_WEATHER_PACKET_ID] = read_PacketDaytimeWeather;
+        packets[SMOKE_PACKET_ID] = read_PacketSmoke;
+        packets[PACKET_CRUSH_KICK_ID] = read_PacketCrushKick;
 }

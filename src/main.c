@@ -66,6 +66,8 @@
 #include "lighting.h"
 #include "flashlight_ext.h"
 #include "glowing_blocks.h"
+#include "smoke_ext.h"
+#include "smoke_ext_store.h"
 #include "shadow.h"
 #include "water.h"
 #include "postprocess.h"
@@ -349,6 +351,21 @@ static bool intel_drop_render_y(float dx, float dy, float dz, float* render_y) {
         return true;
 }
 
+/* The Smoke extension's Core sub moves the base the tent marks and the
+   intel drawn over it, the way XRSpades moves the CTF flag: the core's
+   own packet is the only one that can say it moved mid game. */
+static void apply_smoke_core(void) {
+        int16_t x, y, z;
+        if(!smoke_ext_core(&x, &y, &z) || gamestate.gamemode_type != GAMEMODE_CTF)
+                return;
+        gamestate.gamemode.ctf.team_1_base.x = (float)x + 0.5F;
+        gamestate.gamemode.ctf.team_1_base.y = (float)y + 0.5F;
+        gamestate.gamemode.ctf.team_1_base.z = (float)z + 1.0F;
+        gamestate.gamemode.ctf.team_1_intel_location.dropped.x = (float)x + 0.5F;
+        gamestate.gamemode.ctf.team_1_intel_location.dropped.y = (float)y + 0.5F;
+        gamestate.gamemode.ctf.team_1_intel_location.dropped.z = (float)z;
+}
+
 static void render_objective_models(void) {
         /* Rest the dropped intel on the floor: scan downward from the drop
            cell for the first solid block and sit the model's bottom on its
@@ -477,6 +494,8 @@ void drawScene() {
         matrix_upload();
 
         render_objective_models();
+        smoke_ext_turrets_render();
+        smoke_ext_boss_render();
 }
 
 /* SDL's on-screen framebuffer.
@@ -1237,7 +1256,15 @@ void display() {
                                         g.x = players[local_player_id].pos.x;
                                         g.y = players[local_player_id].pos.z;
                                         g.z = 63.0F - players[local_player_id].pos.y;
-                                        g.fuse_length = g.vx = g.vy = g.vz = 0.0F;
+                                        /* the pin's own clock speaks the rocket's
+                                           word too, when the dress is bought */
+                                        if(smoke_ext_store_tier(4) >= 1) {
+                                            g.fuse_length = -1.0F;
+                                            g.vx = players[local_player_id].orientation.x;
+                                            g.vy = players[local_player_id].orientation.z;
+                                            g.vz = -players[local_player_id].orientation.y;
+                                        } else
+                                            g.fuse_length = g.vx = g.vy = g.vz = 0.0F;
                                         network_send(PACKET_GRENADE_ID, &g, sizeof(g));
                                         read_PacketGrenade(&g, sizeof(g));
                                         players[local_player_id].input.buttons.lmb_start = window_time();
@@ -2543,6 +2570,7 @@ int main(int argc, char** argv) {
            disabled individually in settings): floating damage numbers,
            session/technical stats, the live player counter and spectator ESP. */
         settings.damage_numbers = 1;
+        settings.boss_xray = 1;
         settings.killfeed_distance = 1; /* killfeed says how far the kill came from */
         settings.player_stats = 1;
         settings.player_technical_stats = 1;
@@ -2848,6 +2876,10 @@ int main(int argc, char** argv) {
                                         if(hud_active == &hud_ingame)
                                                 aimtrainer_tick(PHYSICS_STEP_TIME);
                                         grenade_update(PHYSICS_STEP_TIME);
+                                        smoke_ext_render(PHYSICS_STEP_TIME);
+                                        smoke_ext_turrets_update(PHYSICS_STEP_TIME);
+                                        smoke_ext_boss_update(PHYSICS_STEP_TIME);
+                                        apply_smoke_core();
                                 }
                         }
 

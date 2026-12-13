@@ -15,6 +15,8 @@ mouse = hud[hud.index('        /* The menu owns attack buttons:'):
 assert 'WINDOW_MOUSE_MMB' not in mouse  # middle click is no longer a menu control
 assert 'if(action == WINDOW_RELEASE) pie_key_down = 0' in key
 assert 'pie_menu_close(true)' not in key  # releasing G must never select
+assert "the store stands up in the pie's place" in key
+assert 'window_mousemode(WINDOW_CURSOR_ENABLED);' in key
 stubs = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -30,6 +32,20 @@ stubs = r'''
 static int opened, page, selected, commits, cancels, opens, cycles;
 static int pie_key_down, pie_attack_suppressed[2], button_map[3], local_player_drag_active;
 static int show_exit, cp_open, chat_input_mode, screen_current;
+/* The mode's store, near the core only. */
+#define WINDOW_CURSOR_ENABLED 1
+#define CAMERAMODE_FPS 1
+#define PLAYERS_MAX 255
+#define SMOKE_STORE_GUNS 0
+static int camera_mode = CAMERAMODE_FPS;
+static int local_player_id = 1;
+static int td_store_open, td_store_tab, near_core, window_mousemode_calls;
+static float td_store_scroll;
+struct smoke_store { int _; };
+static struct { int alive; } players[PLAYERS_MAX];
+static const struct smoke_store* smoke_ext_store(void) { static struct smoke_store s; return &s; }
+static int td_store_near_core(const struct smoke_store* s) { (void)s; return near_core; }
+static void window_mousemode(int mode) { (void)mode; window_mousemode_calls++; }
 static int demo_is_playing(void) {return 0;}
 static int pie_menu_opened(void) {return opened;}
 static int pie_menu_has_selection(void) {return opened && selected;}
@@ -43,6 +59,18 @@ static void on_mouse(int button,int action) {
 ''' + mouse + r'''
 }
 int main(void) {
+    /* Near the core the menu key stands the store up in the pie's place. */
+    near_core = 1;
+    players[1].alive = 1;
+    button_map[0]=1; local_player_drag_active=1;
+    on_key(WINDOW_KEY_PIE_MENU,WINDOW_PRESS);
+    assert(td_store_open && td_store_tab==SMOKE_STORE_GUNS);
+    assert(opens==0 && cycles==0 && !opened);
+    assert(button_map[0]==0 && local_player_drag_active==0);
+    assert(window_mousemode_calls==1);
+    on_key(WINDOW_KEY_PIE_MENU,WINDOW_RELEASE);
+    td_store_open = 0;
+    near_core = 0;
     button_map[0]=1; local_player_drag_active=1;
     on_key(WINDOW_KEY_PIE_MENU,WINDOW_PRESS);
     assert(opened && opens==1 && button_map[0]==0 && local_player_drag_active==0);
@@ -96,6 +124,7 @@ close_test = r'''
 #define CAMERAMODE_BODYVIEW 3
 static int network_connected = 1, network_logged_in = 1, network_map_transfer = 0;
 static int show_exit, cp_open, chat_input_mode, screen_current, playing, closes;
+static int td_intro_open, td_store_open;
 static int opened = 1, server_menu;
 static int camera_mode = CAMERAMODE_FPS;
 static unsigned char local_player_id = 1;

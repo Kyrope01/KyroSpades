@@ -50,6 +50,9 @@
 #include "lighting.h"
 #include "flashlight_ext.h"
 #include "vr_presence_ext.h"
+#include "smoke_ext.h"
+#include "smoke_ext_outfits.h"
+#include "smoke_ext_store.h"
 #include <math.h>
 #include "cameracontroller.h"
 bool player_team_is_zombie(unsigned char team) {
@@ -99,9 +102,8 @@ static unsigned char player_outfit_resolve(unsigned char player_id, unsigned cha
 		else
 			outfit = player_team_is_zombie(team) ? 1 : 0;
 	}
-	/* This client currently ships art only for Soldier (0) and Undead (1).
-	   Unknown or unimplemented outfits must render as the normal model. */
-	return outfit == 1 ? 1 : 0;
+	/* The outfit ids now name whole model sets, resolved at render time. */
+	return outfit;
 }
 
 /* A static array starts at zero, which here means "team 1's colour"; every id
@@ -144,7 +146,7 @@ void player_outfit_ext_reset_player(unsigned char player_id) {
 }
 
 void player_outfit_ext_set_player(unsigned char player_id, unsigned char outfit, unsigned char colour) {
-	player_outfit_overrides[player_id] = outfit == 255 ? 255 : (outfit == 1 ? 1 : 0);
+	player_outfit_overrides[player_id] = outfit;
 	/* Only 0, 1 and 255 name a colour; anything else leaves the player in
 	   their own team's, as an absent Colour would. */
 	player_outfit_colours[player_id] = colour == 0 || colour == 1 ? colour : 255;
@@ -166,7 +168,7 @@ void player_outfit_ext_set_teams(const unsigned char* entries, int length) {
 		unsigned char outfit = entries[i + 1];
 		if(team > 1) /* only teams 0 and 1 exist; the rest are ignored */
 			continue;
-		player_team_outfits[team] = outfit == 1 ? 1 : 0;
+		player_team_outfits[team] = outfit;
 	}
 	player_team_outfits_received = true;
 }
@@ -340,8 +342,11 @@ static bool send_block(int x, int y, int z) {
     /* Stock is server-authoritative through PlayerProperties/Restock, but
        waiting for the echo would make the HUD lag a full round trip. Predict
        the decrement here only -- the echo handlers must not decrement again
-       or every build is counted twice and the stock never refills correctly. */
-    if(local_player_blocks)
+       or every build is counted twice and the stock never refills correctly.
+       the tower spends no block: the store's word heard once is the tower's
+       own mark, and the hand it raises stands in a standing fifty, built
+       with and never spent, the same word the wire keeps saying. */
+    if(!smoke_ext_store() && local_player_blocks)
         local_player_blocks--;
     p->item_showup = window_time();
     return true;
@@ -414,6 +419,7 @@ void player_save_corpse(int player_id) {
 	corpses[slot].velocity = p->physics.velocity;
 	corpses[slot].team = p->team;
 	corpses[slot].is_zombie = player_uses_undead_outfit(p);
+	corpses[slot].outfit = p->outfit;
 }
 
 void player_clear_corpses(void) {
@@ -489,8 +495,8 @@ void player_render_corpses(void) {
 		if(c->velocity.y < 0.05F && c->pos.y < 1.5F)
 			matrix_translate(matrix_model, 0.0F, (sin(game_time() * 1.5F) - 1.0F) * 0.1F, 0.0F);
 		matrix_upload();
-		kv6_render(c->is_zombie && model_zombie_dead.voxels
-			? &model_zombie_dead : &model_playerdead, c->team);
+		kv6_render(smoke_ext_outfits_part(c->outfit, c->player_id, SMOKE_OUTFIT_DEAD,
+			&model_zombie_dead, &model_playerdead), c->team);
 		matrix_pop(matrix_model);
 	}
 }
@@ -2023,8 +2029,8 @@ void player_render(struct Player* p, int id) {
 				}
 				glDisable(GL_DEPTH_TEST);
 			}
-			kv6_render(player_uses_undead_outfit(p) && model_zombie_dead.voxels
-				? &model_zombie_dead : &model_playerdead, player_model_team(p, id));
+			kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_DEAD,
+				&model_zombie_dead, &model_playerdead), player_model_team(p, id));
 			if(esp_active) {
 				glEnable(GL_DEPTH_TEST);
 			}
@@ -2056,16 +2062,15 @@ void player_render(struct Player* p, int id) {
 	}
 	bool crouch = vr ? vrb.crouch : p->input.keys.crouch;
 
-	bool zombie_team = player_uses_undead_outfit(p);
 	struct kv6_t* torso = crouch
-		? (zombie_team && model_zombie_torsoc.voxels ? &model_zombie_torsoc : &model_playertorsoc)
-		: (zombie_team && model_zombie_torso.voxels ? &model_zombie_torso : &model_playertorso);
+		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_TORSOC, &model_zombie_torsoc, &model_playertorsoc)
+		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_TORSO, &model_zombie_torso, &model_playertorso);
 	struct kv6_t* leg_left = crouch
-		? (zombie_team && model_zombie_legc.voxels ? &model_zombie_legc : &model_playerlegc)
-		: (zombie_team && model_zombie_leg.voxels ? &model_zombie_leg : &model_playerleg);
+		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGC, &model_zombie_legc, &model_playerlegc)
+		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEG, &model_zombie_leg, &model_playerleg);
 	struct kv6_t* leg_right = crouch
-		? (zombie_team && model_zombie_legrightc.voxels ? &model_zombie_legrightc : leg_left)
-		: (zombie_team && model_zombie_legright.voxels ? &model_zombie_legright : leg_left);
+		? smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGRIGHTC, &model_zombie_legrightc, leg_left)
+		: smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_LEGRIGHT, &model_zombie_legright, leg_left);
 	float height = player_height(p);
 	if(id != local_player_id)
 		height -= 0.25F;
@@ -2123,8 +2128,8 @@ void player_render(struct Player* p, int id) {
 			matrix_push(matrix_model);
 			vr_apply_upright(vrb.f.head.forward, vrb.f.head.up, vrb.top);
 			matrix_upload();
-			kv6_render(zombie_team && model_zombie_head.voxels
-				? &model_zombie_head : &model_playerhead, player_model_team(p, id));
+			kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_HEAD,
+				&model_zombie_head, &model_playerhead), player_model_team(p, id));
 			matrix_pop(matrix_model);
 		} else {
 		matrix_push(matrix_model);
@@ -2138,8 +2143,8 @@ void player_render(struct Player* p, int id) {
 		matrix_pointAt(matrix_model, ox, oy, oz);
 		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
 		matrix_upload();
-		kv6_render(zombie_team && model_zombie_head.voxels
-			? &model_zombie_head : &model_playerhead, player_model_team(p, id));
+		kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_HEAD,
+			&model_zombie_head, &model_playerhead), player_model_team(p, id));
 		matrix_pop(matrix_model);
 		}
 
@@ -2392,8 +2397,8 @@ void player_render(struct Player* p, int id) {
 			glDisable(GL_DEPTH_TEST);
 		}
 		matrix_upload();
-		kv6_render(zombie_team && model_zombie_arms.voxels
-			? &model_zombie_arms : &model_playerarms, player_model_team(p, id));
+		kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_ARMS,
+			&model_zombie_arms, &model_playerarms), player_model_team(p, id));
 		if(esp_active) {
 			glEnable(GL_DEPTH_TEST);
 		}
@@ -2419,7 +2424,16 @@ void player_render(struct Player* p, int id) {
 		glDisable(GL_DEPTH_TEST);
 	}
 	switch(p->held_item) {
-		case TOOL_SPADE: kv6_render(&model_spade, p->team); break;
+		/* The zombie outfits dig with their own tools, whatever the
+		   store dressed; the tiers the wire says the local player
+		   owns dress the guns in their hands, the stock shape until
+		   then. */
+		case TOOL_SPADE: {
+			struct kv6_t* tool = smoke_ext_outfits_tool(p->outfit, id);
+			if(!tool && id == local_player_id)
+				tool = smoke_ext_store_dress(3);
+			kv6_render(tool ? tool : &model_spade, p->team);
+		} break;
 		case TOOL_BLOCK:
 			model_block.red = p->block.red / 255.0F;
 			model_block.green = p->block.green / 255.0F;
@@ -2429,13 +2443,40 @@ void player_render(struct Player* p, int id) {
 		case TOOL_GUN:
 			if(!hide_ads_viewmodel) {
 				switch(p->weapon) {
-					case WEAPON_RIFLE: kv6_render(&model_semi, p->team); break;
-					case WEAPON_SMG: kv6_render(&model_smg, p->team); break;
-					case WEAPON_SHOTGUN: kv6_render(&model_shotgun, p->team); break;
+					case WEAPON_RIFLE: {
+						struct kv6_t* dress = id == local_player_id
+							? smoke_ext_store_dress(0) : NULL;
+						kv6_render(dress ? dress : &model_semi, p->team);
+					} break;
+					case WEAPON_SMG: {
+						struct kv6_t* dress = id == local_player_id
+							? smoke_ext_store_dress(1) : NULL;
+						kv6_render(dress ? dress : &model_smg, p->team);
+					} break;
+					case WEAPON_SHOTGUN: {
+						struct kv6_t* dress = id == local_player_id
+							? smoke_ext_store_dress(2) : NULL;
+						kv6_render(dress ? dress : &model_shotgun, p->team);
+					} break;
 				}
 			}
 			break;
-		case TOOL_GRENADE: kv6_render(&model_grenade, p->team); break;
+		case TOOL_GRENADE: {
+			struct kv6_t* dress = id == local_player_id
+				? smoke_ext_store_dress(4) : NULL;
+			/* The rocket's own model stands backwards in its kv6:
+			   the tail the pak points at the eye, the nose at the
+			   world, so the hand turns it about its own up before
+			   it draws, and the matrix back again, leaving the
+			   flash and the casings their own places */
+			if(dress) {
+				matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);
+				kv6_render(dress, p->team);
+				matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);
+			} else {
+				kv6_render(&model_grenade, p->team);
+			}
+		} break;
 	}
 	if(esp_active && render_fpv) {
 		glEnable(GL_DEPTH_TEST);

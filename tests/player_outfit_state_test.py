@@ -67,8 +67,8 @@ int main(void) {
     assert(players[3].outfit == 1);
     player_outfit_ext_set_player(3, 255, 255);
     assert(players[3].outfit == 1);
-    player_outfit_ext_set_player(3, 200, 255); /* no local art: Soldier fallback */
-    assert(players[3].outfit == 0);
+    player_outfit_ext_set_player(3, 200, 255); /* no local art: kept for the renderer */
+    assert(players[3].outfit == 200);
 
     /* The Colour byte names the team whose colour the outfit wears; 255, or a
        value that is not a team, leaves the player in their own team's. */

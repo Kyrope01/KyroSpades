@@ -123,6 +123,9 @@ void sound_rain_update(float dt);
 void sound_volume(float vol);
 void sound_create_sticky(struct Sound_wav* w, struct Player* player, int player_id);
 void sound_create(enum sound_space option, struct Sound_wav* w, float x, float y, float z);
+/* A world play with an explicit gain: XRSpades-style quiet one-shots
+ * (the turret spin tick) without touching the shared buffers. */
+void sound_create_volume(enum sound_space option, struct Sound_wav* w, float x, float y, float z, float vol);
 void sound_update(void);
 int sound_reload(struct Sound_wav* wav, const char* name, float min, float max);
 void sound_load(struct Sound_wav* wav, char* name, float min, float max);

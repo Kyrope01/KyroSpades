@@ -31,6 +31,8 @@ stub = r'''
 #define EXT_DAYTIME_WEATHER 0x33
 #define DAYTIME_WEATHER_VERSION 1
 #define VR_PRESENCE_EXT_ID 0x3A
+#define SMOKE_EXT_ID 0x3F
+#define SMOKE_IMPLEMENTED_VERSION 3
 #pragma pack(push,1)
 struct PacketExtInfoEntry {uint8_t id,version;};
 struct PacketExtInfo {uint8_t length;struct PacketExtInfoEntry entries[256];};
@@ -49,6 +51,11 @@ static void damagenumbers_set_server_authoritative(bool yes) {damage_markers_neg
 static void client_key_set_negotiated(bool yes) {client_key_negotiated=yes;}
 static void daytime_weather_set_negotiated(bool yes) {daytime_weather_negotiated=yes;}
 static void vr_presence_ext_set_negotiated(bool yes) {vr_presence_negotiated=yes;}
+/* The Smoke extension is claimed only when the server offers it and the
+   player left it on; the test never offers it. */
+static bool smoke_negotiated;
+static void smoke_ext_set_negotiated(bool yes) {smoke_negotiated=yes;}
+struct { int smoke_extension; } settings = {1};
 static bool client_key_enabled(void) {return client_key_allowed;}
 static void network_send(int id,void* data,int len) {
     sent_id=id;sent_len=len;sends++;memcpy(&reply,data,(size_t)len);

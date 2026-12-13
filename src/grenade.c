@@ -35,8 +35,43 @@
 #include "camera.h"
 #include "cameracontroller.h"
 #include "lighting.h"
+#include "smoke_ext.h"
 
 struct entity_system grenades;
+
+/* The acid's and the fury's own faces: the spitter's spitball and the
+   boss's thrown head, loaded once from the mode's tree at the scale
+   the player parts wear. A face the folder does not ship falls back
+   to the stock grenade's own shape. The rocket rides its road at a
+   quarter of that: the round is a smaller word in flight, three
+   quarters off the scale the parts wear. */
+static struct kv6_t grenade_acid_model, grenade_head_model,
+                   grenade_rocket_model;
+static bool grenade_models_tried = false;
+
+/* The spit's own splash: the set's impact sample, loaded once. A
+   file the folder does not ship stays an empty buffer, and an empty
+   buffer never plays: a missing sample is silence, never a crash. */
+static struct Sound_wav grenade_acid_sound;
+static bool grenade_sounds_tried = false;
+
+static struct kv6_t* grenade_face(const struct Grenade* g) {
+	if(!grenade_models_tried) {
+		grenade_models_tried = true;
+		kv6_reload(&grenade_acid_model, "TowerDefense/kv6/Player/ZombieSpitter/Grenade.kv6", 0.1F);
+		kv6_reload(&grenade_head_model, "TowerDefense/kv6/Boss/Head.kv6", 0.1F);
+		kv6_reload(&grenade_rocket_model,
+		           "TowerDefense/kv6/WeaponMods/GrenadeRPG/Rocket.kv6",
+		           0.025F);
+	}
+	if(g->head && grenade_head_model.voxels)
+		return &grenade_head_model;
+	if(g->rocket && grenade_rocket_model.voxels)
+		return &grenade_rocket_model;
+	if(g->acid && grenade_acid_model.voxels)
+		return &grenade_acid_model;
+	return &model_grenade;
+}
 
 void grenade_deinit(void) {
 	entitysys_destroy(&grenades);
@@ -77,7 +112,82 @@ static int grenade_clipworld(int x, int y, int z) {
 	return !map_isair((int)x, (map_size_y - 1) - sz, (int)y);
 }
 
+/* The ball's own hide in the round's way, read on the wire's own
+   word: the first skin the step crosses, the same bet the server's
+   booking took at the release. The centres stand in wire blocks,
+   the same axes the move below works in once its swizzle is done. */
+static int grenade_rocket_ball_met(const struct Position* from,
+                                   const struct Position* to) {
+	const int count = smoke_ext_boss_count();
+	const float dx = to->x - from->x, dy = to->y - from->y,
+	            dz = to->z - from->z;
+	const float len2 = dx * dx + dy * dy + dz * dz;
+	int k;
+	for(k = 0; k < count; ++k) {
+		const struct smoke_boss* b = smoke_ext_boss_get(k);
+		const float ox = b->x - from->x, oy = b->y - from->y,
+		            oz = b->z - from->z;
+		const float oc2 = ox * ox + oy * oy + oz * oz;
+		float proj, miss2, disc;
+		if(oc2 <= 7.84F) /* 2.8F squared: the ball's own hide */
+			return 1;
+		if(len2 < 1e-12F)
+			continue;
+		proj = ox * dx + oy * dy + oz * dz;
+		if(proj <= 0.0F)
+			continue; /* the centre behind the step's start */
+		miss2 = oc2 - proj * proj / len2;
+		disc = 7.84F - miss2;
+		if(disc < 0.0F)
+			continue; /* the step passes it by */
+		if((proj - sqrtf(disc * len2)) / len2 <= 1.0F)
+			return 1;
+	}
+	return 0;
+}
+
+/* The RPG's own flight, the client's own read of the same word the
+   server booked: a straight cruise a block a tick with a light bow
+   to the pull, no bounce, the first solid cell entered the place
+   it goes off - the move undone, the burst left to the fuse - and
+   the ball's hide read before the map, the same order the booking
+   reads it. */
+static int grenade_rocket_move(struct Grenade* g, float dt) {
+	struct Position fpos;
+	float tmp;
+	int met = 0;
+	tmp = g->pos.z;
+	g->pos.z = 63.0F - g->pos.y;
+	g->pos.y = tmp;
+	tmp = g->velocity.z;
+	g->velocity.z = -g->velocity.y;
+	g->velocity.y = tmp;
+	fpos = g->pos;
+	g->velocity.z += (GRENADE_ROCKET_GRAVITY / 32.0F) * dt;
+	g->pos.x += g->velocity.x * dt * 32.0F;
+	g->pos.y += g->velocity.y * dt * 32.0F;
+	g->pos.z += g->velocity.z * dt * 32.0F;
+	if(grenade_rocket_ball_met(&fpos, &g->pos)) {
+		g->pos = fpos;
+		met = 1;
+	} else if(grenade_clipworld((int)floorf(g->pos.x),
+	                            (int)floorf(g->pos.y),
+	                            (int)floorf(g->pos.z))) {
+		g->pos = fpos;
+		met = 1;
+	}
+	tmp = g->pos.y;
+	g->pos.y = 63.0F - g->pos.z;
+	g->pos.z = tmp;
+	tmp = g->velocity.y;
+	g->velocity.y = -g->velocity.z;
+	g->velocity.z = tmp;
+	return met;
+}
+
 static int grenade_move(struct Grenade* g, float dt) {
+	if(g->rocket)
+		return grenade_rocket_move(g, dt);
 	float tmp;
 	tmp = g->pos.z;
 	g->pos.z = 63.0F - g->pos.y;
@@ -152,16 +262,47 @@ bool grenade_render_single(void* obj, void* user) {
 	float rz = g->prev_pos.z + (g->pos.z - g->prev_pos.z) * alpha;
 
 	// TODO: position grenade on ground properly
+	struct kv6_t* face = grenade_face(g);
 	matrix_push(matrix_model);
 	matrix_translate(matrix_model, rx,
-					 ry + (model_grenade.zpiv + model_grenade.zsiz * 2) * model_grenade.scale, rz);
-	if(fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F || fabs(g->velocity.z) > 0.05F)
-		matrix_rotate(matrix_model, -window_time() * 720.0F, -g->velocity.z, 0.0F, g->velocity.x);
+					 ry + (face->zpiv + face->zsiz * 2) * face->scale, rz);
+	/* the round keeps its own nose to the wind: no spin on the
+	   rocket, only its own face turned to the road it flies - the
+	   same turn any player's front rides on his own gaze - while
+	   the grenade's tumble stays the grenade's alone */
+	if(!g->rocket) {
+		if(fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F
+		   || fabs(g->velocity.z) > 0.05F)
+			matrix_rotate(matrix_model, -window_time() * 720.0F,
+			                      -g->velocity.z, 0.0F, g->velocity.x);
+	} else {
+		float vl = sqrtf(g->velocity.x * g->velocity.x
+		                 + g->velocity.y * g->velocity.y
+		                 + g->velocity.z * g->velocity.z);
+		float ox, oy, oz;
+		if(vl > 0.0001F) {
+			ox = g->velocity.x / vl;
+			oy = g->velocity.y / vl;
+			oz = g->velocity.z / vl;
+		} else {
+			ox = 1.0F;
+			oy = 0.0F;
+			oz = 0.0F;
+		}
+		matrix_pointAt(matrix_model, ox, oy, oz);
+		matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
+		/* the community round's warhead stands on the model's -Z:
+		   the kv6 loader trades the file's y for the render's
+		   z, so the nose xrs reads on its own -Y rides -Z here -
+		   the stand alone flew the tail ahead, the one eighty
+		   half turn shows the nose first down the road it flies */
+		matrix_rotate(matrix_model, 180.0F, 0.0F, 1.0F, 0.0F);
+	}
 	matrix_upload();
 
 	kv6_calclight(rx, ry, rz);
 
-	kv6_render(&model_grenade, g->team);
+	kv6_render(face, g->team);
 	matrix_pop(matrix_model);
 	return false;
 }
@@ -178,7 +319,44 @@ bool grenade_update_single(void* obj, void* user) {
 	   fixed 60 Hz physics tick) */
 	g->prev_pos = g->pos;
 
-	if(window_time() - g->created > g->fuse_length) {
+	bool burst = window_time() - g->created > g->fuse_length;
+	if(g->rocket) {
+		/* the RPG's own round: no fuse burns on the way, the
+		   landing is met in flight - the first solid cell or the
+		   ball's own hide - and the fuse it keeps is only the
+		   range's own span, the burst of air at the end of the
+		   road when nothing stood in it */
+		if(!burst)
+			burst = grenade_rocket_move(g, dt) != 0;
+		if(!burst)
+			particle_create_wisp(0xFFFFFF, g->pos.x, g->pos.y,
+			                      g->pos.z, 0.5F, 3);
+	} else if(!burst && grenade_move(g, dt) == 2) {
+		sound_create(SOUND_WORLD, &sound_grenade_bounce, g->pos.x,
+		             g->pos.y, g->pos.z);
+	}
+	if(burst) {
+		/* The acid lands as a pool, never a crater: no burst, no
+		   flash - the wire paints the ground and its beds of vapour
+		   on its own. The spit lands quiet, except the impact sound
+		   its own pak provides: the sound of steel would imply
+		   powder that is not there. */
+		if(g->acid) {
+			if(!grenade_sounds_tried) {
+				grenade_sounds_tried = true;
+				sound_load(&grenade_acid_sound, "TowerDefense/wav/AcidSpitImpact.wav", 8.0f, 96.0f);
+			}
+			sound_create(SOUND_WORLD, &grenade_acid_sound, g->pos.x, g->pos.y, g->pos.z);
+			return true;
+		}
+
+		/* The fury's thrown head ends in the grenade's whole show,
+		   plus a small plume of black smoke over it first - dark and
+		   brief, emitted once at the burst and left to rise. The
+		   burst below covers the rest, the way any grenade's does. */
+		if(g->head)
+			particle_create_smoke(0x0F0F0D, g->pos.x, g->pos.y + 0.5F, g->pos.z, 0.55F, 6);
+
 		sound_create(SOUND_WORLD, grenade_inwater(g) ? &sound_explode_water : &sound_explode, g->pos.x, g->pos.y,
 					 g->pos.z);
 
@@ -188,7 +366,16 @@ bool grenade_update_single(void* obj, void* user) {
 			cameracontroller_add_shake(fminf(9.0F / (dist + 2.0F), 1.0F) * 0.7F);
 		}
 		bool exploded_in_water = grenade_inwater(g);
-		particle_create(exploded_in_water ? map_get(g->pos.x, 0, g->pos.z) : 0x505050, g->pos.x, g->pos.y + 1.5F,
+		/* the RPG own landing is the pared word: one orange bloom
+		   where the grenade threw its sixty-four motes, smoke the
+		   colour of fire standing in for the whole debris show -
+		   the engine's own colours read blue-first, so the fire's
+		   red rides the low byte and the orange is 0x0080FF */
+		if(g->rocket)
+			particle_create_smoke(0x0080FF, g->pos.x, g->pos.y + 0.5F,
+			                      g->pos.z, 1.0F, 12);
+		else
+			particle_create(exploded_in_water ? map_get(g->pos.x, 0, g->pos.z) : 0x505050, g->pos.x, g->pos.y + 1.5F,
 						g->pos.z, 20.0F, 1.5F, 64, 0.1F, 0.5F);
 		/* A decaying point light survives after the grenade entity is removed,
 		   so overlapping explosions can illuminate terrain simultaneously. */
@@ -240,12 +427,9 @@ bool grenade_update_single(void* obj, void* user) {
 		}
 
 		return true;
-	} else {
-		if(grenade_move(g, dt) == 2)
-			sound_create(SOUND_WORLD, &sound_grenade_bounce, g->pos.x, g->pos.y, g->pos.z);
-
-		return false;
 	}
+
+	return false;
 }
 
 void grenade_update(float dt) {

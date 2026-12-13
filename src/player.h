@@ -209,6 +209,7 @@ struct CorpseEntry {
 	struct Velocity velocity;
 	unsigned char team;
 	unsigned char is_zombie;
+	unsigned char outfit;
 };
 
 extern struct CorpseEntry corpses[CORPSE_MAX];

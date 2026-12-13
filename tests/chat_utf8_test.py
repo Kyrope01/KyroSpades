@@ -38,6 +38,7 @@ assert "charset_cp437_to_utf8" in chat_reader
 
 harness = r'''
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -60,6 +61,13 @@ void network_send(int id, void* data, int len) {
         memcpy(last_packet, data, (size_t)len);
         last_length = len;
         sends++;
+}
+
+/* The Tower Defense mode's own chat page: /tips never reaches the wire. The
+   hook is not what this test is about, so it stands in as a no-op. */
+bool smoke_ext_intro_intercept_chat(const char* text) {
+        (void)text;
+        return false;
 }
 
 ''' + send_chat + r'''

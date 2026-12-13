@@ -37,6 +37,7 @@ extern int settings_windowed_width, settings_windowed_height;
 extern struct RENDER_OPTIONS {
         char name[16];
         char last_address[128];
+        char towerdefense_dir[256];
         int ambient_occlusion;
         float render_distance;
         int window_width;
@@ -112,7 +113,9 @@ extern struct RENDER_OPTIONS {
 	int auto_demo_recording;
 	int blood_marks;
 	int damage_numbers;
+	int boss_xray;                 /* the boss's black silhouette through the terrain */
 	int client_key_login;
+	int smoke_extension;
 	int killfeed_distance;
 	int player_stats;
         int player_technical_stats;

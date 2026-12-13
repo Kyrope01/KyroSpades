@@ -11,7 +11,8 @@ viewmodel_end = render.index("if(!render_fpv)\n\t\tplayer_render_flashlight_tip(
 viewmodel = render[viewmodel_start:viewmodel_end]
 
 assert "if(unshadowed_viewmodel)\n\t\tkv6_calclight_viewmodel();" in viewmodel
-assert "kv6_render(zombie_team && model_zombie_arms.voxels" in viewmodel
+assert "kv6_render(smoke_ext_outfits_part(p->outfit, id, SMOKE_OUTFIT_ARMS," in viewmodel
+assert "&model_zombie_arms, &model_playerarms" in viewmodel
 assert "case TOOL_GUN:" in viewmodel
 assert "if(unshadowed_viewmodel)\n\t\tkv6_calclight(p->pos.x, p->pos.y, p->pos.z);" in viewmodel
 assert "void kv6_calclight_viewmodel(void)" in model

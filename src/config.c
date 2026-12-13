@@ -37,6 +37,7 @@
 /* Selected defaults matter for configs written before a setting existed:
    an absent key keeps the value here. */
 struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login = 1,
+                                  .smoke_extension = 1,
                                   .killfeed_distance = 1, .iron_sight = 0}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;
@@ -287,6 +288,7 @@ void config_save() {
 
         config_sets("client", "name", settings.name);
         config_sets("client", "last_address", settings.last_address);
+        config_sets("client", "towerdefense_dir", settings.towerdefense_dir);
         /* xres/yres mean "the size of the window when it is NOT fullscreen", so
            persist the windowed size rather than settings.window_width/height:
            those track the LIVE drawable, which is the monitor's resolution while
@@ -385,7 +387,9 @@ void config_save() {
         config_seti("client", "auto_demo_recording", settings.auto_demo_recording);
         config_seti("client", "blood_marks", settings.blood_marks);
         config_seti("client", "damage_numbers", settings.damage_numbers);
+        config_seti("client", "boss_xray", settings.boss_xray);
         config_seti("client", "client_key_login", settings.client_key_login);
+        config_seti("client", "smoke_extension", settings.smoke_extension);
         config_seti("client", "killfeed_distance", settings.killfeed_distance);
         config_seti("client", "damage_feedback", settings.damage_feedback);
         config_seti("client", "player_stats", settings.player_stats);
@@ -529,6 +533,7 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.chat_mention_g, chat_mention_g, max(0, min(255, atoi(value))));
                 IMPORT_SETTING(settings.chat_mention_b, chat_mention_b, max(0, min(255, atoi(value))));
                 IMPORT_SETTING_STR(settings.last_address, last_address);
+                IMPORT_SETTING_STR(settings.towerdefense_dir, towerdefense_dir);
                 IMPORT_SETTING(settings.bg_tile, bg_tile, atoi(value));
                 IMPORT_SETTING(settings.show_names_in_spec, show_names_in_spec, atoi(value));
                 IMPORT_SETTING(settings.esp_in_spec, esp_in_spec, atoi(value));
@@ -593,7 +598,9 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.auto_demo_recording, auto_demo_recording, atoi(value));
                 IMPORT_SETTING(settings.blood_marks, blood_marks, atoi(value));
                 IMPORT_SETTING(settings.damage_numbers, damage_numbers, atoi(value));
+                IMPORT_SETTING(settings.boss_xray, boss_xray, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.client_key_login, client_key_login, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.smoke_extension, smoke_extension, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.killfeed_distance, killfeed_distance, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.damage_feedback, damage_feedback, atoi(value));
                 IMPORT_SETTING(settings.player_stats, player_stats, atoi(value));
