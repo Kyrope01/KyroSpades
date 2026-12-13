@@ -958,8 +958,6 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
         float baked_sunlight = lighting_world_supported() ? 1.0F : sun;
         bool baked_shadows = shadow_baked_enabled() && sun > 0.0F;
         float baked_shadow_intensity = settings.shadow_intensity * sun;
-        if(baked_shadows)
-                map_read_lock();
 
         /* NOTE: deliberately do NOT hold map_read_lock() here. blocks is a
            local snapshot taken under the map lock earlier (map_copy_blocks),
@@ -1159,9 +1157,6 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
                 }
         }
 
-        if(baked_shadows)
-                map_read_unlock();
-
         /* max_height bounds vertex positions, not block indices: the highest
            block's top face is at y + 1. Match the greedy/textured meshers. */
         (*max_height)++;
@@ -1348,9 +1343,6 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
                         }
                 }
         }
-
-        if(baked_shadows)
-                map_read_unlock();
 
         (*max_height)++;
 }

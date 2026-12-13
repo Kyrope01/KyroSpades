@@ -19,6 +19,11 @@ char chat[3][128][256]; unsigned int chat_color[3][128]; float chat_timer[3][128
 float window_time(void) { return 99; }
 int map_size_x=512,map_size_y=64,map_size_z=512, solid=20, locks=0;
 struct { float zpiv, scale; } model_intel={-5.5f,0.1f};
+/* The Smoke extension's own core move: not what this test is about, but the
+   extracted code mentions it, so it stands in as a no-op. */
+bool smoke_ext_core(int16_t* x, int16_t* y, int16_t* z){(void)x;(void)y;(void)z;return false;}
+#define GAMEMODE_CTF 3
+struct { struct { struct { struct { float x,y,z; } team_1_base; struct { struct { float x,y,z; } dropped; } team_1_intel_location; } ctf; } gamemode; int gamemode_type; } gamestate;
 void map_read_lock(void){locks++;} void map_read_unlock(void){locks--;}
 bool map_isair_nolock(int x,int y,int z){ assert(locks==1 && x>=0 && x<512 && z>=0 && z<512 && y>=0 && y<64); return y!=solid; }
 ''' + rng + '\n' + chat + '\n' + intel + r'''

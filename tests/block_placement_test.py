@@ -34,6 +34,10 @@ struct PacketBlockAction {int player_id,action_type,x,y,z;};
 struct PacketBlockAction last;
 int demo_is_playing(void) {return 0;}
 float window_time(void) {return now;}
+/* The Tower Defense mode's own store is not part of this test: no store is
+   open, so the stock block count is the one that counts. */
+struct smoke_store;
+const struct smoke_store* smoke_ext_store(void) {return 0;}
 bool map_isair(int x,int y,int z) {return !((neighbor && x==solid_x && y==solid_y && z==solid_z) || (occupied && x==pos[0] && y==pos[1] && z==pos[2]));}
 int* camera_terrain_pick_local(int mode) {(void)mode;return pick_valid ? pos : 0;}
 void network_sync_build_state(void) {synced++;}

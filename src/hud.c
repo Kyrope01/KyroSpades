@@ -225,7 +225,7 @@ void hud_init() {
         hud_recording.ctx = malloc(sizeof(mu_Context));
         hud_replay.ctx = malloc(sizeof(mu_Context));
         hud_singleplayer.ctx = malloc(sizeof(mu_Context));
-            hud_towerdefense.ctx = malloc(sizeof(mu_Context));
+        hud_towerdefense.ctx = malloc(sizeof(mu_Context));
 
         if(!hud_serverlist.ctx || !hud_settings.ctx || !hud_controls.ctx ||
            !hud_chatlog.ctx || !hud_demolist.ctx || !hud_skins.ctx ||
@@ -245,7 +245,7 @@ void hud_init() {
                 hud_serverlist.ctx = hud_settings.ctx = hud_controls.ctx = NULL;
                 hud_chatlog.ctx = hud_demolist.ctx = hud_skins.ctx = NULL;
                 hud_macros.ctx = hud_recording.ctx = hud_replay.ctx = hud_singleplayer.ctx = NULL;
-                    hud_towerdefense.ctx = NULL;
+                hud_towerdefense.ctx = NULL;
                 return;
         }
 

@@ -53,6 +53,10 @@ void grenade_render(void) { rec("grenade_render"); }
 void map_damaged_voxels_render(void) { rec("map_damaged_voxels_render"); }
 void bloodmarks_render(void) { rec("bloodmarks_render"); }
 void render_objective_models(void) { rec("render_objective_models"); }
+/* The Tower Defense mode's own turrets and boss draw after the world pass;
+   they are not what this test is about. */
+void smoke_ext_turrets_render(void) { }
+void smoke_ext_boss_render(void) { }
 
 ''' + body + r'''
 

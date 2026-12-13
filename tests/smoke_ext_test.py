@@ -629,7 +629,7 @@ int main(void) {
     subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(stub), '-I' + str(root / 'src'),
                     str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_render.c'),
-                    '-o', str(exe)], check=True)
+                    '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 # The renderer is wired into the frame the same way the parser is: the build
