@@ -19,6 +19,7 @@
 */
 
 #include <stdlib.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -149,6 +150,20 @@ void glx_delete_program(unsigned int program) {
 #ifdef GLX_PROGRAMMABLE
 static GLuint default_shader = 0;
 static float default_team_color[3] = {1.0F, 1.0F, 1.0F};
+/* Default-shader setter state kept across program switches. A request made
+   while another program is bound used to be dropped on the floor, so the value
+   the caller asked for never reached the shader it would have drawn with. The
+   requested value is now remembered and re-applied the next time the default
+   shader is bound. */
+static float glx_shader_texcoord_scale = 1.0F;
+static float glx_shader_alpha_cutoff = 0.0F;
+static float glx_shader_light_scale = 1.0F;
+static bool glx_shader_alpha_test_enabled = false;
+static float glx_shader_alpha_test_threshold = 0.0F;
+/* Program the values above were last written to. 0 means "not on the default
+   shader", which is what makes the re-apply happen exactly once per transition
+   instead of on every per-draw glx_use_default_shader() call. */
+static GLuint glx_shader_setters_applied_to = 0;
 static GLint loc_u_MVP = -1;
 static GLint loc_u_Color = -1;
 static GLint loc_u_HasVertexColor = -1;
@@ -312,6 +327,8 @@ void glx_set_color4f(float r, float g, float b, float a) {
 }
 
 void glx_get_current_color(float* dst) {
+        if(!dst)
+                return;
         dst[0] = gles_current_color[0];
         dst[1] = gles_current_color[1];
         dst[2] = gles_current_color[2];
@@ -332,14 +349,16 @@ void glx_set_line_width(float width) {
 
 void glx_set_team_color(float r, float g, float b) {
 #ifdef GLX_PROGRAMMABLE
+        /* The saved default tint must track the request even while another
+           program is bound: HUD/2D draws restore it from here. */
+        default_team_color[0] = r;
+        default_team_color[1] = g;
+        default_team_color[2] = b;
         if(glx_programmable_active()) {
                 GLint prog;
                 prog = (GLint)glx_current_program();
                 if(prog) {
                         if(prog == (GLint)default_shader) {
-                                default_team_color[0] = r;
-                                default_team_color[1] = g;
-                                default_team_color[2] = b;
                                 if(loc_u_TeamColor >= 0)
                                         glUniform4f(loc_u_TeamColor, r, g, b, 1.0F);
                         } else {
@@ -439,17 +458,27 @@ void glx_init() {
                         glUniform3f(loc_u_Camera, 0.0F, 0.0F, 0.0F);
                         glUniform1f(loc_u_FogDist, 0.0F);
                         glUniform3f(loc_u_FogColor, 0.0F, 0.0F, 0.0F);
-                        glUniform1f(loc_u_LightingEnabled, 0.0F);
                         GLint sun_location = glx_uniform_location(default_shader, "u_SunDirection");
                         GLint sun_color_location = glx_uniform_location(default_shader, "u_SunColor");
                         GLint ambient_location = glx_uniform_location(default_shader, "u_AmbientLight");
                         if(sun_location >= 0) glUniform3f(sun_location, -0.5F, 0.8F, -0.3F);
                         if(sun_color_location >= 0) glUniform3f(sun_color_location, 1.0F, 0.94F, 0.82F);
                         if(ambient_location >= 0) glUniform3f(ambient_location, 0.68F, 0.72F, 0.80F);
-glx_use_program(0);
-                         GLint flashlight_dir_location = glx_uniform_location(default_shader, "u_FlashlightDirection");
-                         if(flashlight_dir_location >= 0)
-                                 glUniform4f(flashlight_dir_location, 0.0F, 0.0F, -1.0F, -1.0F);
+                        /* Every default-shader uniform uploads while the program
+                           is bound: glUniform* writes the currently bound program,
+                           so uploading the flashlight direction after unbinding
+                           left u_FlashlightDirection at (0,0,0,0), which the
+                           fragment shader reads as an enabled flashlight. */
+                        GLint flashlight_dir_location = glx_uniform_location(default_shader, "u_FlashlightDirection");
+                        if(flashlight_dir_location >= 0)
+                                glUniform4f(flashlight_dir_location, 0.0F, 0.0F, -1.0F, -1.0F);
+                        /* The setter statics mirror these initial values, so the
+                           first transition into the shader need not re-upload. */
+                        glx_shader_texcoord_scale = 1.0F;
+                        glx_shader_alpha_cutoff = 0.0F;
+                        glx_shader_light_scale = 1.0F;
+                        glx_shader_setters_applied_to = (GLuint)default_shader;
+                        glx_use_program(0);
 #ifdef OPENGL_ES
                         log_info("GLES 2.0 default shader compiled (program %u)", default_shader);
 #else
@@ -493,13 +522,17 @@ void glx_deinit(void) {
                 glDeleteBuffers(1, &line_quad_vbo);
         if(quad_vbo)
                 glDeleteBuffers(1, &quad_vbo);
-        if(default_shader) {
-                glx_use_program(0);
+        /* Unbind before deleting: a custom program left bound here would
+           outlive the tracker, which is reset at the end of this function. */
+        glx_use_program(0);
+        if(default_shader)
                 glx_delete_program(default_shader);
-        }
         line_quad_vbo = 0;
         quad_vbo = 0;
         default_shader = 0;
+        glx_shader_setters_applied_to = 0;
+        glx_shader_alpha_test_enabled = false;
+        glx_shader_alpha_test_threshold = 0.0F;
 #endif
 #ifdef OPENGL_CORE
         if(default_vao || quad_vao)
@@ -526,6 +559,9 @@ static char* glx_replace_all(const char* source, const char* from, const char* t
         size_t to_len = strlen(to);
         size_t count = 0;
         const char* scan = source;
+        /* An empty needle never advances, so strstr loops forever. */
+        if(from_len == 0)
+                return NULL;
         while((scan = strstr(scan, from)) != NULL) {
                 count++;
                 scan += from_len;
@@ -562,6 +598,17 @@ static bool glx_replace_owned(char** source, const char* from, const char* to) {
 /* Most portable shaders in the renderer use the GLES2/GLSL 1.20 spelling.
    Convert that small, well-defined vocabulary to 3.30 Core at the API boundary
    instead of maintaining duplicate copies of every post-process shader. */
+/* Only "#version" followed by a digit (or whitespace then a digit) is the GLSL
+   directive; "#versionSomething" is an ordinary token. */
+static bool glx_starts_with_version_directive(const char* source) {
+        if(!source || source[0] != '#' || source[1] != 'v')
+                return false;
+        const char* p = source + 2;
+        while(*p == ' ' || *p == '\t')
+                p++;
+        return strncmp(p, "ersion", 6) == 0 && p[6] >= '0' && p[6] <= '9';
+}
+
 static char* glx_prepare_desktop_shader(const char* source, bool fragment) {
         if(!source)
                 return NULL;
@@ -571,7 +618,7 @@ static char* glx_prepare_desktop_shader(const char* source, bool fragment) {
                 return NULL;
         memcpy(prepared, source, source_len + 1);
 
-        if(strncmp(source, "#version", 8) == 0)
+        if(glx_starts_with_version_directive(source))
                 return prepared;
 
         if(!glx_replace_owned(&prepared, "precision mediump float;", "")
@@ -628,35 +675,53 @@ int glx_shader(const char* vertex, const char* fragment) {
         const char* vertex_source = vertex;
         const char* fragment_source = fragment;
 #endif
+        #ifdef OPENGL_ES
+        if(gles_version < 2) {
+                /* No GLSL without ES 2.0: fail loudly instead of feeding a 1.1
+                   driver shader objects it does not have. */
+                log_error("Shader creation refused: GLSL is unavailable before GLES 2.0");
+                return 0;
+        }
+#endif
         int v = 0, f = 0;
         bool compile_failed = false;
         if(vertex_source) {
                 v = glCreateShader(GL_VERTEX_SHADER);
-                glShaderSource(v, 1, (const GLchar* const*)&vertex_source, NULL);
-                glCompileShader(v);
-                GLint ok = 0;
-                if(v) glGetShaderiv(v, GL_COMPILE_STATUS, &ok);
-                if(!ok) {
-                        char log[1024];
-                        log[0] = 0;
-                        if(v) glGetShaderInfoLog(v, sizeof(log), NULL, log);
-                        log_error("Vertex shader compile error: %s", log);
+                if(!v) {
+                        log_error("Could not create the vertex shader object");
                         compile_failed = true;
+                } else {
+                        glShaderSource(v, 1, (const GLchar* const*)&vertex_source, NULL);
+                        glCompileShader(v);
+                        GLint ok = 0;
+                        glGetShaderiv(v, GL_COMPILE_STATUS, &ok);
+                        if(!ok) {
+                                char log[1024];
+                                log[0] = 0;
+                                glGetShaderInfoLog(v, sizeof(log), NULL, log);
+                                log_error("Vertex shader compile error: %s", log);
+                                compile_failed = true;
+                        }
                 }
         }
 
         if(fragment_source) {
                 f = glCreateShader(GL_FRAGMENT_SHADER);
-                glShaderSource(f, 1, (const GLchar* const*)&fragment_source, NULL);
-                glCompileShader(f);
-                GLint ok = 0;
-                if(f) glGetShaderiv(f, GL_COMPILE_STATUS, &ok);
-                if(!ok) {
-                        char log[1024];
-                        log[0] = 0;
-                        if(f) glGetShaderInfoLog(f, sizeof(log), NULL, log);
-                        log_error("Fragment shader compile error: %s", log);
+                if(!f) {
+                        log_error("Could not create the fragment shader object");
                         compile_failed = true;
+                } else {
+                        glShaderSource(f, 1, (const GLchar* const*)&fragment_source, NULL);
+                        glCompileShader(f);
+                        GLint ok = 0;
+                        glGetShaderiv(f, GL_COMPILE_STATUS, &ok);
+                        if(!ok) {
+                                char log[1024];
+                                log[0] = 0;
+                                glGetShaderInfoLog(f, sizeof(log), NULL, log);
+                                log_error("Fragment shader compile error: %s", log);
+                                compile_failed = true;
+                        }
                 }
         }
 
@@ -690,6 +755,7 @@ int glx_shader(const char* vertex, const char* fragment) {
         glGetProgramiv(program, GL_LINK_STATUS, &linked);
         if(!linked) {
                 char log[1024];
+                log[0] = 0;
                 glGetProgramInfoLog(program, sizeof(log), NULL, log);
                 log_error("Shader link error: %s", log);
         }
@@ -723,6 +789,9 @@ bool glx_uses_explicit_attributes(void) {
 }
 
 void glx_displaylist_create(struct glx_displaylist* x, bool has_color, bool has_normal) {
+        /* Re-creating over a live object leaks its GL resource. */
+        if(x->valid)
+                glx_displaylist_destroy(x);
         memset(x, 0, sizeof(*x));
         x->has_color = has_color;
         x->has_normal = has_normal;
@@ -738,20 +807,34 @@ void glx_displaylist_create(struct glx_displaylist* x, bool has_color, bool has_
 #else
         glGenBuffers(1, &x->modern);
 #endif
+        /* Allocation failure: leave the object in a state that draws nothing. */
+        if(!x->legacy && !x->modern)
+                return;
+        x->valid = true;
         x->buffer_size = 0;
         x->size = 0;
 }
 
 void glx_displaylist_destroy(struct glx_displaylist* x) {
+        if(!x->valid)
+                return;
 #ifndef GLX_PROGRAMMABLE
         if(x->use_legacy) {
-                glDeleteLists(x->legacy, 1);
+                if(x->legacy)
+                        glDeleteLists(x->legacy, 1);
         } else {
-                glDeleteBuffers(1, &x->modern);
+                if(x->modern)
+                        glDeleteBuffers(1, &x->modern);
         }
 #else
-        glDeleteBuffers(1, &x->modern);
+        if(x->modern)
+                glDeleteBuffers(1, &x->modern);
 #endif
+        x->legacy = 0;
+        x->modern = 0;
+        x->buffer_size = 0;
+        x->size = 0;
+        x->valid = false;
 }
 
 void glx_displaylist_update(struct glx_displaylist* x, size_t size, int type, void* color, void* vertex, void* normal,
@@ -764,6 +847,42 @@ void glx_displaylist_update(struct glx_displaylist* x, size_t size, int type, vo
            on strict drivers. There is nothing to upload or draw in this case. */
         if(size == 0)
                 return;
+
+        if(type != GLX_DISPLAYLIST_NORMAL && type != GLX_DISPLAYLIST_POINTS && type != GLX_DISPLAYLIST_ENHANCED) {
+                log_warn("Display list update rejected: unknown vertex type %d", type);
+                x->size = 0;
+                return;
+        }
+
+        /* glDrawArrays counts vertices in a GLsizei. */
+        if(size > (size_t)INT_MAX) {
+                log_warn("Display list update rejected: %zu vertices exceeds the GL vertex limit", size);
+                x->size = 0;
+                return;
+        }
+
+        /* A display list without its GL object can draw nothing. */
+#ifndef GLX_PROGRAMMABLE
+        if(x->use_legacy) {
+                if(!x->legacy) {
+                        x->size = 0;
+                        return;
+                }
+        } else
+#endif
+        {
+                if(!x->modern) {
+                        x->size = 0;
+                        return;
+                }
+        }
+
+        /* Uploading a NULL pointer for a non-empty attribute range is invalid. */
+        if(!vertex || (x->has_color && !color) || (x->has_normal && !normal) || (x->has_texcoord && !texcoord)) {
+                log_warn("Display list update rejected: missing vertex data pointer");
+                x->size = 0;
+                return;
+        }
 
 #ifndef GLX_PROGRAMMABLE
         if(x->use_legacy) {
@@ -781,6 +900,7 @@ void glx_displaylist_update(struct glx_displaylist* x, size_t size, int type, vo
                         glEnableClientState(GL_NORMAL_ARRAY);
                 if(x->has_texcoord)
                         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+                glx_client_state_invalidate();
 
                 if(size > 0) {
                         if(x->has_color)
@@ -799,13 +919,30 @@ void glx_displaylist_update(struct glx_displaylist* x, size_t size, int type, vo
                         glDrawArrays((type == GLX_DISPLAYLIST_POINTS) ? GL_POINTS : GL_QUADS, 0, x->size);
                 }
                 glEndList();
+                /* glCallList re-issues the pointer/enable commands but not the
+                   disables, so release exactly what was enabled above. */
+                if(x->has_texcoord)
+                        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+                if(x->has_normal)
+                        glDisableClientState(GL_NORMAL_ARRAY);
+                if(x->has_color)
+                        glDisableClientState(GL_COLOR_ARRAY);
+                glDisableClientState(GL_VERTEX_ARRAY);
+                glx_client_state_invalidate();
         } else {
 #endif
                 size_t len_vertex = ((type == GLX_DISPLAYLIST_NORMAL) ? sizeof(GLshort) : sizeof(GLfloat)) * 3;
                 size_t len_color = x->has_color ? (sizeof(GLubyte) * 4) : 0;
                 size_t len_normal = x->has_normal ? (sizeof(GLbyte) * 3) : 0;
                 size_t len_texcoord = x->has_texcoord ? (sizeof(float) * 2) : 0;
-                size_t required_bytes = x->size * (len_vertex + len_color + len_normal + len_texcoord);
+                size_t stride = len_vertex + len_color + len_normal + len_texcoord;
+                /* Guard the byte computation against size_t overflow. */
+                if(stride != 0 && x->size > SIZE_MAX / stride) {
+                        log_warn("Display list update rejected: %zu vertices overflow the upload size", x->size);
+                        x->size = 0;
+                        return;
+                }
+                size_t required_bytes = x->size * stride;
                 int grow_buffer = required_bytes > x->buffer_size;
 
                 glBindBuffer(GL_ARRAY_BUFFER, x->modern);
@@ -864,8 +1001,15 @@ void glx_displaylist_update(struct glx_displaylist* x, size_t size, int type, vo
 /* cs_trusted is true only between glx_client_state_begin() and
    glx_client_state_end(), i.e. while a run of draws may legitimately leave the
    client arrays enabled. Outside that window - and after anything that touches
-   client state - every draw enables and releases its own arrays. */
+   client state - every draw enables and releases its own arrays.
+
+   cs_synced says whether the shadow is a known-accurate picture of GL inside an
+   active scope. It starts clear at begin() because arrays enabled before the
+   scope are unknown, so the first cs_bind() of a scope issues every call and
+   leaves both the shadow and GL in the mesh's exact state. From then on the
+   shadow alone decides and only the differences are pushed. */
 static bool cs_trusted = false;
+static bool cs_synced = false;
 static unsigned cs_arrays = 0; /* arrays the shadow believes are enabled */
 
 #ifndef OPENGL_CORE
@@ -873,14 +1017,14 @@ static unsigned cs_arrays = 0; /* arrays the shadow believes are enabled */
 /* Enable/disable a client array unless the shadow already knows the state.
    With cs_trusted clear this is a plain call that also records the result. */
 static void cs_enable(unsigned bit, GLenum cap) {
-        if(!cs_trusted || !(cs_arrays & bit)) {
+        if(!cs_trusted || !cs_synced || !(cs_arrays & bit)) {
                 glEnableClientState(cap);
                 cs_arrays |= bit;
         }
 }
 
 static void cs_disable(unsigned bit, GLenum cap) {
-        if(!cs_trusted || (cs_arrays & bit)) {
+        if(!cs_trusted || !cs_synced || (cs_arrays & bit)) {
                 glDisableClientState(cap);
                 cs_arrays &= ~bit;
         }
@@ -937,12 +1081,18 @@ static void cs_bind(struct glx_displaylist* x, int type, size_t len_vertex, size
         } else {
                 cs_disable(CS_TEXCOORD, GL_TEXTURE_COORD_ARRAY);
         }
+
+        /* Every array was just set to this mesh's exact state, so the shadow
+           now describes GL and the rest of the scope can diff against it. */
+        if(cs_trusted)
+                cs_synced = true;
 }
 
 #endif /* OPENGL_CORE */
 
 void glx_client_state_begin(void) {
         cs_trusted = true;
+        cs_synced = false;
         cs_arrays = 0;
 }
 
@@ -951,10 +1101,12 @@ void glx_client_state_end(void) {
         cs_release();
 #endif
         cs_trusted = false;
+        cs_synced = false;
 }
 
 void glx_client_state_invalidate(void) {
         cs_trusted = false;
+        cs_synced = false;
 }
 
 void glx_displaylist_draw(struct glx_displaylist* x, int type) {
@@ -1118,9 +1270,23 @@ void glx_displaylist_draw(struct glx_displaylist* x, int type) {
 /* ── Programmable helper draw functions ────────────────────────────────────────── */
 
 #ifdef GLX_PROGRAMMABLE
+static void glx_shader_setters_apply(void) {
+        if(default_shader && glx_current_program() == (GLuint)default_shader) {
+                glUniform1f(loc_u_TexCoordScale, glx_shader_texcoord_scale);
+                glUniform1f(loc_u_AlphaCutoff, glx_shader_alpha_cutoff);
+                glUniform1f(loc_u_LightScale, glx_shader_light_scale);
+                glx_shader_setters_applied_to = (GLuint)default_shader;
+        }
+}
+
 void glx_use_default_shader(void) {
-        if(default_shader)
-                glx_use_program(default_shader);
+        if(!default_shader)
+                return;
+        glx_use_program(default_shader);
+        /* Values requested while a custom program was bound only exist on the
+           default shader after this point, so push them here — once. */
+        if(glx_shader_setters_applied_to != (GLuint)default_shader)
+                glx_shader_setters_apply();
 }
 
 int glx_default_shader_program(void) {
@@ -1140,34 +1306,37 @@ void glx_default_shader_set_draw_state(int with_vertex_color, int texture_enable
 }
 
 void glx_default_shader_set_texcoord_scale(float scale) {
+        glx_shader_texcoord_scale = scale;
         if(glx_programmable_active() && default_shader) {
-                GLint cur_prog;
-                cur_prog = (GLint)glx_current_program();
-                if(cur_prog == (GLint)default_shader) {
-                        glx_use_default_shader();
+                if(glx_current_program() == (GLuint)default_shader) {
                         glUniform1f(loc_u_TexCoordScale, scale);
+                        glx_shader_setters_applied_to = (GLuint)default_shader;
+                } else {
+                        glx_shader_setters_applied_to = 0;
                 }
         }
 }
 
 void glx_default_shader_set_alpha_cutoff(float threshold) {
+        glx_shader_alpha_cutoff = fmaxf(threshold, 0.0F);
         if(glx_programmable_active() && default_shader) {
-                GLint cur_prog;
-                cur_prog = (GLint)glx_current_program();
-                if(cur_prog == (GLint)default_shader) {
-                        glx_use_default_shader();
-                        glUniform1f(loc_u_AlphaCutoff, fmaxf(threshold, 0.0F));
+                if(glx_current_program() == (GLuint)default_shader) {
+                        glUniform1f(loc_u_AlphaCutoff, glx_shader_alpha_cutoff);
+                        glx_shader_setters_applied_to = (GLuint)default_shader;
+                } else {
+                        glx_shader_setters_applied_to = 0;
                 }
         }
 }
 
 void glx_default_shader_set_light_scale(float scale) {
+        glx_shader_light_scale = fmaxf(scale, 0.0F);
         if(glx_programmable_active() && default_shader) {
-                GLint cur_prog;
-                cur_prog = (GLint)glx_current_program();
-                if(cur_prog == (GLint)default_shader) {
-                        glx_use_default_shader();
-                        glUniform1f(loc_u_LightScale, fmaxf(scale, 0.0F));
+                if(glx_current_program() == (GLuint)default_shader) {
+                        glUniform1f(loc_u_LightScale, glx_shader_light_scale);
+                        glx_shader_setters_applied_to = (GLuint)default_shader;
+                } else {
+                        glx_shader_setters_applied_to = 0;
                 }
         }
 }
@@ -1235,6 +1404,24 @@ static void glx_ensure_line_quad_vbo(void) {
         glGenBuffers(1, &line_quad_vbo);
 }
 
+#ifdef OPENGL_CORE
+/* The fullscreen quad lives in its own VAO, but the binding it replaces must
+   be restored: every later mesh/line/helper draw sets vertex-attrib pointers
+   on whatever VAO is current, so leaving quad_vao bound would corrupt the
+   caller's VAO (and the next screen quad along with it). */
+static void glx_draw_screen_quad_vao(GLuint vao) {
+        GLint previous_vao = 0;
+        GLint previous_array_buffer = 0;
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previous_vao);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previous_array_buffer);
+        glBindVertexArray(vao);
+        glx_stats_draw();
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glBindVertexArray((GLuint)previous_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)previous_array_buffer);
+}
+#endif
+
 void glx_draw_screen_quad(void) {
 	glx_client_state_invalidate();
 	glx_batch2d_flush();
@@ -1247,9 +1434,7 @@ void glx_draw_screen_quad(void) {
 #ifdef OPENGL_CORE
         if(!quad_vbo || !quad_vao)
                 return;
-        glBindVertexArray(quad_vao);
-        glx_stats_draw();
-        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glx_draw_screen_quad_vao(quad_vao);
 #else
         glBindBuffer(GL_ARRAY_BUFFER, quad_vbo);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
@@ -1270,6 +1455,8 @@ void glx_draw_screen_quad(void) {
 void glx_set_alpha_test(bool enabled, float threshold) {
 #ifdef GLX_PROGRAMMABLE
         if(glx_programmable_active() && default_shader) {
+                glx_shader_alpha_test_enabled = enabled;
+                glx_shader_alpha_test_threshold = threshold;
                 glx_default_shader_set_alpha_cutoff(enabled ? threshold : 0.0F);
                 return;
         }
@@ -1311,6 +1498,15 @@ void glx_draw_vertices_3d(const float* vertices, size_t count, unsigned int mode
         }
 #endif
 #ifndef OPENGL_CORE
+        /* This helper owns the client-array state, so neutralise every array
+           the other fixed-function helpers also clear before drawing. */
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDisableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_NORMAL_ARRAY);
+        if(count > (size_t)INT_MAX) {
+                log_warn("glx_draw_vertices_3d: vertex count %zu exceeds the GL vertex limit", count);
+                return;
+        }
         glEnableClientState(GL_VERTEX_ARRAY);
         if(glx_version) glBindBuffer(GL_ARRAY_BUFFER, 0);
         glVertexPointer(3, GL_FLOAT, 0, vertices);
@@ -1337,7 +1533,9 @@ void glx_draw_line_2d(float x1, float y1, float x2, float y2) {
                 float wide_vertices[18];
                 float dx = x2 - x1;
                 float dy = y2 - y1;
-                float length = sqrtf(dx * dx + dy * dy);
+                /* hypotf overflows to inf for large finite coordinates, which
+                   would poison the expansion; sqrtf(dx*dx + dy*dy) does not. */
+                float length = hypotf(dx, dy);
                 if(requested_line_width > 1.0F && length > 0.0001F) {
                         float px = -dy / length * requested_line_width * 0.5F;
                         float py = dx / length * requested_line_width * 0.5F;
@@ -1403,14 +1601,19 @@ void glx_draw_line_2d(float x1, float y1, float x2, float y2) {
 
 void glx_draw_ring_segment_2d(float cx, float cy, float inner_radius, float outer_radius,
                               float start_angle, float end_angle, int steps) {
-        if(steps < 1 || end_angle <= start_angle || outer_radius <= inner_radius)
+        if(!isfinite(cx) || !isfinite(cy)
+           || !isfinite(inner_radius) || !isfinite(outer_radius)
+           || !isfinite(start_angle) || !isfinite(end_angle)
+           || inner_radius < 0.0F || outer_radius <= 0.0F
+           || outer_radius <= inner_radius || end_angle <= start_angle || steps < 1)
                 return;
-
         /* A bounded static buffer is portable and cannot exhaust the stack.
            The render context is single-threaded (main thread only), so a
-           static buffer is safe here. */
-        if(steps > 1024) steps = 1024;
+           static buffer is safe here. It is only read by the streaming paths
+           below; the immediate-mode branch recomputes each sample. */
+#if defined(GLX_PROGRAMMABLE)
         static float verts[(1024 + 1) * 6];
+#endif
         glx_client_state_invalidate();
         glx_batch2d_flush();
         glx_stats_draw();
@@ -1783,40 +1986,84 @@ void glx_draw_gradient_quad_2d(float x, float y, float w, float h, float r1, flo
                 glEnable(GL_TEXTURE_2D);
 #endif
 #else
+        /* Same winding and texturing convention as glx_draw_quad_2d(): top-left,
+           bottom-left, bottom-right, top-right keeps the quad front-facing under
+           GL_CULL_FACE. */
+        GLboolean texture_was_enabled = glIsEnabled(GL_TEXTURE_2D);
+        if(texture_was_enabled)
+                glDisable(GL_TEXTURE_2D);
         glBegin(GL_QUADS);
         glColor3f(r1, g1, b1);
         glVertex2f(x, y);
-        glVertex2f(x + w, y);
+        glColor3f(r2, g2, b2);
+        glVertex2f(x, y - h);
         glColor3f(r2, g2, b2);
         glVertex2f(x + w, y - h);
-        glVertex2f(x, y - h);
+        glColor3f(r1, g1, b1);
+        glVertex2f(x + w, y);
         glEnd();
+        if(texture_was_enabled)
+                glEnable(GL_TEXTURE_2D);
 #endif
 }
 
 /* ── Spherical fog ───────────────────────────────────────────────────────── */
 
+/* Which fog mode glx_enable_sphericalfog() actually installed. The teardown
+   must undo what was set up, not what the *current* settings say: flipping
+   settings.smooth_fog between enable and disable used to leave texture
+   generation or lighting fog switched on for the rest of the session. */
+enum glx_fog_mode {
+        GLX_FOG_MODE_NONE = 0,
+        GLX_FOG_MODE_TEXGEN,
+        GLX_FOG_MODE_LIGHTING,
+        GLX_FOG_MODE_ES_FIXED,
+        GLX_FOG_MODE_SHADER,
+};
+static enum glx_fog_mode glx_fog_mode_installed = GLX_FOG_MODE_NONE;
+static bool glx_fog_distance_warned = false;
+
 void glx_enable_sphericalfog() {
+        glx_fog_mode_installed = GLX_FOG_MODE_NONE;
         /* Effective render-time fog color. */
         float fc[3];
         fog_color_render(fc);
+        /* Every fog variant divides by the render distance. A zero, negative or
+           non-finite value produced infinities that reached the GL as a bogus
+           uniform; leave the shader fog distance at 0 instead, once. */
+        bool have_distance = isfinite(settings.render_distance) && settings.render_distance > 0.0F;
+#if !defined(OPENGL_CORE)
+        bool have_map_height = have_distance && map_size_y > 0.0F;
+#endif
+        if(!have_distance && !glx_fog_distance_warned) {
+                /* Runs every frame, so say it once per session, not once per frame. */
+                glx_fog_distance_warned = true;
+                log_warn("Spherical fog skipped: render distance %f is not a finite positive value",
+                         settings.render_distance);
+        }
 #ifdef OPENGL_CORE
         if(default_shader) {
                 glx_use_default_shader();
-                glUniform1f(loc_u_FogDist, 1.0F / settings.render_distance);
+                /* An unusable render distance leaves the fog distance at 0
+                   instead of turning it into an infinity. */
+                glUniform1f(loc_u_FogDist, have_distance ? 1.0F / settings.render_distance : 0.0F);
                 glUniform3f(loc_u_FogColor, fc[0], fc[1], fc[2]);
                 glUniform3f(loc_u_Camera, camera_x, camera_y, camera_z);
+                if(have_distance)
+                        glx_fog_mode_installed = GLX_FOG_MODE_SHADER;
         }
 #elif !defined(OPENGL_ES)
 #ifdef GLX_PROGRAMMABLE
         if(glx_programmable_active() && default_shader) {
                 glx_use_default_shader();
-                glUniform1f(loc_u_FogDist, 1.0F / settings.render_distance);
+                glUniform1f(loc_u_FogDist, have_distance ? 1.0F / settings.render_distance : 0.0F);
                 glUniform3f(loc_u_FogColor, fc[0], fc[1], fc[2]);
                 glUniform3f(loc_u_Camera, camera_x, camera_y, camera_z);
+                if(have_distance)
+                        glx_fog_mode_installed = GLX_FOG_MODE_SHADER;
         } else
 #endif
-        if(!settings.smooth_fog) {
+        if(!settings.smooth_fog && have_distance) {
                 /* Fixed-function GL has its own global model ambient, in
                    addition to GL_LIGHT0's ambient contribution. */
                 float ambient = 0.2F * lighting_sunlight_scale();
@@ -1840,13 +2087,12 @@ void glx_enable_sphericalfog() {
                 glEnable(GL_TEXTURE_GEN_T);
                 glEnable(GL_TEXTURE_GEN_S);
                 glActiveTexture(GL_TEXTURE0);
-        } else {
+                glx_fog_mode_installed = GLX_FOG_MODE_TEXGEN;
+        } else if(have_map_height) {
                 matrix_push(matrix_model);
                 matrix_identity(matrix_model);
                 matrix_upload();
                 matrix_pop(matrix_model);
-                /* Re-upload after pop so GL_MODELVIEW is not left at identity. */
-                matrix_upload();
                 /* Re-upload after pop so GL_MODELVIEW is not left at identity. */
                 matrix_upload();
 
@@ -1865,14 +2111,17 @@ glLightfv(GL_LIGHT1, GL_POSITION,
                  glLightf(GL_LIGHT1, GL_SPOT_CUTOFF, atanf(16.0F / map_size_y) / PI * 180.0F);
                  glLightf(GL_LIGHT1, GL_SPOT_EXPONENT, 128.0F);
                  glNormal3f(0.0F, 1.0F, 0.0F);
+                glx_fog_mode_installed = GLX_FOG_MODE_LIGHTING;
         }
 #elif defined(OPENGL_ES)
-        if(gles_version < 2) {
+        if(gles_version < 2 && have_map_height) {
                 /* ES 1.1: use fixed-function fog/lighting */
                 matrix_push(matrix_model);
                 matrix_identity(matrix_model);
                 matrix_upload();
                 matrix_pop(matrix_model);
+                /* Re-upload after pop so GL_MODELVIEW is not left at identity. */
+                matrix_upload();
 
                 glEnable(GL_LIGHTING);
                 glEnable(GL_LIGHT1);
@@ -1897,12 +2146,15 @@ float lpos[4] = {camera_x, (settings.render_distance * map_size_y) / 16.0F, came
                 glFogf(GL_FOG_START, 0.0F);
                 glFogf(GL_FOG_END, settings.render_distance);
                 glFogfv(GL_FOG_COLOR, (float[]) {fc[0], fc[1], fc[2], 1.0F});
+                glx_fog_mode_installed = GLX_FOG_MODE_ES_FIXED;
         }
         if(glx_programmable_active() && default_shader) {
                 glx_use_default_shader();
-                glUniform1f(loc_u_FogDist, 1.0F / settings.render_distance);
+                glUniform1f(loc_u_FogDist, have_distance ? 1.0F / settings.render_distance : 0.0F);
                 glUniform3f(loc_u_FogColor, fc[0], fc[1], fc[2]);
                 glUniform3f(loc_u_Camera, camera_x, camera_y, camera_z);
+                if(have_distance)
+                        glx_fog_mode_installed = GLX_FOG_MODE_SHADER;
         }
 #endif
         glx_fog = 1;
@@ -1921,7 +2173,7 @@ void glx_disable_sphericalfog() {
                 glUniform1f(loc_u_FogDist, 0.0F);
         } else
 #endif
-        if(!settings.smooth_fog) {
+        if(glx_fog_mode_installed == GLX_FOG_MODE_TEXGEN) {
                 glLightModelfv(GL_LIGHT_MODEL_AMBIENT,
                                (float[]) {0.2F, 0.2F, 0.2F, 1.0F});
                 glActiveTexture(GL_TEXTURE1);
@@ -1931,7 +2183,7 @@ void glx_disable_sphericalfog() {
                 glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
                 glDisable(GL_TEXTURE_2D);
                 glActiveTexture(GL_TEXTURE0);
-        } else {
+        } else if(glx_fog_mode_installed == GLX_FOG_MODE_LIGHTING) {
                 glDisable(GL_COLOR_MATERIAL);
                 glDisable(GL_LIGHT1);
                 glDisable(GL_LIGHTING);
@@ -1939,7 +2191,8 @@ void glx_disable_sphericalfog() {
                 glLightModelfv(GL_LIGHT_MODEL_AMBIENT, a);
         }
 #elif defined(OPENGL_ES)
-        if(gles_version < 2) {
+        if(glx_fog_mode_installed == GLX_FOG_MODE_ES_FIXED) {
+                /* Undo what the matching enable branch installed. */
                 glDisable(GL_FOG);
                 glDisable(GL_COLOR_MATERIAL);
                 glDisable(GL_LIGHT1);

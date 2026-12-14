@@ -68,15 +68,26 @@ CHUNK_LOCK_T chunk_block_queue_lock;
 
 static uint64_t chunk_gen = 0;
 static int chunk_bulk_pending = 0;
+static struct chunk_result_packet chunk_result_stash;
+static bool chunk_result_deferred = false;
 static pthread_t chunk_threads[CHUNK_WORKERS_MAX];
 static int chunk_thread_count = 0;
 
+/* The mesher settings a worker needs, snapshotted on the main thread when the
+   packet is enqueued. `struct RENDER_OPTIONS` is replaced wholesale by one
+   memcpy in hud.c when a setting is committed, so reading it from a worker is a
+   data race: a mesher could observe a torn `textured_blocks` between
+   tesselator_create() and the dispatch, which either uploads uninitialised
+   texcoords or writes through a NULL t->texcoords. */
 struct chunk_work_packet {
         size_t chunk_x;
         size_t chunk_y;
         struct chunk* chunk;
         uint64_t gen;
         bool bulk;
+        bool textured_blocks;
+        bool greedy_meshing;
+        bool ambient_occlusion;
 };
 
 struct chunk_result_packet {
@@ -96,6 +107,15 @@ struct chunk_render_call {
 };
 
 void chunk_init() {
+        /* Reset the generation together with the per-chunk copies: chunk_gen is
+           only incremented by chunk_rebuild_all(), so leaving it non-zero here
+           would make every later block-edit result compare unequal to a freshly
+           zeroed chunk->gen and be silently dropped. */
+        chunk_gen = 0;
+        chunk_bulk_pending = 0;
+        chunk_result_deferred = false;
+        memset(&chunk_result_stash, 0, sizeof(chunk_result_stash));
+
         for(size_t x = 0; x < CHUNKS_PER_DIM; x++) {
                 for(size_t y = 0; y < CHUNKS_PER_DIM; y++) {
                         struct chunk* c = chunks + x + y * CHUNKS_PER_DIM;
@@ -208,6 +228,14 @@ void chunk_deinit(void) {
         chunk_lock_destroy(&chunk_block_queue_lock);
         channel_destroy(&chunk_result_queue);
         channel_destroy(&chunk_work_queue);
+        /* A result the frame budget never spent owns a whole tesselator; drop it
+           here rather than handing a stale packet to the next init(). */
+        if(chunk_result_deferred) {
+                tesselator_free(&chunk_result_stash.tesselator);
+                free(chunk_result_stash.minimap_data);
+                chunk_result_deferred = false;
+        }
+        memset(&chunk_result_stash, 0, sizeof(chunk_result_stash));
         chunk_bulk_pending = 0;
 }
 
@@ -353,9 +381,20 @@ void chunk_draw_shadow(float render_distance) {
    reads a half-flipped word. */
 #define CHUNK_HIDDEN_DIM 512
 #define CHUNK_HIDDEN_HEIGHT 64
+/* Both dimensions are fixed by libvxl_create(&map, 512, 512, 64, ...) in
+   map_init(); the runtime guards below must stay in step with them. */
+_Static_assert(CHUNK_HIDDEN_DIM == 512 && CHUNK_HIDDEN_HEIGHT == 64,
+               "chunk_hidden_bitmap must match the dimensions passed to libvxl_create()");
 static uint32_t chunk_hidden_bitmap[(CHUNK_HIDDEN_DIM * CHUNK_HIDDEN_DIM * CHUNK_HIDDEN_HEIGHT) / 32];
+/* Population count of the bitmap, maintained next to the bit flips. Meshing
+   probes the bitmap once per voxel plus once per neighbour, which is tens of
+   millions of atomic loads on a full map load; the count lets the common
+   "nothing is hidden" case cost one load instead. */
+static volatile uint32_t chunk_hidden_count = 0;
 
 bool chunk_cell_hidden(int x, int y, int z) {
+        if(!chunk_hidden_count)
+                return false;
         if(x < 0 || x >= map_size_x || y < 0 || y >= map_size_y || z < 0 || z >= map_size_z)
                 return false;
         size_t bit = (size_t)x + ((size_t)z + (size_t)y * CHUNK_HIDDEN_DIM) * CHUNK_HIDDEN_DIM;
@@ -372,10 +411,13 @@ void chunk_set_cell_hidden(int x, int y, int z, bool hidden) {
         bool was = (__atomic_load_n(word, __ATOMIC_RELAXED) & mask) != 0;
         if(was == hidden)
                 return;
-        if(hidden)
+        if(hidden) {
                 __atomic_fetch_or(word, mask, __ATOMIC_RELAXED);
-        else
+                __atomic_fetch_add(&chunk_hidden_count, 1U, __ATOMIC_RELAXED);
+        } else {
                 __atomic_fetch_and(word, ~mask, __ATOMIC_RELAXED);
+                __atomic_fetch_sub(&chunk_hidden_count, 1U, __ATOMIC_RELAXED);
+        }
         chunk_refile_cell(x, y, z);
 }
 
@@ -443,18 +485,18 @@ void* chunk_generate(void* data) {
                 /* Keep flat face normals in terrain VBOs while the terrain shader
                    is active. They are generated automatically by the tesselator
                    and dropped again when the runtime setting is disabled. */
-                tesselator_create(&result.tesselator, VERTEX_INT, lighting_world_supported(), settings.textured_blocks);
+                tesselator_create(&result.tesselator, VERTEX_INT, lighting_world_supported(), work.textured_blocks);
 
                 struct libvxl_chunk_copy blocks;
                 map_copy_blocks(&blocks, work.chunk_x * CHUNK_SIZE, work.chunk_y * CHUNK_SIZE);
 
-                if(settings.textured_blocks) {
+                if(work.textured_blocks) {
                         chunk_generate_textured(&blocks, &result.tesselator, &result.max_height);
-                } else if(settings.greedy_meshing)
+                } else if(work.greedy_meshing)
                         chunk_generate_greedy(&blocks, work.chunk_x * CHUNK_SIZE, work.chunk_y * CHUNK_SIZE, &result.tesselator,
                                                                   &result.max_height);
                 else
-                        chunk_generate_naive(&blocks, &result.tesselator, &result.max_height, settings.ambient_occlusion);
+                        chunk_generate_naive(&blocks, &result.tesselator, &result.max_height, work.ambient_occlusion);
 
                 // use the fact that libvxl orders libvxl_blocks by top-down coordinate first in its data structure
                 size_t chunk_x = work.chunk_x * CHUNK_SIZE;
@@ -1350,11 +1392,7 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
 /* A result the frame budget could not spend is stashed for the next
    frame, never dropped on the floor: a dropped result is a lost
    rebuild and a leaked tesselator. */
-static struct chunk_result_packet chunk_result_stash;
-static bool chunk_result_deferred;
-
 void chunk_update_all() {
-        float start = window_time();
         float budget = (chunk_bulk_pending > 0) ? 0.050F : 0.006F;
 
         struct chunk_result_packet result;
@@ -1374,14 +1412,16 @@ void chunk_update_all() {
                         chunk_result_deferred = false;
                 } else if(!channel_try_await(&chunk_result_queue, &result))
                         break;
-        
+
                 /* Estimate cost before starting work on this result. A single
                    large textured chunk can exceed the whole 6 ms budget alone;
-                   defer it rather than stalling the frame. */
-                if(quads_processed > 0 && ms_per_quad > 0.0F) {
+                   defer it rather than stalling the frame. The same estimate
+                   covers the stash: a chunk that was too big for one frame
+                   would otherwise be uploaded unbudgeted on the next one. */
+                if(ms_per_quad > 0.0F) {
                         float remaining = budget - elapsed;
-                        float est_ms = result.tesselator.quad_count * ms_per_quad * 0.001F;
-                        if(est_ms > remaining) {
+                        float est_seconds = result.tesselator.quad_count * ms_per_quad * 0.001F;
+                        if(est_seconds > remaining) {
                                 chunk_result_stash = result;
                                 chunk_result_deferred = true;
                                 break;
@@ -1453,8 +1493,13 @@ void chunk_rebuild_all() {
                         for(int x = k; x <= last; x++) {
                                 if(x != k && x != last && y != k && y != last) continue;
                                 struct chunk* c = chunks + x + y * CHUNKS_PER_DIM;
-                                struct chunk_work_packet work = {.chunk = c, .chunk_x = c->x, .chunk_y = c->y,
-                                                                 .gen = chunk_gen, .bulk = true};
+                                struct chunk_work_packet work = {
+                                        .chunk = c, .chunk_x = c->x, .chunk_y = c->y,
+                                        .gen = chunk_gen, .bulk = true,
+                                        .textured_blocks = settings.textured_blocks != 0,
+                                        .greedy_meshing = settings.greedy_meshing != 0,
+                                        .ambient_occlusion = settings.ambient_occlusion != 0,
+                                };
                                 channel_put(&chunk_work_queue, &work);
                         }
                 }
@@ -1510,6 +1555,9 @@ void chunk_queue_blocks() {
         for(int k = 0; k < count; k++) {
                 pending[k].gen = chunk_gen;
                 pending[k].bulk = false;
+                pending[k].textured_blocks = settings.textured_blocks != 0;
+                pending[k].greedy_meshing = settings.greedy_meshing != 0;
+                pending[k].ambient_occlusion = settings.ambient_occlusion != 0;
                 channel_put(&chunk_work_queue, &pending[k]);
         }
 }

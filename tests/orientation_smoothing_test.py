@@ -30,6 +30,9 @@ FLAGS = [
     '-I', str(root / 'src'),
     '-I', str(root / 'deps'),
     '-I', str(root / 'deps' / 'libvxl'),
+    # matrix.h includes <cglm/call.h>; the dependency is fetched into the build
+    # tree by CMake, which is the only copy that exists on a dev machine.
+    '-I', str(root / 'build' / '_deps' / 'cglm-src' / 'include'),
     '-DGIT_COMMIT_HASH="t"',
     '-DKYROSPADES_MAJOR=0', '-DKYROSPADES_MINOR=1', '-DKYROSPADES_PATCH=5',
     '-DKYROSPADES_VERSION="v0.1.5"',
@@ -44,6 +47,10 @@ LIBC_MATH = {
     'round', 'roundf', 'memcpy', 'memset', 'memmove', 'strlen', 'strcmp',
     'strncmp', 'strcpy', 'strncpy', 'sprintf', 'snprintf', 'printf', 'puts',
     'qsort', 'rand', 'srand', 'malloc', 'free', 'calloc', 'realloc',
+    # player_team_is_zombie() normalises a team name with the ctype family, and
+    # a no-op weak stub for those silently breaks the case-insensitive match
+    # (the executable's weak definition wins over libc's strong one).
+    'isspace', 'tolower', 'toupper', 'isdigit', 'isalpha',
 }
 
 # player.c includes demo.h, which includes <enet/enet.h>. Without that package

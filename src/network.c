@@ -813,16 +813,18 @@ void read_PacketMapStart(void* data, int len) {
 
         if(len == sizeof(struct PacketMapStart075)) {
                 struct PacketMapStart075* p = (struct PacketMapStart075*)data;
-                compressed_chunk_data_estimate = p->map_size;
+                compressed_chunk_data_estimate = (p->map_size > (unsigned int) INT_MAX)
+                        ? INT_MAX : (int) p->map_size;
         } else {
                 struct PacketMapStart076* p = (struct PacketMapStart076*)data;
-                compressed_chunk_data_estimate = p->map_size;
+                compressed_chunk_data_estimate = (p->map_size > (unsigned int) INT_MAX)
+                        ? INT_MAX : (int) p->map_size;
                 char map_name[sizeof(p->map_name) + 1];
                 memcpy(map_name, p->map_name, sizeof(p->map_name));
                 map_name[sizeof(p->map_name)] = 0;
                 log_info("map name: %s", map_name);
                 log_info("map crc32: 0x%08X", p->crc32);
-                log_debug("Map transfer started: name=%s, crc=0x%08X, size=%i", map_name, p->crc32, p->map_size);
+                log_debug("Map transfer started: name=%s, crc=0x%08X, size=%u", map_name, p->crc32, p->map_size);
                 char filename[128];
                 snprintf(filename, sizeof(filename), "cache/%02X%02X%02X%02X.vxl", red(p->crc32), green(p->crc32), blue(p->crc32),
                                 alpha(p->crc32));
@@ -1703,6 +1705,11 @@ static void read_PacketCrushKick(void* data, int len) {
                 return;
         float kick[3];
         memcpy(kick, data, sizeof(kick));
+        /* Same guard as read_PacketGrenade: the magnitude has to stay a real
+           number, or the local player's integration produces NaN physics. */
+        if(!isfinite(kick[0]) || !isfinite(kick[1]) || !isfinite(kick[2])
+           || fabsf(kick[0]) > 1000.0F || fabsf(kick[1]) > 1000.0F || fabsf(kick[2]) > 1000.0F)
+                return;
         p->physics.velocity.x += kick[0];
         p->physics.velocity.y += kick[1];
         /* z is the jump lift: the strongest lift wins. */
@@ -2503,7 +2510,7 @@ int network_update() {
                         }
                         if(players[local_player_id].input.buttons.packed != network_buttons_last
                            && players[local_player_id].input.keys.sprint == 0) {
-                                struct PacketWeaponInput in;
+                                struct PacketWeaponInput in = {0};
                                 in.player_id = local_player_id;
                                 in.primary = players[local_player_id].input.buttons.lmb;
                                 in.secondary = players[local_player_id].input.buttons.rmb;

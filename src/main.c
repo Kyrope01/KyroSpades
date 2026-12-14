@@ -1692,7 +1692,12 @@ void display() {
                                 prof_stage_end(PROF_POSTPROC);
                         }
                 }
-                if(needs_postproc && network_map_transfer && postproc.fbo) {
+                /* Rebind the screen for the HUD. The world hold is a separate
+                   reason from a map transfer: while awaiting the first Sky the
+                   scene FBO is bound and the loading screen would otherwise be
+                   drawn off-screen for the whole (up to 3 s) hold. */
+                if(needs_postproc && (network_map_transfer || daytime_weather_awaiting_sky())
+                   && postproc.fbo) {
                         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)live_screen_fbo);
                 }
         }

@@ -45,12 +45,19 @@ static void demo_list_cb(const char* name, void* user) {
 	if (n < 5 || strcmp(name + n - 5, ".demo") != 0)
 		return;
 	if (*ctx->count == *ctx->cap) {
-		*ctx->cap = *ctx->cap ? *ctx->cap * 2 : 16;
-		*ctx->out = realloc(*ctx->out, *ctx->cap * sizeof(char*));
+		int new_cap = *ctx->cap ? *ctx->cap * 2 : 16;
+		char** grown = (char**) realloc(*ctx->out, (size_t) new_cap * sizeof(char*));
+		if(!grown)
+			return; /* keep the list as it is; the caller checks the count */
+		*ctx->out = grown;
+		*ctx->cap = new_cap;
 	}
 	char path[512];
 	snprintf(path, sizeof(path), "demos/%s", name);
-	(*ctx->out)[(*ctx->count)++] = strdup(path);
+	char* copy = strdup(path);
+	if(!copy)
+		return;
+	(*ctx->out)[(*ctx->count)++] = copy;
 }
 
 int demo_list_files(char*** out) {

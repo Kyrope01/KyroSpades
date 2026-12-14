@@ -75,7 +75,12 @@ void weapon_update() {
 
 	if(weapon_reload_inprogress) {
 		if(players[local_player_id].weapon == WEAPON_SHOTGUN) {
-			if(window_time() - weapon_reload_start >= 0.5F) {
+			/* The magazine check alone is not enough: local_player_ammo_reserved
+			   is an unsigned char, so a reserve smaller than what the magazine
+			   still wants would wrap 0 to 255 and fabricate shells. */
+			if(window_time() - weapon_reload_start >= 0.5F
+			   && local_player_ammo_reserved > 0
+			   && local_player_ammo < weapon_ammo(players[local_player_id].weapon)) {
 				local_player_ammo++;
 				local_player_ammo_reserved--;
 

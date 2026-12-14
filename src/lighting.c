@@ -799,7 +799,10 @@ void lighting_flashlight_update(float dt, bool usable,
 
 void lighting_add_flash(float x, float y, float z, float red, float green, float blue,
                         float radius, float intensity, float duration) {
+        /* isfinite() first: every comparison below is false for NaN, so a NaN
+           radius would pass all three and poison this frame's light uniforms. */
         if(!settings.flash_lights || !lighting_supported()
+           || !isfinite(radius) || !isfinite(intensity) || !isfinite(duration)
            || radius <= 0.0F || intensity <= 0.0F || duration <= 0.0F)
                 return;
 
@@ -836,7 +839,8 @@ void lighting_add_flash(float x, float y, float z, float red, float green, float
 
 void lighting_submit_point(float x, float y, float z, float red, float green, float blue,
                            float radius, float intensity) {
-        if(!lighting_supported() || radius <= 0.0F || intensity <= 0.0F)
+        if(!lighting_supported() || !isfinite(radius) || !isfinite(intensity)
+           || radius <= 0.0F || intensity <= 0.0F)
                 return;
 
         int slot = submitted_light_count;

@@ -27,6 +27,7 @@ The quad count is the observable that proves it on a real build:
 the client overlay. Before/after this change the lake scene reports 14260
 quads in both cases.
 """
+import math
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -60,10 +61,14 @@ assert "x % ts != 0 || z % ts != 0" not in tile_fn, (
 assert "for(int z = za; z < zb; z += cell_step) {" in tile_fn
 assert "for(int x = xa; x < xb; x += cell_step) {" in tile_fn
 # Alignment of the first visited cell onto a tile origin.
-assert tile_fn.count("if(tile_waves && za % wave_tile)") == 1
-assert tile_fn.count("if(tile_waves && xa % wave_tile)") == 1, (
+assert tile_fn.count("water_align_up(za, wave_tile)") == 1
+assert tile_fn.count("water_align_up(xa, wave_tile)") == 1, (
     "both the row start and the per-row column start must be aligned"
 )
+assert "za += wave_tile - (za % wave_tile)" not in tile_fn, (
+    "C's % truncates toward zero, so a negative bound overshoots by a whole tile"
+)
+assert "xa += wave_tile - (xa % wave_tile)" not in tile_fn
 # The wave clock inside the draw branch now aliases the hoisted value, so the
 # per-cell recomputation cannot creep back in.
 assert tile_fn.count("render_time * settings.water_wave_speed") == 1
@@ -87,15 +92,47 @@ def old_visited(za, zb, xrow_to_bounds, ts):
     return out
 
 
+def c_mod(v, ts):
+    """C's remainder: the quotient truncates toward zero, so -5 % 4 is -1,
+    not Python's 3. water_align_up() exists because of that difference."""
+    return int(math.fmod(v, ts))
+
+
+def c_align_up(v, ts):
+    """The pre-fix C spelling `v += ts - (v % ts)`, evaluator-style."""
+    rem = c_mod(v, ts)
+    return v + (ts - rem) if rem else v
+
+
+def buggy_visited(za, zb, xrow_to_bounds, ts):
+    """The pre-fix `v += ts - (v % ts)` align: right at and above zero, and
+    one whole tile too far along below it."""
+    out = []
+    za = c_align_up(za, ts)
+    for z in range(za, zb, ts):
+        xa, xb = xrow_to_bounds(z)
+        xa = c_align_up(xa, ts)
+        for x in range(xa, xb, ts):
+            out.append((x, z))
+    return out
+
+
+def align_up(v, ts):
+    """water_align_up(): C's % truncates, so a negative bound needs
+    normalising before it can be rounded up to the next tile origin."""
+    rem = v % ts
+    if rem < 0:
+        rem += ts
+    return v if rem == 0 else v + (ts - rem)
+
+
 def new_visited(za, zb, xrow_to_bounds, ts):
     """The strided structure: align the start, walk in tile-sized steps."""
     out = []
-    if za % ts:
-        za += ts - (za % ts)
+    za = align_up(za, ts)
     for z in range(za, zb, ts):
         xa, xb = xrow_to_bounds(z)
-        if xa % ts:
-            xa += ts - (xa % ts)
+        xa = align_up(xa, ts)
         for x in range(xa, xb, ts):
             out.append((x, z))
     return out
@@ -103,16 +140,19 @@ def new_visited(za, zb, xrow_to_bounds, ts):
 
 cases = 0
 for ts in (1, 2, 3, 4):
-    for tz in (0, WATER_TILE, 5 * WATER_TILE):
+    # tz spans negative tiles too: the camera can sit at a negative world
+    # coordinate on a wrapped map, and that is exactly where `xa % ts` rounding
+    # disagrees with a signed align-up.
+    for tz in (0, WATER_TILE, 5 * WATER_TILE, -WATER_TILE, -4 * WATER_TILE - 3):
         for z0 in (tz, tz - 7, tz + 3):
             za = max(tz, z0)
             for z1 in (tz + WATER_TILE, tz + WATER_TILE - 3, tz + 1):
                 zb = min(tz + WATER_TILE, z1)
                 for hw_base in (0, 1, 5, 40):
-                    for camera_x in (0, 37, 128, 255):
+                    for camera_x in (-37, 0, 37, 128, 255):
                         def bounds(z, camera_x=camera_x, hw_base=hw_base, tz=tz):
                             hw = hw_base
-                            xa = max(max(tz, 0), camera_x - hw)
+                            xa = max(tz, camera_x - hw)
                             xb = min(min(tz + WATER_TILE, 4096), camera_x + hw + 1)
                             return xa, xb
 
@@ -126,6 +166,30 @@ for ts in (1, 2, 3, 4):
                         cases += 1
 
 assert cases > 500, "expected a broad sweep, got %d cases" % cases
+
+# The regression this change fixes: at least one swept configuration must show
+# the unsign-corrected align skipping a tile origin that align_up reaches.
+diverged = 0
+for ts in (2, 3, 4):
+    for tz in (-WATER_TILE, -4 * WATER_TILE - 3, -WATER_TILE - 5):
+        for z0 in (tz, tz - 7, tz + 3):
+            za = max(tz, z0)
+            for z1 in (tz + WATER_TILE, tz + WATER_TILE - 3, tz + 1):
+                zb = min(tz + WATER_TILE, z1)
+                for hw_base in (0, 1, 5, 40):
+                    for camera_x in (-37, 0, 37, 128, 255):
+                        def bounds(z, camera_x=camera_x, hw_base=hw_base, tz=tz):
+                            hw = hw_base
+                            xa = max(tz, camera_x - hw)
+                            xb = min(min(tz + WATER_TILE, 4096), camera_x + hw + 1)
+                            return xa, xb
+
+                        if new_visited(za, zb, bounds, ts) != buggy_visited(za, zb, bounds, ts):
+                            diverged += 1
+assert diverged > 0, (
+    "the sign-corrected alignment must differ from `v += ts - (v % ts)` for "
+    "at least one negative-bound configuration, otherwise the fix is untested"
+)
 
 print("Water tile stride equivalence verified (%d loop configurations,"
       " identical tile-origin sets and order)" % cases)

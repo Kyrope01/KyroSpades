@@ -102,9 +102,12 @@ void list_remove(struct list* l, size_t i) {
 
 	if(l->mem_size - 64 * l->element_size > 0
 	   && (l->elements + 1) * l->element_size < l->mem_size - 96 * l->element_size) {
-		l->mem_size -= l->element_size * 64;
-		l->data = realloc(l->data, l->mem_size);
-		CHECK_ALLOCATION_ERROR(l->data)
+		size_t shrunk = l->mem_size - l->element_size * 64;
+		void* shrunk_data = realloc(l->data, shrunk);
+		if(shrunk_data) {
+			l->data = shrunk_data;
+			l->mem_size = shrunk;
+		}
 	}
 }
 

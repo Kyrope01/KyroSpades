@@ -252,13 +252,27 @@ static const char* config_keyname_from_code(int code) {
     }                                           \
 
 static void config_sets(const char* section, const char* name, const char* value) {
+        int name_only = -1;
         for(int k = 0; k < list_size(&config_file); k++) {
                 struct config_file_entry* e = list_get(&config_file, k);
-                if(strcmp(e->name, name) == 0) {
+                /* Both fields have to match: matching on the name alone let a
+                   hand-edited file update the wrong section's copy. The
+                   name-only index is remembered as a fallback so a section
+                   that was renamed still finds its old row. */
+                if(strcmp(e->name, name) == 0 && strcmp(e->section, section) == 0) {
                         strncpy(e->value, value, sizeof(e->value) - 1);
                         e->value[sizeof(e->value) - 1] = 0;
                         return;
                 }
+                if(name_only < 0 && strcmp(e->name, name) == 0)
+                        name_only = k;
+        }
+
+        if(name_only >= 0) {
+                struct config_file_entry* e = list_get(&config_file, name_only);
+                strncpy(e->value, value, sizeof(e->value) - 1);
+                e->value[sizeof(e->value) - 1] = 0;
+                return;
         }
 
         struct config_file_entry e;
@@ -656,8 +670,14 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 int idx;
                 char type;
                 if(sscanf(name, "macro_%d_%c", &idx, &type) == 2) {
-                        while(list_size(&config_macros) <= idx)
+                        /* A planted macro_<n>_key line would otherwise grow
+                           the list to n entries before the window opens. */
+                        if(idx < 0 || idx > CONFIG_MACROS_MAX)
+                                return 0;
+                        while(list_size(&config_macros) <= idx && list_size(&config_macros) < CONFIG_MACROS_MAX)
                                 list_add(&config_macros, &(struct config_macro){0});
+                        if(idx >= list_size(&config_macros))
+                                return 0;
                         struct config_macro* m = list_get(&config_macros, idx);
                         if(type == 'k') {
                                 int code = config_keyname_to_code(value);
@@ -705,19 +725,22 @@ void config_register_key(int internal, int def, const char* name, int toggle, co
         key.original = def;
         key.toggle = toggle;
         key.order = list_size(&config_keys);
-        if(display)
+        if(display) {
                 strncpy(key.display, display, sizeof(key.display) - 1);
-        else
+                key.display[sizeof(key.display) - 1] = 0;
+        } else
                 *key.display = 0;
 
-        if(name)
+        if(name) {
                 strncpy(key.name, name, sizeof(key.name) - 1);
-        else
+                key.name[sizeof(key.name) - 1] = 0;
+        } else
                 *key.name = 0;
 
-        if(category)
+        if(category) {
                 strncpy(key.category, category, sizeof(key.category) - 1);
-        else
+                key.category[sizeof(key.category) - 1] = 0;
+        } else
                 *key.category = 0;
         list_add(&config_keys, &key);
 }

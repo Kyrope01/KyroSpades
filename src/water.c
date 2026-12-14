@@ -583,6 +583,17 @@ static int water_wrap_fast(int v, int m) {
         return (v >= 0 && v < m) ? v : water_wrap(v, m);
 }
 
+/* Smallest multiple of step that is >= v. C's % truncates toward zero, so a
+   negative remainder needs normalising first: `v += step - (v % step)`
+   overshoots by a whole step below zero and leaves a one-tile water gap at the
+   map seam. */
+static int water_align_up(int v, int step) {
+        int rem = v % step;
+        if(rem < 0)
+                rem += step;
+        return (rem == 0) ? v : v + (step - rem);
+}
+
 /* Return the actual block color below the water at (wx, wz) so each
    water cell has individual color variation. Returns a default
    deep-water tone if nothing is found (void column). */
@@ -1048,8 +1059,8 @@ static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
 
         int za = max(tz, z0);
         int zb = min(tz + WATER_TILE, z1);
-        if(tile_waves && za % wave_tile)
-                za += wave_tile - (za % wave_tile);
+        if(tile_waves)
+                za = water_align_up(za, wave_tile);
 
         for(int z = za; z < zb; z += cell_step) {
                 float dz = z + 0.5F - camera_z;
@@ -1060,8 +1071,8 @@ static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
 
                 int xa = max(max(tx, x0), (int)camera_x - hw);
                 int xb = min(min(tx + WATER_TILE, x1), (int)camera_x + hw + 1);
-                if(tile_waves && xa % wave_tile)
-                        xa += wave_tile - (xa % wave_tile);
+                if(tile_waves)
+                        xa = water_align_up(xa, wave_tile);
 
                 int wrapped_z = water_wrap_fast(z, size_z);
 

@@ -1060,6 +1060,10 @@ static void kv6_render_unflipped(struct kv6_t* kv6, unsigned char team) {
 			glUniform3f(glx_uniform_location(kv6_program, "fog"), fog[0], fog[1], fog[2]);
 			glUniform3f(glx_uniform_location(kv6_program, "camera"), camera_x, camera_y, camera_z);
 			glUniformMatrix4fv(glx_uniform_location(kv6_program, "model"), 1, 0, (float*)matrix_model);
+			/* The compat shader declares light_scale (line 502) but nothing
+			   uploaded it, so point models ignored the sun-occlusion scale the
+			   mesh path applies: a partially occluded model stayed fully lit. */
+			glUniform1f(glx_uniform_location(kv6_program, "light_scale"), kv6_light_scale);
 			lighting_apply_program((unsigned int)kv6_program);
 		}
 #if defined(GLX_PROGRAMMABLE)

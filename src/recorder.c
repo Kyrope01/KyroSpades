@@ -474,7 +474,10 @@ static void recorder_start_recording(void) {
         time(&t);
         struct tm* tm = localtime(&t);
         char buf[64];
-        strftime(buf, sizeof(buf), "KyroSpades_%Y-%m-%d_%H-%M-%S", tm);
+        if(!tm || !strftime(buf, sizeof(buf), "KyroSpades_%Y-%m-%d_%H-%M-%S", tm)) {
+            chat_add(0, 0xFF4444, "Recording failed: could not name the file");
+            return;
+        }
         snprintf(current_filename, sizeof(current_filename),
                  "videos/recordings/%s.mp4", buf);
     }
@@ -1238,6 +1241,7 @@ void recorder_buffer_stop(void) {
     free(pcm_buf); pcm_buf = NULL;
     pcm_bytes = 0;
     pcm_write_byte = 0;
+    pcm_max_bytes = 0;
     pthread_mutex_unlock(&pcm_mutex);
 
     /* Always free buffer's encoder resources */
@@ -1375,7 +1379,10 @@ int recorder_save_replay(void) {
     time(&t);
     struct tm* tm = localtime(&t);
     char buf[64];
-    strftime(buf, sizeof(buf), "Replay_%Y-%m-%d_%H-%M-%S.mp4", tm);
+    if(!tm || !strftime(buf, sizeof(buf), "Replay_%Y-%m-%d_%H-%M-%S.mp4", tm)) {
+        log_warn("Recorder: could not name the replay file");
+        return -1;
+    }
     char replay_filename[512];
     snprintf(replay_filename, sizeof(replay_filename), "videos/replays/%s", buf);
 

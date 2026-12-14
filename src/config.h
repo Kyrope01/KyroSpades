@@ -28,7 +28,10 @@
 struct config_file_entry {
         char section[32];
         char name[32];
-        char value[32];
+        /* Long enough for every string setting the fork writes (mention
+           words, PulseAudio monitor names, macro text). A 32-byte value
+           silently truncated all of those on save. */
+        char value[512];
 };
 
 /* Window-size menu values are logical window points, not framebuffer pixels. */
@@ -177,6 +180,10 @@ extern struct RENDER_OPTIONS {
 } settings, settings_tmp;
 
 extern struct list config_keys;
+
+/* Upper bound on the number of chat macros. Guards the config parser
+   against a planted macro_<n>_key line growing the list to n entries. */
+#define CONFIG_MACROS_MAX 64
 
 struct config_macro {
         int key;

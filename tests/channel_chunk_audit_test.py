@@ -46,10 +46,12 @@ stub=r'''
 #define GL_RGBA 2
 #define GL_UNSIGNED_BYTE 3
 struct channel {int dummy;} chunk_result_queue;
-struct tesselator {int has_normal;};struct dl {int x;};
+struct tesselator {int has_normal;unsigned int quad_count;};struct dl {int x;};
 struct chunk {uint64_t gen;int x,y,max_height;bool created;struct dl display_list;};
 struct chunk_result_packet {struct chunk* chunk;int max_height;struct tesselator tesselator;uint32_t* minimap_data;uint64_t gen;bool bulk;};
 struct chunk chunks[2];struct chunk_result_packet entries[3];int next,chunk_bulk_pending=2;uint64_t chunk_gen=8;
+/* chunk.c keeps a stashed result for a frame the budget could not spend. */
+static struct chunk_result_packet chunk_result_stash;static bool chunk_result_deferred=false;
 struct {int texture_id;} texture_minimap;
 float window_time(void){return 0;}
 bool channel_try_await(struct channel*c,void*p){(void)c;if(next>=3)return false;*(struct chunk_result_packet*)p=entries[next++];return true;}
@@ -80,7 +82,7 @@ assert 'result.gen = work.gen;' in s and 'result.gen = work.chunk->gen' not in s
 assert 'for(unsigned char b = 0; b < len_z; b++)' not in s
 print('Chunk worker generation capture and loop checks passed')
 
-block=s[s.index('void chunk_block_update('):s.index('\nstatic bool iterate_chunk_updates')]
+block=s[s.index('void chunk_block_update('):s.index('\nvoid chunk_queue_blocks(')]
 stub=r'''
 #include <stdbool.h>
 #include <stddef.h>

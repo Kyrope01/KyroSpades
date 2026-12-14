@@ -52,6 +52,10 @@ static struct tesselator anim_tesselator; // animated block-debris sprites ("Par
 static float rain_timer = 0.0F;
 static float snow_timer = 0.0F;
 
+/* Upper bound on simultaneously live snow flakes. Snow is the only emitter
+   with an unbounded rate and a multi-second lifetime. */
+#define PARTICLE_SNOW_MAX 12000
+
 int particle_stats_count = 0;
 int particle_stats_total_created = 0;
 int particle_stats_vertices = 0;
@@ -182,6 +186,10 @@ static bool particle_update_single(void* obj, void* user) {
                         if(p->y + movement_y <= p->ground_y) {
                                 p->y = p->ground_y;
                                 p->vy = 0.0F;
+                                /* Fade from the landing, so a flake that spent
+                                   several seconds falling still gets its full
+                                   settle time on the ground. */
+                                p->fade = ctx->now;
                                 return false;
                         }
                         p->y += movement_y;
@@ -857,7 +865,24 @@ void particle_create_snow(void) {
 
         int particles_per_frame = 225; // Increased by 50% (was 150)
 
+        /* A landed flake is parked for the full 16 s fade, so 225 flakes every
+           50 ms grows the pool without bound (~50k live at 60 fps). Cap the
+           population: scan for what is already alive and top up to the cap
+           instead of adding unconditionally. The scan breaks at the cap, so it
+           costs at most one pass over the live pool. */
+        int snow_live = 0;
+        for(size_t k = 0; k < particles.count; k++) {
+                struct Particle* q = (struct Particle*)particles.buffer + k;
+                if(q->type == 254) {
+                        snow_live++;
+                        if(snow_live >= PARTICLE_SNOW_MAX)
+                                return;
+                }
+        }
+
         for(int i = 0; i < particles_per_frame; i++) {
+                if(snow_live >= PARTICLE_SNOW_MAX)
+                        break;
                 float offset_x = (((float)rand() / (float)RAND_MAX) * 2.0F - 1.0F) * render_dist;
                 float offset_z = (((float)rand() / (float)RAND_MAX) * 2.0F - 1.0F) * render_dist;
 
@@ -882,6 +907,7 @@ void particle_create_snow(void) {
                                                   .color = rgba(0xFF, 0xFF, 0xFF, 0xFF), // White color for snow
                                                   .type = 254, // Special type for snow (different fade time)
                                           });
+                snow_live++;
                 particle_stats_total_created++;
         }
 }

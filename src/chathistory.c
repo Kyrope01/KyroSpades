@@ -98,7 +98,14 @@ const struct chathistory_line* chathistory_get(int i) {
 static void build_log_path(int days_back, char* out, size_t out_size) {
 	time_t t = time(NULL) - (time_t)days_back * 86400;
 	struct tm* tm = localtime(&t);
-	strftime(out, out_size, "logs/%m-%d-%Y.log", tm);
+	/* An unrepresentable time_t leaves tm NULL and leaves out untouched, so
+	   the caller sees an empty path rather than reading garbage. */
+	if(!tm) {
+		out[0] = 0;
+		return;
+	}
+	if(!strftime(out, out_size, "logs/%m-%d-%Y.log", tm))
+		out[0] = 0;
 }
 
 /* Parse ISO-ish "YYYY-MM-DD HH:MM:SS" into time_t (local time). Returns 0

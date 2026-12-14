@@ -589,8 +589,18 @@ http_status_t http_process( http_t* http )
                 http->status = HTTP_STATUS_FAILED;
                 return http->status;
                 }
-            memcpy( status_code, status_line, (size_t)( status_code_end - status_line ) );
-            status_code[ status_code_end - status_line ] = 0;
+            /* The length comes from the response, so it must be clamped
+               like the reason phrase and the content type below: a status
+               code is at most three digits, anything longer is not a valid
+               status line. */
+            size_t status_code_len = (size_t)( status_code_end - status_line );
+            if( status_code_len >= sizeof( status_code ) )
+                {
+                http->status = HTTP_STATUS_FAILED;
+                return http->status;
+                }
+            memcpy( status_code, status_line, status_code_len );
+            status_code[ status_code_len ] = 0;
             status_line = status_code_end + 1;
             http->status_code = atoi( status_code );
             

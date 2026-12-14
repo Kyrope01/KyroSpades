@@ -25,13 +25,16 @@ assert "player_outfit_ext_reset_player(p->player_id);" in network
 assert network.count("player_outfit_ext_apply_player(p->player_id);") == 2
 assert "player_outfit_overrides[player_id] = 255" in player
 assert "player_team_outfits_received" in player
-assert "return outfit == 1 ? 1 : 0;" in player
+assert "bool player_uses_undead_outfit(const struct Player* p)" in player
+assert "return p && p->outfit == 1;" in player
 assert "unsigned char player_outfit_ext_colour(unsigned char player_id)" in player
 assert "if(team > 1) /* only teams 0 and 1 exist; the rest are ignored */" in player
 # Body parts wear the outfit's colour; tools and weapons keep the team's.
 # The helper also takes the model, because HUD previews (team selector) have no
 # player slot and must use their own team instead of indexing players[].
-assert player.count("player_model_team(p, id)") == 6
+assert player.count("player_model_team(p, id)") == 8, (
+    "every body-part render must resolve its model through the shared team helper"
+)
 assert "static unsigned char player_model_team(const struct Player* p, int id)" in player
 assert "if(id < 0 || id >= PLAYERS_MAX)\n\t\treturn p->team;" in player
 assert "kv6_render(torso, p->team);" not in player

@@ -41,6 +41,7 @@ harness=r'''
 typedef uint32_t enet_uint32;
 typedef struct { int x; } ENetPacket;
 int network_connected=1; void* peer=(void*)1; struct {int outgoing;} network_stats[1];
+static int network_room=0; /* extracted network_send() tests the room carrier too */
 int allocated, sent, destroyed, fail_alloc, fail_send; size_t packet_size;
 ENetPacket fake;
 ENetPacket* enet_packet_create(const void* b,size_t n,enet_uint32 f){(void)b;(void)f;allocated++;packet_size=n;return fail_alloc?NULL:&fake;}

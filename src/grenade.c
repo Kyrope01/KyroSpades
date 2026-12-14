@@ -272,9 +272,25 @@ bool grenade_render_single(void* obj, void* user) {
 	   the grenade's tumble stays the grenade's alone */
 	if(!g->rocket) {
 		if(fabs(g->velocity.x) > 0.05F || fabs(g->velocity.y) > 0.05F
-		   || fabs(g->velocity.z) > 0.05F)
-			matrix_rotate(matrix_model, -window_time() * 720.0F,
-			                      -g->velocity.z, 0.0F, g->velocity.x);
+		   || fabs(g->velocity.z) > 0.05F) {
+			/* The tumble axis is the horizontal travel direction turned on its
+			   side, so the round rolls as it flies. It collapses to zero when
+			   the round has no horizontal motion at all - a straight-up throw,
+			   or the moment a wall bounce leaves it vertical - and cglm turns a
+			   zero axis into a uniform scale by cos(angle): the grenade then
+			   shrank to nothing and mirrored inside out twice a second instead
+			   of tumbling. Any horizontal axis tumbles a vertical round the
+			   same way, so use a fixed one there. */
+			float ax = -g->velocity.z;
+			float ay = 0.0F;
+			float az = g->velocity.x;
+			if(fabsf(ax) < 0.0001F && fabsf(az) < 0.0001F) {
+				ax = 1.0F;
+				ay = 0.0F;
+				az = 0.0F;
+			}
+			matrix_rotate(matrix_model, -window_time() * 720.0F, ax, ay, az);
+		}
 	} else {
 		float vl = sqrtf(g->velocity.x * g->velocity.x
 		                 + g->velocity.y * g->velocity.y

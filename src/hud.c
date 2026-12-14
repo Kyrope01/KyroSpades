@@ -1145,7 +1145,12 @@ static inline void hud_common_render(mu_Context* ctx) {
         hud_refresh_accent_style(ctx);
 
         // Ingame menu
-        if(network_connected && !network_map_transfer) {
+        if(network_connected) {
+                /* The map-loading screen is in-game too, so it wears the same
+                   backdrop as the rest of the HUD. It used to fall through to
+                   the menu background image - the random picture from png/bg
+                   that the server list wears - so the map load looked like the
+                   server list was still up behind it. */
                 mu_Color color = mu_accent_color(0.15F, 1.F);
                 glColor3ub(color.r, color.g, color.b);
                 texture_draw_empty(0, settings.window_height, settings.window_width, settings.window_height);
@@ -3719,12 +3724,12 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                         for(int k = 0; k < gamestate.gamemode.tc.territory_count; k++) {
                                                 switch(gamestate.gamemode.tc.territory[k].team) {
                                                         case TEAM_1:
-                                                                glColor3f(gamestate.team_1.red * 0.94F, gamestate.team_1.green * 0.94F,
-                                                                                  gamestate.team_1.blue * 0.94F);
+                                                                glColor3ub(gamestate.team_1.red, gamestate.team_1.green,
+                                                                           gamestate.team_1.blue);
                                                                 break;
                                                         case TEAM_2:
-                                                                glColor3f(gamestate.team_2.red * 0.94F, gamestate.team_2.green * 0.94F,
-                                                                                  gamestate.team_2.blue * 0.94F);
+                                                                glColor3ub(gamestate.team_2.red, gamestate.team_2.green,
+                                                                           gamestate.team_2.blue);
                                                                 break;
                                                         default:
                                                         case TEAM_SPECTATOR: glColor3ub(0, 0, 0);
@@ -3878,12 +3883,12 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
                                         for(int k = 0; k < gamestate.gamemode.tc.territory_count; k++) {
                                                 switch(gamestate.gamemode.tc.territory[k].team) {
                                                         case TEAM_1:
-                                                                glColor3f(gamestate.team_1.red * 0.94F, gamestate.team_1.green * 0.94F,
-                                                                                  gamestate.team_1.blue * 0.94F);
+                                                                glColor3ub(gamestate.team_1.red, gamestate.team_1.green,
+                                                                           gamestate.team_1.blue);
                                                                 break;
                                                         case TEAM_2:
-                                                                glColor3f(gamestate.team_2.red * 0.94F, gamestate.team_2.green * 0.94F,
-                                                                                  gamestate.team_2.blue * 0.94F);
+                                                                glColor3ub(gamestate.team_2.red, gamestate.team_2.green,
+                                                                           gamestate.team_2.blue);
                                                                 break;
                                                         default:
                                                         case TEAM_SPECTATOR: glColor3ub(0, 0, 0);
@@ -5230,23 +5235,25 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                                         chat_cursor_move_with_shift(new_cur, shift_held);
                                 }
                         }
-                        if(key == WINDOW_KEY_UNKNOWN) {
+                        /* Home/End/Delete are registered bindings (config.c), so
+                           window.c routes them by internal id with the raw keycode
+                           in `internal`: they never arrive as WINDOW_KEY_UNKNOWN
+                           with a legacy scancode, which is why these edits used
+                           to do nothing in chat. */
+                        if(key == WINDOW_KEY_HOME)
+                                chat_cursor_move_with_shift(0, shift_held);
+                        if(key == WINDOW_KEY_END)
+                                chat_cursor_move_with_shift((int)strlen(chat[0][0]), shift_held);
+                        if(key == WINDOW_KEY_DELETE) {
                                 int len = (int)strlen(chat[0][0]);
-                                switch(internal) {
-                                        case 268: chat_cursor_move_with_shift(0,   shift_held); break; /* Home */
-                                        case 269: chat_cursor_move_with_shift(len, shift_held); break; /* End  */
-                                        case 261: { /* Delete */
-                                                if(!chat_sel_delete() && chat_cursor < len) {
-                                                        int del_end = chat_cursor + 1;
-                                                        while(del_end < len
-                                                                  && ((unsigned char)chat[0][0][del_end] & 0xC0) == 0x80)
-                                                                del_end++;
-                                                        memmove(chat[0][0] + chat_cursor,
-                                                                        chat[0][0] + del_end,
-                                                                        len - del_end + 1);
-                                                }
-                                                break;
-                                        }
+                                if(!chat_sel_delete() && chat_cursor < len) {
+                                        int del_end = chat_cursor + 1;
+                                        while(del_end < len
+                                                  && ((unsigned char)chat[0][0][del_end] & 0xC0) == 0x80)
+                                                del_end++;
+                                        memmove(chat[0][0] + chat_cursor,
+                                                        chat[0][0] + del_end,
+                                                        len - del_end + 1);
                                 }
                         }
 
@@ -5910,6 +5917,7 @@ void hud_deinit(void) {
         free(hud_recording.ctx);
         free(hud_replay.ctx);
         free(hud_towerdefense.ctx);
+        free(hud_singleplayer.ctx);
 }
 
 static char serverlist_input[128];

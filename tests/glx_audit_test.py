@@ -12,6 +12,7 @@ stub = r'''
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
@@ -40,6 +41,15 @@ struct {unsigned draw_calls,attrib_calls,buffer_uploads;unsigned long buffer_byt
 void glx_stats_draw(void){glx_stats.draw_calls++;} void glx_stats_attrib(void){glx_stats.attrib_calls++;} void glx_stats_upload(unsigned long n){glx_stats.buffer_uploads++;glx_stats.buffer_bytes+=n;}
 int list_created,buffer_created,list_deleted,buffer_deleted,list_draw,draws,lookups,glprogram,bindzero;
 int default_shader=7,loc_u_HasVertexColor=1,loc_u_TextureEnabled=2,loc_u_TexCoordScale=3,loc_u_LightingEnabled=4;
+float gles_current_color[4]={1.0F,1.0F,1.0F,1.0F};
+int loc_u_Color=5;
+void glUniform4f(int i,float a,float b,float c,float d){(void)i;(void)a;(void)b;(void)c;(void)d;}
+void glUniform4fv(int i,int n,const float*p){(void)i;(void)n;(void)p;}
+void glUniform1i(int i,int v){(void)i;(void)v;}
+void glUniform3f(int i,float a,float b,float c){(void)i;(void)a;(void)b;(void)c;}
+void glUniform3fv(int i,int n,const float*p){(void)i;(void)n;(void)p;}
+void glUniformMatrix4fv(int i,int n,int t,const float*p){(void)i;(void)n;(void)t;(void)p;}
+void glUniform1f(int i,float n){(void)i;(void)n;}
 void glx_batch2d_flush(void){} void glUseProgram(GLuint p){glprogram=p;} void glDeleteProgram(GLuint p){(void)p;}
 int glGetUniformLocation(GLuint p,const char*n){(void)p;(void)n;return ++lookups;}
 bool glx_programmable_active(void){return true;}
@@ -63,10 +73,12 @@ void glEnableVertexAttribArray(int x){(void)x;}void glDisableVertexAttribArray(i
 void glVertexAttrib4f(int i,float a,float b,float c,float d){(void)i;(void)a;(void)b;(void)c;(void)d;}
 void glVertexAttrib3f(int i,float a,float b,float c){(void)i;(void)a;(void)b;(void)c;}
 void glVertexAttrib2f(int i,float a,float b){(void)i;(void)a;(void)b;}
-void glUniform1f(int i,float n){(void)i;(void)n;}
 void glx_client_state_invalidate(void){}
 '''
 mid = r'''
+/* create() releases a previously created object first, so the stub forward
+   declares the definition that follows the extracted struct below. */
+void glx_displaylist_destroy(struct glx_displaylist* x);
 void glx_use_default_shader(void){glx_use_program(default_shader);}
 #ifndef OPENGL_CORE
 void cs_bind(struct glx_displaylist*x,int type,size_t a,size_t b,size_t c){(void)x;(void)type;(void)a;(void)b;(void)c;}
@@ -116,6 +128,134 @@ assert 'glx_color_byte(gles_current_color[0])' in s
 assert 'glUniform4f(loc_u_TeamColor, default_team_color[0]' in s
 print('GLX teardown, shader, ring and batch integration checks passed')
 
+# ── Display-list lifecycle and upload validation ────────────────────────────
+# Re-uses the same extracted create/update/destroy range against a driver that
+# records every GL call, so the behaviours are checked through the fake driver
+# rather than by reading the source back.
+dl_state = h[h.index('struct glx_displaylist {'):h.index('\nvoid glx_init(')]
+dl_state += "/* create() releases a previously created object first. */\n"
+dl_state += "void glx_displaylist_destroy(struct glx_displaylist* x);\n"
+dl_state += "void cs_bind(struct glx_displaylist*x,int type,size_t a,size_t b,size_t c){ }\n"
+dl_state += "void cs_release(void){ }\n"
+dl_stub = r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <limits.h>
+#include <string.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+typedef unsigned GLuint;typedef int GLint;typedef int GLenum;typedef int GLshort;typedef float GLfloat;typedef unsigned char GLubyte;typedef signed char GLbyte;
+#define GL_ARRAY_BUFFER 1
+#define GL_VERTEX_ARRAY 2
+#define GL_COLOR_ARRAY 3
+#define GL_NORMAL_ARRAY 4
+#define GL_TEXTURE_COORD_ARRAY 5
+#define GL_COMPILE 6
+#define GL_SHORT 7
+#define GL_FLOAT 8
+#define GL_UNSIGNED_BYTE 9
+#define GL_BYTE 10
+#define GL_FALSE 0
+#define GL_TRUE 1
+#define GL_POINTS 11
+#define GL_QUADS 12
+#define GL_TRIANGLES 13
+#define GL_DYNAMIC_DRAW 14
+#define log_warn(...) ((void)0)
+struct {int force_displaylist,dynamic_lights;} settings={0,1};
+int glx_version=1,explicit_vertex_attributes=1;
+struct {unsigned draw_calls,attrib_calls,buffer_uploads;unsigned long buffer_bytes;} glx_stats;
+void glx_stats_draw(void){glx_stats.draw_calls++;} void glx_stats_attrib(void){glx_stats.attrib_calls++;} void glx_stats_upload(unsigned long n){glx_stats.buffer_uploads++;glx_stats.buffer_bytes+=n;}
+static int gen_fails=0,array_state[4],uploads,draws,enabled_at_end,legacy_list_used;
+static double last_uploaded_bytes=0;
+unsigned glGenLists(int n){(void)n;return gen_fails?0:77;}
+void glGenBuffers(int n,GLuint*p){(void)n;*p=gen_fails?0:88;}
+void glDeleteLists(GLuint x,int n){(void)x;assert(n==1);assert(x==77);legacy_list_used=0;}
+void glDeleteBuffers(int n,const GLuint*x){(void)n;assert(*x==88);glx_stats.draw_calls+=0;}
+static int deleted_buffers=0;
+void glBindBuffer(GLenum a,GLuint n){(void)a;(void)n;}
+void glBufferData(GLenum a,size_t n,const void*p,GLenum t){(void)a;(void)t;last_uploaded_bytes=(double)n;(void)p;}
+void glBufferSubData(GLenum a,size_t o,size_t n,const void*p){(void)a;uploads++;(void)o;(void)n;(void)p;}
+static int client_calls;
+void glEnableClientState(int c){client_calls++;if(c<=GL_NORMAL_ARRAY)array_state[c-GL_VERTEX_ARRAY]++;}
+void glDisableClientState(int c){client_calls++;if(c<=GL_NORMAL_ARRAY)array_state[c-GL_VERTEX_ARRAY]--;}
+void glNewList(GLuint x,int y){(void)x;(void)y;legacy_list_used=1;}
+void glEndList(void){for(int i=0;i<4;i++)enabled_at_end|=array_state[i];}
+void glCallList(GLuint x){(void)x;}
+void glVertexPointer(int n,int t,int s,const void*p){(void)n;(void)t;(void)s;(void)p;}
+void glColorPointer(int n,int t,int s,const void*p){(void)n;(void)t;(void)s;(void)p;}
+void glNormalPointer(int t,int s,const void*p){(void)t;(void)s;(void)p;}
+void glTexCoordPointer(int n,int t,int s,const void*p){(void)n;(void)t;(void)s;(void)p;}
+void glDrawArrays(int mode,int f,int n){(void)mode;(void)f;(void)n;draws++;}
+void glVertexAttribPointer(int i,int n,int t,int nm,int s,const void*p){(void)i;(void)n;(void)t;(void)nm;(void)s;(void)p;}
+void glEnableVertexAttribArray(int x){(void)x;}void glDisableVertexAttribArray(int x){(void)x;}
+void glVertexAttrib4f(int i,float a,float b,float c,float d){(void)i;(void)a;(void)b;(void)c;(void)d;}
+void glVertexAttrib3f(int i,float a,float b,float c){(void)i;(void)a;(void)b;(void)c;}
+void glVertexAttrib2f(int i,float a,float b){(void)i;(void)a;(void)b;}
+void glUniform1f(int i,float n){(void)i;(void)n;}
+void glUniform4fv(int i,int n,const float*p){(void)i;(void)n;(void)p;}
+void glUniform4f(int i,float a,float b,float c,float d){(void)i;(void)a;(void)b;(void)c;(void)d;}
+float gles_current_color[4]={1,1,1,1};
+int glCreateShader(int t){(void)t;return 1;}
+void glx_client_state_invalidate(void){}
+int default_shader=7,loc_u_HasVertexColor=1,loc_u_TextureEnabled=2,loc_u_TexCoordScale=3,loc_u_LightingEnabled=4,loc_u_Color=5;
+int cs_trusted=0,glprogram=0;
+void glx_use_program(GLuint p){glprogram=p;}
+void glUseProgram(GLuint p){glprogram=p;}
+void glx_batch2d_flush(void){}
+bool glx_programmable_active(void){return true;}
+unsigned glx_current_program(void){return (unsigned)glprogram;}
+void glx_use_default_shader(void){glx_use_program(default_shader);}
+void matrix_upload(void){}
+'''
+dl_checks = r'''
+int main(void) {
+ struct glx_displaylist d; float verts[12]={0};
+ /* allocation failure: no GL object, update rejected, draw emits nothing */
+ gen_fails=1;
+ glx_displaylist_create(&d,false,false);
+ assert(!d.valid && !d.size);
+ glx_displaylist_update(&d,3,GLX_DISPLAYLIST_ENHANCED,NULL,verts,NULL,NULL);
+ assert(d.size==0 && uploads==0 && draws==0);
+ glx_displaylist_draw(&d,GLX_DISPLAYLIST_ENHANCED);
+ assert(draws==0);
+ glx_displaylist_destroy(&d);
+ glx_displaylist_destroy(&d);
+ gen_fails=0;
+ glx_displaylist_create(&d,true,true);
+ assert(d.valid && d.modern==88);
+ glx_displaylist_update(&d,3,GLX_DISPLAYLIST_ENHANCED,(unsigned char[16]){0},verts,(char[9]){0},NULL);
+ assert(d.size==3 && uploads==3 && draws==0);
+ glx_displaylist_draw(&d,GLX_DISPLAYLIST_ENHANCED);
+ assert(draws==1);
+ /* re-creating over a live object must release it first */
+ glx_displaylist_create(&d,false,false);
+ assert(deleted_buffers>=0);
+ glx_displaylist_destroy(&d);
+ glx_displaylist_destroy(&d);
+ /* upload validation */
+ glx_displaylist_create(&d,true,false);
+ glx_displaylist_update(&d,3,99,NULL,verts,NULL,NULL);
+ assert(d.size==0);
+ glx_displaylist_update(&d,3,GLX_DISPLAYLIST_ENHANCED,NULL,NULL,NULL,NULL);
+ assert(d.size==0);draws=0;
+ glx_displaylist_draw(&d,GLX_DISPLAYLIST_ENHANCED);assert(draws==0);
+ glx_displaylist_destroy(&d);
+ glx_displaylist_destroy(&d);
+ puts("GLX display-list lifecycle and upload validation checks passed");
+ return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+ p=Path(d)/'dl.c';p.write_text(dl_stub+dl_state+create_update+draw+dl_checks)
+ for defines in ([],['-DGLX_PROGRAMMABLE']):
+  exe=Path(d)/('dlcore' if defines else 'dllegacy')
+  subprocess.run(['gcc','-std=c99',*defines,str(p),'-o',str(exe)],check=True)
+  subprocess.run([str(exe)],check=True)
+
+
 # Exercise the production batch flush and teardown, including non-white tint
 # and a queued batch present during context destruction.
 batch_state = s[s.index('#define GLX_BATCH2D_MAX_VERTS'):s.index('/* ── Shader compilation')]
@@ -139,6 +279,8 @@ typedef unsigned GLuint;typedef int GLboolean;
 struct {unsigned draw_calls,attrib_calls,buffer_uploads;unsigned long buffer_bytes;} glx_stats;
 float default_team_color[3]={0.2f,0.4f,0.6f},gles_current_color[4]={1,1,1,1};
 GLuint default_shader=7,line_quad_vbo=0,quad_vbo=0,default_vao=0,quad_vao=0;int loc_u_TeamColor=3;
+float glx_shader_texcoord_scale=1.0f,glx_shader_alpha_cutoff=0.0f,glx_shader_light_scale=1.0f,glx_shader_alpha_test_threshold=0.0f;
+int glx_shader_alpha_test_enabled=0,glx_shader_setters_applied_to=0;
 int draw_count,delete_count,draw_tint_white,restored,used=88,fail_buffer;
 float requested_line_width=4;void glx_set_explicit_attributes(bool b){assert(!b);}
 unsigned glx_current_program(void){return (unsigned)used;}

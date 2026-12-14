@@ -13,6 +13,7 @@ stub=r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <assert.h>
+#include <string.h>
 #include "channel.h"
 #define CHUNKS_PER_DIM 8
 #define CHUNK_WORKERS_MAX 16
@@ -26,12 +27,14 @@ stub=r'''
 struct dl {int x;};
 struct chunk {bool created;int max_height;uint64_t gen;size_t x,y;struct dl display_list;};
 struct chunk chunks[64];
-struct chunk_work_packet {size_t chunk_x,chunk_y;struct chunk* chunk;uint64_t gen;bool bulk;};
+struct chunk_work_packet {size_t chunk_x,chunk_y;struct chunk* chunk;uint64_t gen;bool bulk;bool textured_blocks;bool greedy_meshing;bool ambient_occlusion;};
 struct tesselator {int unused;};
 struct chunk_result_packet {struct chunk* chunk;int max_height;struct tesselator tesselator;uint32_t* minimap_data;uint64_t gen;bool bulk;};
 struct chunk_render_call {int dummy;};
 struct channel chunk_work_queue,chunk_result_queue;
 pthread_mutex_t chunk_block_queue_lock;int chunk_block_queue,chunk_bulk_pending;uint64_t chunk_gen;
+struct {int textured_blocks,greedy_meshing,ambient_occlusion;} settings;
+static struct chunk_result_packet chunk_result_stash;static bool chunk_result_deferred;
 pthread_t chunk_threads[16];int chunk_thread_count;
 struct chunk_render_call* chunk_draw_buf;int chunk_draw_buf_cap;
 void log_log(int level,const char*file,int line,const char*fmt,...){(void)level;(void)file;(void)line;(void)fmt;}

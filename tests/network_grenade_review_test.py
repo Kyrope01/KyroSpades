@@ -11,7 +11,10 @@ harness=r'''
 struct PacketGrenade { unsigned char player_id; float fuse_length,x,y,z,vx,vy,vz; };
 struct {int team;} players[256];
 struct V {float x,y,z;};
-struct Grenade {int team,owner_id,acid,head;float fuse_length;struct V pos,velocity;};
+struct Grenade {int team,owner_id,acid,head,rocket;float fuse_length;struct V pos,velocity;};
+#define GRENADE_ROCKET_RANGE 300.0F
+#define GRENADE_ROCKET_SPEED 60.0F
+#define GRENADE_ROCKET_GRAVITY 0.138F
 #define GRENADE_THROWER_BOSS_BOLT 254
 #define GRENADE_THROWER_BOSS_HEAD 255
 #define TEAM_2 1

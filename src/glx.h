@@ -92,6 +92,7 @@ struct glx_displaylist {
 	bool has_texcoord;
 	bool use_legacy;    /* backend chosen when the object is created */
 	int type;           /* format/primitive of the most recent upload */
+	bool valid;         /* create() succeeded; destroy() clears it */
 };
 
 enum {
@@ -167,7 +168,10 @@ void glx_batch2d_flush(void);
  *
  * Outside a scope nothing is assumed: every draw enables what the mesh needs
  * and releases it again, which is the behaviour the draw path always had.
- * begin() therefore only ever removes calls, never adds them.
+ * begin() only ever removes calls, never adds them: the first mesh of a scope
+ * issues one complete enable/disable sweep (arrays left enabled before the
+ * scope cannot be read back cheaply), and every mesh after it diffs against
+ * that now-known state and pushes just the differences.
  *
  * Anything that touches client state itself (compiled display lists, the 2D
  * batcher's fixed-function path, font and texture uploads) calls

@@ -805,6 +805,11 @@ void player_render_interpolate_end(void) {
    kept continuous via net_offset. */
 void player_net_correct(int k, float nx, float ny, float nz) {
 	if(k < 0 || k >= PLAYERS_MAX) return;
+	/* read_PacketGrenade rejects its floats for the same reason: a nonfinite
+	   position would propagate through the velocity estimate and the eye. */
+	if(!isfinite(nx) || !isfinite(ny) || !isfinite(nz)
+	   || fabsf(nx) > 1000000.0F || fabsf(ny) > 1000000.0F || fabsf(nz) > 1000000.0F)
+		return;
 	struct Player* p = &players[k];
 	float dx = nx - p->pos.x, dy = ny - p->pos.y, dz = nz - p->pos.z;
 	float d2 = dx * dx + dy * dy + dz * dz;
@@ -912,6 +917,21 @@ void player_set_orientation(int id, float x, float y, float z) {
 	if(id < 0 || id >= PLAYERS_MAX)
 		return;
 
+	/* The orientation is a direction, not a vector. The head model is scaled
+	   by its length, the leg-swing basis is built from it and the smoothing
+	   relaxes one direction towards another - all three assume a unit
+	   vector. A server that reports an unnormalised direction would scale
+	   the head and bend the smoothing, so normalise it here. A degenerate
+	   direction is dropped: keeping the last good facing beats snapping the
+	   player to a default one. */
+	float len = sqrtf(x * x + y * y + z * z);
+	if(!isfinite(len) || len < 0.0001F)
+		return;
+	float inv = 1.0F / len;
+	x *= inv;
+	y *= inv;
+	z *= inv;
+
 	struct Player* p = &players[id];
 	p->orientation.x = x;
 	p->orientation.y = y;
@@ -934,6 +954,7 @@ void player_update(float dt, int locked) {
 	   (and happened once per tick even when nobody was connected remotely). */
 	float smooth_blend = 0.0F;
 	float off_decay = 1.0F;
+	float phase_now = 0.0F;
 	int smoothing_ready = 0;
 
 	for(int k = 0; k < PLAYERS_MAX; k++) {
@@ -949,7 +970,27 @@ void player_update(float dt, int locked) {
 						   player actually exists. */
 						smooth_blend = 1.0F - expf(-dt / ORIENTATION_SMOOTHING_TIME_CONSTANT);
 						off_decay = expf(-dt * network_correction_rate());
+						phase_now = game_time();
 						smoothing_ready = 1;
+					}
+
+					/* The leg-swing phase clock lives in player_move(), which only
+					   runs for the local player, so a remote player's phase never
+					   advanced and its feet_cylce never toggled: the legs stayed
+					   frozen on one side and the ramp ran away. Advance the same
+					   clock here, gated on the player actually moving. */
+					{
+						struct Player* rp = &players[k];
+						float footstep_period = rp->input.keys.sprint ? (0.5F / 1.3F) : 0.5F;
+						bool moving = rp->input.keys.up || rp->input.keys.down
+							|| rp->input.keys.left || rp->input.keys.right
+							|| (rp->physics.velocity.x * rp->physics.velocity.x
+								+ rp->physics.velocity.z * rp->physics.velocity.z)
+							   > 0.125F * 0.125F;
+						if(moving && phase_now - rp->sound.feet_started_cycle > footstep_period) {
+							rp->sound.feet_started_cycle = phase_now;
+							rp->sound.feet_cylce = !rp->sound.feet_cylce;
+						}
 					}
 
 					/* The smoothed orientation s relaxes towards the networked one o:
@@ -1250,7 +1291,18 @@ void player_render_all() {
 }
 
 static float foot_function(const struct Player* p) {
-	float f = (game_time() - p->sound.feet_started_cycle) / (p->input.keys.sprint ? (0.5F / 1.3F) : 0.5F);
+	float period = p->input.keys.sprint ? (0.5F / 1.3F) : 0.5F;
+	float elapsed = game_time() - p->sound.feet_started_cycle;
+	/* The phase is a repeating ramp, so it has to be wrapped. The clock
+	   behind it only advances for the local player (it lives in
+	   player_move()), so a remote player's elapsed time grew without
+	   bound and the leg rotation angle grew with it: the legs spun
+	   faster and faster until they were a blur. A phase outside
+	   [0, period) is meaningless anyway. */
+	if(!(elapsed >= 0.0F) || !isfinite(elapsed))
+		elapsed = 0.0F;
+	elapsed = fmodf(elapsed, period);
+	float f = elapsed / period;
 	f = f * 2.0F - 1.0F;
 	return p->sound.feet_cylce ? f : -f;
 }
@@ -1996,15 +2048,19 @@ void player_render(struct Player* p, int id) {
 		}
 
 		font_select(FONT_FIXEDSYS);
+		/* A nameplate belongs to its player, not to whatever block happens to
+		   be between the camera and it. esp_active is currently always 0 (the
+		   ESP is drawn as outline boxes in player_render_all()), so this
+		   must not be conditional. */
+		GLboolean depth_test_was_on = glIsEnabled(GL_DEPTH_TEST);
+		glDisable(GL_DEPTH_TEST);
 		glx_set_alpha_test(true, 0.5F);
-		if(esp_active) {
-			glDisable(GL_DEPTH_TEST);
-		}
 		font_centered(0, 0, 64, p->name);
-		if(esp_active) {
-			glEnable(GL_DEPTH_TEST);
-		}
 		glx_set_alpha_test(false, 0.0F);
+		if(depth_test_was_on)
+			glEnable(GL_DEPTH_TEST);
+		else
+			glDisable(GL_DEPTH_TEST);
 		matrix_pop(matrix_model);
 		matrix_upload();
 	}

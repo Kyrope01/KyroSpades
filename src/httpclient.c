@@ -295,14 +295,19 @@ static int httpclient_parse_url(const char* url, httpclient_url* out, char* err,
 		memcpy(out->path + 1, host_end, strlen(host_end) + 1);
 	} else {
 		size_t len = strlen(host_end);
-		out->path = (char*) malloc(len + 1);
+		/* One byte beyond the copy: a URL that stops at the host has no
+		   path and has to be replaced with "/", which needs room for the
+		   slash and its terminator. */
+		out->path = (char*) malloc(len + 2);
 		if(!out->path) {
 			httpclient_set_error(err, err_size, "out of memory");
 			return -1;
 		}
 		memcpy(out->path, host_end, len + 1);
-		if(len == 0)
-			strcpy(out->path, "/");
+		if(len == 0) {
+			out->path[0] = '/';
+			out->path[1] = 0;
+		}
 	}
 	return 0;
 }
@@ -606,6 +611,8 @@ static int httpclient_load_ca(mbedtls_x509_crt* cacert, char* err, size_t err_si
 	return 0;
 }
 
+static void httpclient_tls_stop(httpclient_tls* tls);
+
 static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const char* host, int timeout_ms, char* err, size_t err_size) {
 	memset(tls, 0, sizeof(*tls));
 	tls->fd = fd;
@@ -618,18 +625,18 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 
 	int ret = httpclient_load_ca(&tls->cacert, err, err_size);
 	if(ret != 0)
-		return ret;
+		goto fail;
 
 	ret = mbedtls_ctr_drbg_seed(&tls->ctr_drbg, mbedtls_entropy_func, &tls->entropy, (const unsigned char*) "kyrospades", 12);
 	if(ret != 0) {
 		httpclient_tls_error(err, err_size, "seeding the random generator", ret);
-		return ret;
+		goto fail;
 	}
 
 	ret = mbedtls_ssl_config_defaults(&tls->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
 	if(ret != 0) {
 		httpclient_tls_error(err, err_size, "configuring TLS", ret);
-		return ret;
+		goto fail;
 	}
 
 	mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
@@ -640,14 +647,14 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 	ret = mbedtls_ssl_setup(&tls->ssl, &tls->conf);
 	if(ret != 0) {
 		httpclient_tls_error(err, err_size, "setting up TLS", ret);
-		return ret;
+		goto fail;
 	}
 
 	/* Enables SNI and verifies that the certificate matches the host. */
 	ret = mbedtls_ssl_set_hostname(&tls->ssl, host);
 	if(ret != 0) {
 		httpclient_tls_error(err, err_size, "setting the TLS host name", ret);
-		return ret;
+		goto fail;
 	}
 
 	mbedtls_ssl_set_bio(&tls->ssl, &tls->fd, httpclient_tls_send, httpclient_tls_recv, NULL);
@@ -659,7 +666,7 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 		if(ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE)
 			continue;
 		httpclient_tls_error(err, err_size, "the TLS handshake", ret);
-		return ret;
+		goto fail;
 	}
 
 	/* The handshake is done. From here on the read timeout is a short
@@ -671,6 +678,13 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 
 	tls->active = 1;
 	return 0;
+
+fail:
+	/* Every *_init above has been called, so the teardown is safe even
+	   when the structure is only partly built up. Without this the caller's
+	   cleanup (which is gated on tls->active) never runs. */
+	httpclient_tls_stop(tls);
+	return ret;
 }
 
 static void httpclient_tls_stop(httpclient_tls* tls) {
@@ -1011,6 +1025,12 @@ static int httpclient_read_line(httpclient_conn* conn, char** buffer, size_t* le
 			unsigned char* newline = (unsigned char*) memchr(start, '\n', available);
 			size_t take = newline ? (size_t) (newline - start) + 1 : available;
 
+			/* A header line without a terminator would otherwise grow this
+			   buffer without limit; the body path is capped below too. */
+			if(*length + take + 1 > HTTPCLIENT_MAX_HEADER_SIZE) {
+				httpclient_set_error(err, err_size, "the response header is too large");
+				return -1;
+			}
 			if(*length + take + 1 >= *capacity) {
 				size_t grown_capacity = *capacity;
 				while(grown_capacity < *length + take + 1)
@@ -1080,8 +1100,12 @@ static int httpclient_read_headers(httpclient_conn* conn, httpclient_headers* he
 	size_t line_length = 0;
 	size_t line_capacity = 0;
 
-	if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0)
+	if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0) {
+		/* The buffer grows with every line; a failed read must release it
+		   like the success paths below do. */
+		free(line);
 		return -1;
+	}
 
 	/* "HTTP/1.1 200 OK" */
 	const char* space = strchr(line, ' ');
@@ -1095,8 +1119,12 @@ static int httpclient_read_headers(httpclient_conn* conn, httpclient_headers* he
 	line = NULL;
 
 	while(1) {
-		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0)
+		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0) {
+			/* The buffer grows with every line; a failed read must release it
+			   like the success paths below do. */
+			free(line);
 			return -1;
+		}
 		if(line_length == 0) {
 			free(line);
 			break;
@@ -1191,8 +1219,12 @@ static int httpclient_read_chunked(httpclient_conn* conn, httpclient_sink* sink,
 			httpclient_set_error(err, err_size, "the transfer was cancelled");
 			return -1;
 		}
-		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0)
+		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0) {
+			/* The buffer grows with every line; a failed read must release it
+			   like the success paths below do. */
+			free(line);
 			return -1;
+		}
 
 		/* A chunk size may carry extensions after a semicolon. */
 		char* end = NULL;
@@ -1233,8 +1265,12 @@ static int httpclient_read_chunked(httpclient_conn* conn, httpclient_sink* sink,
 
 	/* The trailer section ends with an empty line. */
 	while(1) {
-		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0)
+		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0) {
+			/* The buffer grows with every line; a failed read must release it
+			   like the success paths below do. */
+			free(line);
 			return -1;
+		}
 		int empty = line_length == 0;
 		free(line);
 		line = NULL;

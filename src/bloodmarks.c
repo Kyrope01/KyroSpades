@@ -38,6 +38,10 @@
 #define BLOODMARKS_MAX 96
 #define BLOODMARKS_BLOTS 3
 #define BLOODMARKS_FADE_TIME 0.6F
+/* How long a stain stays fully visible before it fades, and the random
+   spread applied per mark so a group of hits does not vanish in unison. */
+#define BLOODMARKS_LIFETIME 12.0F
+#define BLOODMARKS_LIFETIME_SPREAD 0.2F
 #define BLOODMARKS_SURFACE_OFFSET 0.015F
 
 struct blood_blot {
@@ -48,6 +52,7 @@ struct blood_mark {
 	bool active;
 	bool by_local;
 	float time;  /* age in seconds, used for LRU eviction */
+	float lifetime; /* seconds before this mark starts to fade */
 	float fade;  /* 0 = fully visible, 1 = fully evicted/removed */
 	int anchor_x, anchor_y, anchor_z;
 	int axis; /* 0 = X-normal face, 1 = Y-normal face, 2 = Z-normal face */
@@ -126,6 +131,12 @@ static void bloodmarks_spawn(int bx, int by, int bz, int axis, int dir, bool by_
 	bloodmarks_any_active = true;
 	m->by_local = by_local;
 	m->time = 0.0F;
+	/* Ageing starts at spawn: a mark is fully visible for its lifetime and
+	   then fades out over BLOODMARKS_FADE_TIME. Fade begins at 0 and is only
+	   advanced once the mark is older than its lifetime, so a freshly spawned
+	   stain is never dimmed. */
+	m->lifetime = BLOODMARKS_LIFETIME
+			* (1.0F - BLOODMARKS_LIFETIME_SPREAD + bloodmarks_frand() * 2.0F * BLOODMARKS_LIFETIME_SPREAD);
 	m->fade = 0.0F;
 	m->anchor_x = bx;
 	m->anchor_y = by;
@@ -233,7 +244,7 @@ void bloodmarks_update(float dt) {
 
 		m->time += dt;
 
-		if(m->fade > 0.0F) {
+		if(m->time >= m->lifetime) {
 			m->fade += dt / BLOODMARKS_FADE_TIME;
 			if(m->fade >= 1.0F) {
 				m->active = false;
@@ -333,6 +344,10 @@ void bloodmarks_render(void) {
 		return;
 
 	matrix_upload();
+	/* Restore what the caller had rather than forcing these on: the pass runs
+	   between others that deliberately leave culling or blending off. */
+	GLboolean cull_was_on = glIsEnabled(GL_CULL_FACE);
+	GLboolean blend_was_on = glIsEnabled(GL_BLEND);
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	glDisable(GL_CULL_FACE);
@@ -344,6 +359,12 @@ void bloodmarks_render(void) {
 	tesselator_draw(&bloodmarks_tesselator, 1);
 
 	glDepthMask(GL_TRUE);
-	glEnable(GL_CULL_FACE);
-	glDisable(GL_BLEND);
+	if(cull_was_on)
+		glEnable(GL_CULL_FACE);
+	else
+		glDisable(GL_CULL_FACE);
+	if(blend_was_on)
+		glEnable(GL_BLEND);
+	else
+		glDisable(GL_BLEND);
 }

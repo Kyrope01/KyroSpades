@@ -15,16 +15,20 @@ harness = r'''
 #include <assert.h>
 #include "hashtable.h"
 #include "utils.h"
-struct chunk_work_packet { int id, gen; bool bulk; };
+struct chunk_work_packet { int id, gen; bool bulk, textured_blocks, greedy_meshing, ambient_occlusion; };
 static HashTable chunk_block_queue;
 static int chunk_block_queue_lock, chunk_work_queue;
 static int chunk_gen = 7, sent, seen[65];
+struct { int textured_blocks, greedy_meshing, ambient_occlusion; } settings;
 static bool locked;
 static void chunk_lock_lock(int* lock) { (void)lock; assert(!locked); locked = true; }
 static void chunk_lock_unlock(int* lock) { (void)lock; assert(locked); locked = false; }
 static void channel_put(int* queue, struct chunk_work_packet* work) {
     (void)queue;
     assert(!locked && work->gen == chunk_gen && !work->bulk);
+    assert(work->textured_blocks == (bool) settings.textured_blocks
+           && work->greedy_meshing == (bool) settings.greedy_meshing
+           && work->ambient_occlusion == (bool) settings.ambient_occlusion);
     assert(work->id >= 0 && work->id < 65 && !seen[work->id]++);
     ++sent;
 }

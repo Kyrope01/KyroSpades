@@ -60,8 +60,16 @@ void entitysys_add(struct entity_system* es, void* object) {
 	assert(es != NULL && object != NULL);
 
 	if(es->count >= es->length) {
-		es->length *= 2;
-		es->buffer = realloc(es->buffer, es->object_size * es->length);
+		/* Realloc into a temporary: assigning the result directly loses the
+		   old block on failure and then memcpy's through NULL. The particle
+		   pool (and the other systems that share this code) add objects every
+		   frame, so this runs whenever memory is tight. */
+		size_t grown = es->length * 2;
+		void* buffer = realloc(es->buffer, es->object_size * grown);
+		if(!buffer)
+			return;
+		es->buffer = buffer;
+		es->length = grown;
 	}
 
 	memcpy((uint8_t*)es->buffer + es->object_size * (es->count++), object, es->object_size);

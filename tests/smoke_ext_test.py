@@ -1172,7 +1172,9 @@ assert 'chunk_cell_hidden((int)X[dx], yy, (int)Z[dz])' in chunk_c
 assert '!chunk_cell_hidden((int)X[dx]' not in chunk_c
 assert 'void chunk_refile_cell' in chunk_c
 assert 'static struct chunk_result_packet chunk_result_stash;' in chunk_c
-assert chunk_c.count('chunk_result_deferred') == 4
+assert chunk_c.count('chunk_result_deferred') == 7, (
+    "chunk_init/deinit must also reset the deferral flag alongside the stash"
+)
 dev = (root / 'dev.sh').read_text()
 assert 'TURRET_ASSETS' not in dev
 assert (root / 'resources/TowerDefense/kv6/Turrets/TurretBaseMG.kv6').exists()

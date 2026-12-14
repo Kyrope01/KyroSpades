@@ -7,6 +7,8 @@ h=r'''
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+/* network.c clamps the map size into INT_MAX for the signed estimate. */
+#include <limits.h>
 #define CHECK_ALLOCATION_ERROR(x) do { assert(x); } while(0);
 #define log_warn(...) ((void)0)
 #define log_info(...) ((void)0)

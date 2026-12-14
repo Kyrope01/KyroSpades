@@ -296,6 +296,10 @@ void glx_displaylist_create(struct glx_displaylist* x, bool hc, bool hn) {
     x->has_normal = hn;
 }
 void glx_displaylist_destroy(struct glx_displaylist* x) { memset(x, 0, sizeof(*x)); }
+/* map.c now loads its startup map through file_load_sized, so the harness has
+   to provide the file layer it did not need before. */
+int file_exists(const char* name) { (void)name; return 0; }
+unsigned char* file_load_sized(const char* name, size_t* size) { (void)name; if(size) *size = 0; return NULL; }
 void glx_displaylist_update(struct glx_displaylist* x, size_t size, int type,
                             void* color, void* vertex, void* normal, void* texcoord) {
     (void)color; (void)normal; (void)texcoord;
