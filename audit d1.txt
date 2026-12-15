@@ -1,0 +1,48 @@
+I've now covered the remaining hud.c sections. Let me verify three remaining candidate issues before writing the final report.
+
+I've finished the remaining passes (td_server.c store/turret/nade/client-packet sections, the rest of hud.c, and re-verification of the open candidates). Here is the consolidated audit report.
+
+# KyroSpades — source audit report
+
+**Scope:** full file-by-file manual read of `src/*.c` / `src/*.h` plus real compiler checks. No source changes were made (tree clean at `77b834b`).
+
+**Static-analysis verification:** compiled with gcc `-O2 -Wall -Wextra` over `src/*.c` against the project's real dependency headers (SDL, GLFW, OpenAL, enet, cglm, glew). Only `src/file.c` (needs `-D_GNU_SOURCE`) and `src/recorder.c` (needs `-DNO_FFMPEG`) fail to compile standalone; the remaining 95 warnings were triaged as benign/implicit-conversion style. `gcc -fanalyzer` and `cppcheck` results were triaged with no high-confidence memory-safety findings.
+
+## Confirmed issues (not fixed in this session)
+
+1. **Stale turret cells erase blocks in a newly loaded map** — `src/smoke_ext_turrets.c` (`hidden_live`, `hidden_cells`, `turret_hidden_sync`) vs `src/smoke_ext.c:71` (`smoke_ext_reset_connection`)  
+   `hidden_live[][]` / `hidden_cells[][]` are file-static and are never cleared by `smoke_ext_reset_connection()` or on map load. On any reconnect (or when the shell's `smoke_ext_turrets_update` runs in `hud_ingame` after the new map arrives via `map_vxl_load`), the turret list is empty (`named[id]` false) while `hidden_live[id][j]` is still true from the previous server/map. `turret_hidden_sync()` then executes `chunk_set_cell_hidden(..., false)` and `map_set(x, y, z, 0xFFFFFFFFu)` — i.e. **setair** — at the old pillar coordinates. On a new map those coordinates can be real terrain, so solid blocks are turned to air (and re-meshed via `chunk_refile_cell`). The connected hidden bitmap in `chunk.c` (`chunk_hidden_bitmap` / `chunk_hidden_count`) likewise persists across `map_replace_vxl()` and is only cleared as a side effect of this stale sync. Severity: medium (visual/terrain corruption across a server switch or map change; no crash).
+
+2. **Guest store purchases charge Zedcreds but apply no effect** — `src/td_server.c` `td_store_command` (~line 4237: `if(!seat && !td_store_apply(index))`)  
+   For `seat != 0` the effect routine is skipped entirely. That correctly skips host-body effects for `TD_STORE_WEAPON/GRENADES/BLOCKS/HEALTH/AMMO`, but it also skips the *shared core* cards `TD_STORE_CORE_REPAIR` and `TD_STORE_CORE_MAX_HP`, and the guest's own seat never gets grenade/block/health state from the store (the wire to guests is hard-coded `grenades = 3, blocks = 50`). A guest can pay for "Patch the core" / "Core plating" and the core is unchanged. Severity: low–medium (coop is beta), but a real gameplay defect.
+
+3. **`--team-bots` value pushed twice** — `src/localserver.c:222–223`  
+   `argv[n++] = bots_s; argv[n++] = bots_s;` right after `"--team-bots"`. The spawned ngspades server receives a stray extra positional argument (`--team-bots 4 4`). Either harmless (ignored positional) or a launch failure depending on the server's parser; almost certainly a copy-paste leftover. Severity: low, easy fix.
+
+4. **`dress_scale_poll` resets the global fit on an unreadable bare number** — `src/smoke_ext_store.c:406`  
+   `(void)sscanf(q, "%f", &all);` — the line qualifies as "bare number" if it merely *starts* with `-`, `.`, or a digit. A line such as `-` or `.` (or a sign with no digits) fails `sscanf`, leaving `all` at its initial `1.0F`, which then overwrites `dress_scale_all`. This contradicts the comment ("a number it cannot read leaves the fit it had"). Per-dress values `<= 0` also silently fall back to the global/default. Severity: low.
+
+5. **`localserver_start` dereferences `options` before its null guards** — `src/localserver.c:171` (`if(!options->friends)`) and `:203` (`options->map`)  
+   Later lines are written defensively (`options ? options->mode : ...`), so the mix is inconsistent; the only caller (`hud_singleplayer_start`) always passes a valid stack struct, so it's latent. Severity: low.
+
+6. **Store/thumb resources are process-lifetime statics** — `src/smoke_ext_store.c` (`store_thumbs[]`, `thumb_tried[]`, `dress_models[]`, `dress_tried[]`), plus `store_items` loaded once. They are never released on map change or reconnect. Not a leak in practice (one instance per process), but `dress_tried` means a dress that failed to load once is never retried after the pak changes, and GPU lists stay allocated for the whole run. Severity: informational.
+
+7. **`smoke_ext_turrets.c` casing state not reset** — `casings[]`/`casings_next` survive `smoke_ext_reset_connection`; a casing in flight can render against a new server's map for up to its ~5 s life. Purely cosmetic. Severity: informational.
+
+## Candidates checked and closed (not bugs)
+
+- **`td_on_position(data+1, len-1)` with `len == 1`** — `td_on_position` starts with `if(len < 12 || !td_player.alive) return;`, and `len` is `size_t`, so `len - 1 = 0` is safe. Closed.
+- **`chat_sel_copy_to_clipboard` 259-byte truncation / UTF-8 split** — `chat[0][0]` is `char[256]`, so the maximum possible selection length is 255 bytes, below the 259-byte clamp; the truncation path is unreachable and UTF-8 boundaries are respected by the cursor movement code. Closed.
+- **`td_turret_hidden_sync` id/array bounds** — ids are validated `1..255` in `parse_turrets` and `SMOKE_MAX` is 256, so `fresh[id]`/`hidden_live[id]` are in range. Closed.
+- **Store catalogue alignment** — server `TD_STORE_ITEMS` (38) matches client `SMOKE_STORE_CATALOG` (38) index-for-index (25–37 dress cards, 0–24 base cards), `td_store_rungs` matches the `shown` flags, and `parse_store` bounds (`SMOKE_STORE_ITEMS` 64) cover `owned_count <= 38`. Closed.
+- **`td_store_state_send` buffer sizing** — worst-case write is 211 bytes into a 270-byte buffer. Closed.
+- **`td_send_chat`/`td_send_seat_chat`** — truncate to 200 bytes into a 256-byte stack buffer. Closed.
+- **Tower Defense join/host flow (`hud_towerdefense_render`)** — `towerdefense_join_pending` is deferred to the end of the render pass, `towerdefense_join_host` is unreachable with the current disabled UI (no button sets it), and `td_server_start` failure paths are handled with popups. No issue found.
+- **`hud_ingame_keyboard` store/intro ownership** — any key closes; `td_store_click` uses the same top-down coordinate space `td_store_render` publishes; buy commands only use catalogue SKUs (no injection). Closed.
+
+## Coverage notes / remaining risk
+
+- `td_server.c` zombie steering (`td_steer_zombie`, `td_dig_lead`) and the boss tick/full-send sections (`td_boss_tick`, `td_boss_full_pack`, `td_acid_*`) were read only in part; they are host-side simulation of untrusted client inputs and remain the least-covered area. The packet-length checks in the handlers I did read (`td_hit_word`, `td_nade_book`, `PACKET_BLOCKACTION/LINE`, `EXISTINGPLAYER`, `WEAPONRELOAD`, `CHANGEWEAPON`, `CHANGETEAM`, `EXTINFO`) are consistently bounded, and no `strcpy`/`sprintf` appears in `td_server.c` (only `snprintf`).
+- All findings are from static reading + compiler analysis; no live ENet session, real GPU rendering, or in-game playtest was performed, and `smoke_ext_turrets.c` #1 should be reproduced with an actual server switch before patching (the fix is small: reset `hidden_live`/`hidden_cells` and the chunk hidden bitmap on `map_replace_vxl`/`smoke_ext_reset_connection`).
+
+Want me to fix items 1–3 and 4 now (small, contained patches with tests in `tests/`), or leave the tree untouched as a pure audit?

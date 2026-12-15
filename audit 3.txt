@@ -1,0 +1,168 @@
+# KyroSpades source audit — final report
+
+Scope: full `src/` sweep (all 60+ translation units, ~80k lines), plus `CMakeLists.txt`, `deps/libvxl`, and the embedded CA bundle. Static review only — no runtime build of the full client, no source edits made. Checks that matter were verified with small compilers/harnesses where possible (noted inline).
+
+---
+
+## Summary by severity
+
+| # | Severity | Finding | Location |
+|---|---|---|---|
+| 1 | **High** | `-Ofast` globally neutralises every `isfinite`/`isnan` guard in the client and embedded TD server; NaN passes all network/physics validation | `CMakeLists.txt:59–70` + 63 call sites |
+| 2 | **Medium** | Embedded CA bundle cert #2 (USERTrust ECC) is corrupt; that root is silently dropped | `src/httpclient.c:105–120` |
+| 3 | **Medium** | Embedded TD server has no synchronisation at all and is never stopped on teardown | `src/td_server.c` (whole file), `src/main.c:2249` |
+| 4 | **Medium** | `localserver_start` passes `bots_s` twice to the server child (stray positional argument) | `src/localserver.c:221–223` |
+| 5 | **Low** | `player_intersection_player` used unchecked as `players[]` index in one HUD path | `src/hud.c:3942–3953` |
+| 6 | **Low** | Data races: `chathistory.c` worker vs. poll; `mapsearch.c` unlocked reads; TD advance hook reads HUD roster from server thread | `chathistory.c`, `mapsearch.c`, `td_server.c:1756` |
+| 7 | **Low** | Unbounded allocation from remote `maps.json` / update response sizes | `src/mapsearch.c:110` |
+| 8 | **Low** | `localserver_start` dereferences `options->map` without the NULL guard used elsewhere | `src/localserver.c:227` |
+| 9 | **Low** | `microui.c` textbox clamp off-by-one (`len > bufsz` should be `bufsz - 1`) | `src/microui.c:1115` |
+| 10 | **Hardening** | `-march=native` in non-Release builds; `mbedtls_x509_crt_parse` failure of a builtin cert only logged via return count | `CMakeLists.txt:67`, `httpclient.c:585` |
+
+---
+
+## 1. High — `-Ofast` makes NaN validation a no-op everywhere except `water.c` and the two bit-level implementations
+
+`CMakeLists.txt:59–70` adds `-Ofast` unconditionally for GNU/Clang/AppleClang on every translation unit. Only `src/water.c` is given `-fno-fast-math` (`src/CMakeLists.txt:250`). `-Ofast` implies `-ffinite-math-only`, under which the compiler is allowed to fold `isfinite(x)` to `true`, `isnan(x)` to `false`, and treat NaN comparisons as unreachable.
+
+Verified with the host compiler (`gcc /tmp/fm3.c -Ofast` vs `-O2`), using the exact rejection pattern from `read_PacketGrenade`:
+
+```
+-Ofast: reject_nan=0  reject_inf=1  reject_nan_quick=0   ← NaN ACCEPTED
+-O2:    reject_nan=1  reject_inf=1  reject_nan_quick=1
+```
+
+Infinity is still caught by the range comparisons (`x > 60.0F` is true for `+inf`), but **NaN sails through every `!isfinite(...) || x > LIMIT` guard** because both the math call and the comparisons evaluate to "not out of range".
+
+Affected guards (63 `isfinite`/`isnan`/`isinf` sites in 16 files). The network- and peer-reachable ones:
+
+- **`network.c:1193–1199` `read_PacketGrenade`** — NaN fuse/position/velocity accepted → `grenade_add` → physics integration, crater generation, particles. This is the guard whose comment explicitly says it prevents NaN physics.
+- **`network.c:976` `read_PacketOrientationData`** — NaN orientation accepted (length check folds away).
+- **`network.c:1710` `read_PacketCrushKick`** — NaN velocity added straight into `players[local].physics.velocity`.
+- **`network.c:1462` (territory capture)**, `network.c:682/722` (CreatePlayer spawn position, no finite check at all).
+- **`td_server.c`** — every client→server coordinate check: `PACKET_POSITIONDATA`/`PACKET_ORIENTATIONDATA` (`10167`, `10186`), `td_nade_book` (`7617–7619`), `td_apply_world_position`-style guards (`2418`, `2433`, `9292`, `9311`, `9949`), and `td_core_command`'s **libc `isnan` at `1689`** (the file already has a bit-level `td_is_nan_double` at `9735` used by `/dash`-style parsing — `/core` was not converted).
+- Client-side gameplay: `player.c:810/928/1302/1439`, `camera.c`, `cameracontroller.c`, `pie_menu.c`, `demo.c`, `aabb.c`, `lighting.c`, `model.c:327` (KV6 pivot validation), `sound.c:359`.
+
+Two modules got this right and show the intended fix pattern:
+- `teamplay.c:38–42` — comment explicitly calls out `-Ofast` and uses `floatbits()` IEEE-bit tests (`tp_nan`, `tp_inf`, `tp_finite`).
+- `td_server.c:9735` — `td_is_nan_double()` bit test.
+
+**Impact:** any remote server (or peer on a TD server, or a malicious demo/map file) can inject NaN into player/grenade/orientation/physics state, which propagates into rendering matrices and simulation. On the embedded server, a client can poison seat positions and grenade trajectories. Range bounds do not stop it.
+
+**Fix (preferred):** drop `-Ofast`; use `-O3 -ffast-math -fno-finite-math-only -fno-associative-math` (or `-fno-finite-math-only` alone) globally and let `water.c` keep full `-fno-fast-math`. Alternatively convert the security-relevant guards to the `floatbits()`/`td_is_nan_double` pattern already used in `teamplay.c` — the `-Ofast` flag also makes `!(x >= 0.0F)` style tests behave unexpectedly, so removing `-ffinite-math-only` is cleaner.
+
+---
+
+## 2. Medium — Corrupt builtin CA certificate silently drops a trust anchor
+
+`src/httpclient.c:90–` defines `httpclient_builtin_ca_pem` with 5 PEM blocks. Block #2 (USERTrust ECC Certification Authority, lines 105–120) is malformed:
+
+- 879 base64 characters (not a multiple of 4, wrong for an ECDSA P-256 cert),
+- an **embedded space** on line 114: `...Uinng o4N+LZfQ...`,
+- lines 110 and 116–117 are visibly spliced/re-wrapped (`...Ck5ldw` / `BZXJzZXkx...` duplicated, then a second `MAkGA1UE...` restart — appears to be a corrupted paste of a valid body).
+
+`httpclient_load_ca` (L585) calls `mbedtls_x509_crt_parse(cacert, pem, strlen+1)`. mbedTLS returns a positive `total_failed` count for unparseable blocks rather than a negative error, and the code only treats `ret < 0` as fatal — so the load "succeeds", the other four roots work (Sectigo E46, ISRG X1, DigiCert ×2 verified parseable), and only USERTrust ECC is silently absent. No security loosening (verification is still `MBEDTLS_SSL_VERIFY_REQUIRED` with `mbedtls_ssl_set_hostname`), but any TLS endpoint chaining to USERTrust ECC (still common) fails to connect on Windows/Android where the system bundle isn't read.
+
+**Fix:** replace block #2 with the current published USERTrust ECC root PEM (or remove it), and log a warning when `mbedtls_x509_crt_parse` returns a positive failure count so a corrupted builtin cert does not ship silently again.
+
+---
+
+## 3. Medium — Embedded Tower Defense server: zero synchronisation, never shut down
+
+Confirmed from a full pass over `src/td_server.c` (11,296 lines):
+
+- **No mutexes, no atomics anywhere** in the file (grep for `pthread_mutex`/`td_lock` returns nothing). The only cross-thread variable is `static volatile int td_running` (L693).
+- A single worker thread (`td_thread`, `td_server_thread` L10810) runs ticks, ENet servicing, the map-advance hook, and the horde. All world state (`td_seats`, `td_seat_*`, `td_world`, `td_map_zlib`, `td_map_path_current`, store/weapon tables, ~100 statics) is read and written on that thread.
+- The main thread touches the same statics from the client side: `td_server_start()` is called from `hud.c:7541`; `td_server_stop()`/`td_server_start()` memset and free the world on the **main** thread; `td_server_map_path()` (`hud.c:7317` via hook, and HUD) reads `td_map_path_current`.
+- `td_map_advance_hook` (`td_server.c:1739`, called from `td_map_advance_command` L1756 on `td_thread`) dereferences `towerdefense_roster_count/path/name` — statics in **hud.c** owned by the main thread, rewritten by `towerdefense_scan_maps()` (L7208) whenever the TD menu is opened. This is a genuine data race on a count + pointer array that can be replaced between the read of `n` and the read of `roster_path[i]`.
+- **No teardown path:** `td_server_stop()` has exactly one caller — `td_server_start()` when switching maps (L11088). `main.c:deinit()` never calls it, so once the embedded host is started it keeps its thread, ENet host on `127.0.0.1:32890`, 512×512×64 `libvxl` world, compressed map blob and horde running until process exit — including while the player is back in the main menu or on other servers. The thread also keeps running during `atexit(deinit)`, which frees HUD/GL/map state.
+- `td_server_start` failure paths and `td_release_map` are main-thread-only — consistent — but there is no barrier between `td_running = 0` and the world memsets other than `pthread_join`, which is correct as long as every stop goes through `td_server_stop` (it does today). The risk is the hook race and the missing stop-on-exit.
+
+**Fix:** (a) call `td_server_stop()` from `deinit()` (before `hud_deinit()`) and when the player disconnects from the embedded host; (b) snapshot the roster under a mutex (or have `hud.c` publish a copy of the next-map name when it builds the roster, so the server thread never touches HUD statics); (c) treat `td_running` as `atomic_int`.
+
+---
+
+## 4. Medium — `localserver_start` duplicates the bots argument
+
+`src/localserver.c:210–230` builds `argv` for the ngspades-server child:
+
+```c
+argv[n++] = "--team-bots";
+argv[n++] = bots_s;
+argv[n++] = bots_s;        /* duplicate — stray positional argument */
+```
+
+`--team-bots` takes one value; the second `bots_s` is passed as a bare positional argument. Depending on the server's argv parser this is either rejected (server exits, `localserver_poll` ends in `LOCALSERVER_FAILED`) or ignored with a warning. Either way it is almost certainly a copy/paste slip (possibly a lost `"--bots-per-team"` option name). The `argv[24]` capacity is not exceeded (max 20 entries including NULL), so no overflow.
+
+**Fix:** remove the duplicate, or restore the intended second flag name. Worth checking the child server's `--help` / parser for the real option name.
+
+---
+
+## 5. Low — Unchecked `player_intersection_player` index into `players[]`
+
+`player.c:1187` sets `player_intersection_player = k` with valid `k` and default 0 (`player.c:297`), so today the value is always in range — but `hud.c:3942–3953` indexes `players[player_intersection_player]` without a bounds check, while the sibling site at `hud.c:3140–3141` explicitly checks `>= 0 && < PLAYERS_MAX`. If a future setter or a demo path ever writes a stale/negative value, this becomes an OOB read. Hardening: apply the same clamp.
+
+---
+
+## 6. Low — Data races in background workers
+
+- **`chathistory.c`**: the worker thread updates `worker_result`, `next_day_offset`, `target_ip` without holding `public_lock`; `chathistory_poll()` prepends the result under `public_lock`; `chathistory_count()`/`chathistory_get()` read `public_state` unlocked. `build_log_path` calls `localtime` on the worker thread (not thread-safe). The worker is joined before reset, so no use-after-free — but the unlocked handoff is UB and can show a torn day/state to the reader.
+- **`mapsearch.c`**: `mapsearch_find/name/folder` walk `entries`/`entry_count` without `lock` while `fetch_thread` swaps them under `lock`; this can read a freed array. `state` transitions are guarded. The `res.body_size + 1` allocation for remote `maps.json` has no size cap (see #7).
+- **`td_map_advance_hook`** — see #3.
+
+Fixes are small: take the existing lock in the getters/poll handoff and make `build_log_path` use `localtime_r`; snapshot caller-visible data under `lock` in `mapsearch`.
+
+---
+
+## 7. Low — Unbounded remote response allocation
+
+`mapsearch.c` allocates `res.body_size + 1` for the fetched `maps.json` with no upper bound; `httpclient` caps header size but not body size (the sink streams to memory/file with `expected` from `Content-Length`). A malicious/misbehaving endpoint can force a large allocation. Same pattern is worth reviewing anywhere `httpclient` memory sinks are used with attacker-influenced URLs (updater is safer: it refuses install without `sha256` from the release JSON, `updater.c:1353`, and verifies the download digest, L1387).
+
+---
+
+## 8. Low — `localserver_start` NULL-options dereference
+
+`localserver_start` carefully guards `options && options->mode`, `options ? options->bots_per_team : 4`, and `friends && options->password`, but then does `if(options->map && options->map[0])` (`localserver.c:227`) with no NULL check. Calling the public API with `options == NULL` now segfaults. The current caller (`hud.c:9026`) passes a stack struct, so this is latent.
+
+---
+
+## 9. Low — `mu_textbox_raw` clamp off-by-one
+
+`src/microui.c:1115`: `if (len < 0 || len > bufsz) len = bufsz;` — with a buffer of `bufsz` bytes the longest valid string is `bufsz - 1`; allowing `len == bufsz` makes the cursor address `buf[bufsz]`. Reachable only with a non-NUL-terminated buffer (all current callers NUL-terminate), and the paste path clamps via `mu_min(bufsz - len - 1, …)` which goes negative and is skipped (`n > 0`), so it is hardening rather than a live overflow. Change to `len >= bufsz` → `bufsz - 1`.
+
+---
+
+## 10. Hardening / hygiene
+
+- `CMakeLists.txt:67`: non-Release builds add `-march=native` (fails/miscompiles under cross-compilation; the IOS/ANDROID branch avoids it but other cross builds don't). Gate on `NOT CMAKE_CROSSCOMPILING`.
+- `httpclient.c:585`: log a warning when `mbedtls_x509_crt_parse` returns a positive failure count (see #2).
+- `httpclient.c:735–739` `httpclient_tls_recv` loops until the full requested block is read or a socket error/timeout occurs; combined with `MBEDTLS_ERR_SSL_WANT_READ` handling this works but wastes round-trips — returning on the first successful `recv` is the conventional mbedTLS BIO behaviour.
+- `map.c` `map_replace_vxl` / water invalidation pairing is correct (`water_invalidate` zeroes caches under `water_lock` and bumps the revision; `trust_snapshot` discards stale sweeps that don't match `snapshot_complete_revision`).
+
+---
+
+## Verified clean (no finding)
+
+Worth recording so these aren't re-audited:
+
+- **`lighting.c` L200–1050**: shaders and uniform arrays; `frame_lights[LIGHTING_SHADER_LIGHTS=4]` bounded by `capacity = LIGHTING_SHADER_LIGHTS` at insertion (`L885–887`); `remote_flashlights[PLAYERS_MAX]` indexed by a `PLAYERS_MAX` loop and guarded in `lighting_remote_flashlight_position` (`L1042`); positions finite-checked with `fabsf < 1e6` before use; array memset on map reset/prepare_frame; `flashlight_ext` beam values (`reach/cone 0` skipped) handled.
+- **`smoke_ext.c` / `smoke_ext_turrets.c` / `smoke_ext_boss.c` / `smoke_ext_store.c` / `smoke_ext_intro.c`**: all wire parsers length-checked before indexing (`parse_smoke` exact 23, `parse_path` `SMOKE_PATH_MAX`, `parse_turrets` `1 + count*10`, ids 1..255 fit `fresh[256]`/`anims[256]`/`hidden_cells[256]`, boss `count ≤ SMOKE_BOSS_MAX=8` and `pcount ≤ SMOKE_BOSS_PIECES_MAX`, `parse_store` exact-length and counts ≤ `SMOKE_STORE_ITEMS`); `smoke_ext_store` file parsing clamps to `char[4096]` with `size = sizeof-1` and matching destination; `dress_scale_one` loops match array bounds.
+- **`model.c`**: `kv6_valid_data` fully validates untrusted KV6 (magic, dims, pivot finiteness, 64-bit offset arithmetic, column-sum == voxel_count, zpos < zsiz); `kv6_load`'s three point-workspace `malloc`s **are** checked (`L913–917`) — the earlier note was wrong; the overflow guard `count > SIZE_MAX / (6*sizeof(float))` covers the largest allocation; `kv6_reload` releases display lists before overwriting.
+- **`td_server.c` parsing**: `td_store_command`/`td_dosh_command`/`td_core_command` are reached only with seats from `td_seat_of()` (`0..TD_COOP_MAX-1`) or literal 0 — the seat range is validated; `td_spawn_guest`, `td_teamplay_relay`, `td_hit_word`, `PACKET_BLOCKLINE` (`steps ≤ 1023`, `nline < 1024`, core-zone veto, horde seal check), `PACKET_EXTINFO` length arithmetic all bound-checked.
+- **`network.c` handlers**: all fixed-size handlers guard `len < sizeof(struct)`; `ExistingPlayer`/`CreatePlayer` clamp and NUL-terminate the variable-length name before `strcpy` (buffer is mutable packet data); `ExtInfo` reply entry count bounded by 256; `StateData` validates header size, gamemode-specific size, territory count ≤ array (twice), and `player_id < PLAYER_COUNT_MAX`; `WorldUpdate` validates length multiple and slot count ≤ `PLAYERS_MAX`; `ChatMessage` body clamped to `sizeof(p->message)` and `network_custom_reason[253]`; `MapChunk` reallocation overflow-guarded and capped at `INT_MAX`; `network_send_flags` caps body at 511 and id 0..255.
+- **`hud.c`** server list/TD roster/pinned list: all `realloc` results checked, counts capped at `TOWERDEFENSE_MAX_MAPS`/`MAX_PINNED`/`TOWERDEFENSE_MAX_COOP_GAMES`, `strncpy` + explicit NUL, `total_str[128]` sized for all `sprintf` outputs, skins `widths[cols]` capped to `MU_SKINS_PREVIEW_COLS_MAX=16`, all `mu_layout_row` item counts ≤ 6 < `MU_MAX_WIDTHS=16`.
+- **`httpclient.c`**: `VERIFY_REQUIRED` + hostname set; https→http redirect refused; header line growth capped (`HTTPCLIENT_MAX_HEADER_SIZE`); Content-Length/TE parsing strict; URL join allocations all sized correctly; zip extraction rejects `..` components and absolute/relative-escape symlinks.
+- **`config.c`**, **`ini.c`**, **`zip.c`**, **`updater.c`**, **`water.c`**, **`chathistory.c` (buffers)**, **`mapsearch.c` (encoders/cmps)**, **`player.c` (spade/grenade loops, corpses)**, **`cameracontroller.c`**, **`particle.c` (12k snow cap, growable entity system)**, **`aimtrainer.c` (targets ≤ 40 = max)**, **`td_horde.c` heap growth (benign size mismatch on `realloc` failure)**: reviewed, no exploitable defects found beyond the notes above.
+- **`td_server.c` command strings**: message formats go through `snprintf` into correctly sized buffers; `/core` argument count/NaN handling has the `-Ofast` caveat from #1.
+
+---
+
+## Suggested fix order
+
+1. Remove `-ffinite-math-only` (or drop `-Ofast`) in `CMakeLists.txt` — one-line change that restores the validity of ~60 existing guards; also clean the already-broken `td_core_command` `isnan` to `td_is_nan_double`.
+2. Replace CA cert #2 and warn on partial PEM parse failure.
+3. Fix the duplicated `--team-bots` argument in `localserver.c`.
+4. Add `td_server_stop()` to `deinit()` and synchronise the map-advance hook (roster snapshot / mutex).
+5. Lock `chathistory`/`mapsearch` getters, cap the `maps.json` allocation, add the missing `player_intersection_player` bounds check and `options` NULL guard.
+
+No files were modified; the working tree is clean on `arena/1de9ec2c-kyrospades`.

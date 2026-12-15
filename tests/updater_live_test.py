@@ -52,6 +52,7 @@ def extract(name):
 parts = [
     extract('static long updater_days_from_civil'),
     extract('long updater_parse_timestamp'),
+    extract('static char updater_ascii_lower'),
     extract('static int updater_contains_ci'),
     extract('static int updater_equals_ci'),
     extract('static int updater_ends_with_ci'),
@@ -230,6 +231,7 @@ cmd = [
     'gcc', '-std=gnu99', '-O1', '-Wall', '-pthread', '-o', str(exe),
     str(path),
     str(root / 'src' / 'httpclient.c'),
+    str(root / 'src' / 'log.c'),
     str(root / 'src' / 'parson.c'),
     '-I' + str(root / 'src'), '-I' + str(mbedtls),
     '-L' + str(mbedtls_build),

@@ -60,7 +60,7 @@ static double clock_now(void) {
         }
         QueryPerformanceCounter(&counter);
         return (double)counter.QuadPart / (double)freq.QuadPart;
-#elif defined(CLOCK_MONOTONIC)
+#elif defined(CLOCK_MONOTONIC) || defined(__linux__) || defined(__APPLE__)
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;

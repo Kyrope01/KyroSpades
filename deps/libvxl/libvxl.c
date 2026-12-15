@@ -201,6 +201,9 @@ bool libvxl_create(struct libvxl_map* map, size_t w, size_t h, size_t d,
 			chunk->length = LIBVXL_CHUNK_SIZE * LIBVXL_CHUNK_SIZE * 2;
 			chunk->blocks = libvxl_mem_malloc(chunk->length * sizeof(struct libvxl_block));
 			if(!chunk->blocks) goto fail;
+			/* Zero the block array: an encoder that walks off the end of
+			   the used range then reads zeros instead of heap garbage. */
+			memset(chunk->blocks, 0, chunk->length * sizeof(struct libvxl_block));
 		}
 	}
 
@@ -337,25 +340,69 @@ static size_t find_successive_surface(struct libvxl_chunk* chunk,
 	}
 }
 
-static void libvxl_column_encode(struct libvxl_map* map, size_t* chunk_offsets,
-								 int x, int y, void* out, size_t* offset) {
+/* True when `bytes` more bytes still fit into a buffer of `cap` bytes at
+   `offset`. Every write in the encoder goes through this so a caller that
+   sized its buffer too small gets a clean failure instead of a smashed
+   heap. */
+static inline bool libvxl_room(size_t cap, size_t offset, size_t bytes) {
+	return offset <= cap && bytes <= cap - offset;
+}
+
+/* The largest number of bytes one column can encode to. Every span costs a
+   header plus one colour slot more than it names, a column holds at most
+   depth+1 spans, and no span names more than depth blocks. */
+static size_t libvxl_column_bound(size_t depth) {
+	return 4 * (depth + 2) * (depth + 1);
+}
+
+static bool libvxl_column_encode(struct libvxl_map* map, size_t* chunk_offsets,
+								 int x, int y, void* out, size_t* offset,
+								 size_t cap) {
 	libvxl_assert(map && chunk_offsets && out && offset,
 				  "invalid input parameters");
 
 	struct libvxl_chunk* chunk = chunk_fposition(map, x, y);
+	size_t chunk_index = (size_t)(chunk - map->chunks);
+	size_t block_offset = chunk_offsets[chunk_index];
+
+	/* A column whose blocks were all removed - spaded out, or the whole
+	   chunk emptied - has no surface block to start from. Reading
+	   chunk->blocks[block_offset] there reads past the block array (or
+	   picks up a neighbouring column's block) and lets garbage drive the
+	   span length, so the encoder writes an unbounded run of colours.
+	   Emit one empty column instead. */
+	bool empty = block_offset >= chunk->index;
+	if(!empty) {
+		uint32_t pos = chunk->blocks[block_offset].position;
+		empty = key_getx(pos) != (uint32_t)x || key_gety(pos) != (uint32_t)y;
+	}
+	if(empty) {
+		uint8_t color_start = map->depth > 255 ? 255 : (uint8_t)map->depth;
+		if(!libvxl_room(cap, *offset, sizeof(struct libvxl_span) + sizeof(uint32_t)))
+			return false;
+		struct libvxl_span* desc = LIBVXL_SPAN(out, *offset);
+		desc->length = 0;
+		desc->color_start = color_start;
+		desc->color_end = (uint8_t)(color_start - 1);
+		desc->air_start = 0;
+		*offset += sizeof(struct libvxl_span);
+		*(uint32_t*)LIBVXL_SPAN(out, *offset) = 0;
+		*offset += sizeof(uint32_t);
+		return true;
+	}
 
 	bool first_run = true;
 	size_t z
-		= key_getz(chunk->blocks[chunk_offsets[chunk - map->chunks]].position);
+		= key_getz(chunk->blocks[block_offset].position);
 	while(1) {
 		size_t top_start = libvxl_geometry_get(map, x, y, z) ?
 			z :
 			key_getz(
-				chunk->blocks[chunk_offsets[chunk - map->chunks]].position);
+				chunk->blocks[chunk_offsets[chunk_index]].position);
 
 		struct libvxl_block* last_surface_block;
 		size_t top_end
-			= find_successive_surface(chunk, chunk_offsets[chunk - map->chunks],
+			= find_successive_surface(chunk, chunk_offsets[chunk_index],
 									  x, y, top_start, &last_surface_block);
 
 		size_t bottom_start = map->depth;
@@ -367,6 +414,9 @@ static void libvxl_column_encode(struct libvxl_map* map, size_t* chunk_offsets,
 					  == pos_key(x, y, 0)) {
 			bottom_start = key_getz(last_surface_block->position);
 		}
+
+		if(!libvxl_room(cap, *offset, sizeof(struct libvxl_span)))
+			return false;
 
 		struct libvxl_span* desc = LIBVXL_SPAN(out, *offset);
 		desc->color_start = top_start;
@@ -382,8 +432,10 @@ static void libvxl_column_encode(struct libvxl_map* map, size_t* chunk_offsets,
 		first_run = false;
 
 		for(size_t k = top_start; k < top_end; k++) {
+			if(!libvxl_room(cap, *offset, sizeof(uint32_t)))
+				return false;
 			*(uint32_t*)LIBVXL_SPAN(out, *offset)
-				= (chunk->blocks[chunk_offsets[chunk - map->chunks]++].color
+				= (chunk->blocks[chunk_offsets[chunk_index]++].color
 				   & 0xFFFFFF)
 				| 0x7F000000;
 			*offset += sizeof(uint32_t);
@@ -397,7 +449,7 @@ static void libvxl_column_encode(struct libvxl_map* map, size_t* chunk_offsets,
 		} else { // bottom_start < map->depth
 			struct libvxl_block* last_surface_block;
 			size_t bottom_end = find_successive_surface(
-				chunk, chunk_offsets[chunk - map->chunks], x, y, bottom_start,
+				chunk, chunk_offsets[chunk_index], x, y, bottom_start,
 				&last_surface_block);
 
 			// there are more spans to follow, emit bottom colors
@@ -406,8 +458,10 @@ static void libvxl_column_encode(struct libvxl_map* map, size_t* chunk_offsets,
 					= 1 + top_end - top_start + bottom_end - bottom_start;
 
 				for(size_t k = bottom_start; k < bottom_end; k++) {
+					if(!libvxl_room(cap, *offset, sizeof(uint32_t)))
+						return false;
 					*(uint32_t*)LIBVXL_SPAN(out, *offset)
-						= (chunk->blocks[chunk_offsets[chunk - map->chunks]++]
+						= (chunk->blocks[chunk_offsets[chunk_index]++]
 							   .color
 						   & 0xFFFFFF)
 						| 0x7F000000;
@@ -421,6 +475,7 @@ static void libvxl_column_encode(struct libvxl_map* map, size_t* chunk_offsets,
 			}
 		}
 	}
+	return true;
 }
 
 void libvxl_stream(struct libvxl_stream* stream, struct libvxl_map* map,
@@ -432,12 +487,17 @@ void libvxl_stream(struct libvxl_stream* stream, struct libvxl_map* map,
 	stream->chunk_size = chunk_size;
 	stream->pos = pos_key(0, 0, 0);
 	stream->buffer_offset = 0;
-	stream->buffer = libvxl_mem_malloc(stream->chunk_size * 2);
+	/* The buffer holds the finished chunk plus the column that is still
+	   being encoded: a single column can need more room than the chunk
+	   size on its own. */
+	stream->buffer = libvxl_mem_malloc(stream->chunk_size
+		+ libvxl_column_bound(map->depth));
 
 	size_t sx = (map->width + LIBVXL_CHUNK_SIZE - 1) / LIBVXL_CHUNK_SIZE;
 	size_t sy = (map->height + LIBVXL_CHUNK_SIZE - 1) / LIBVXL_CHUNK_SIZE;
 	stream->chunk_offsets = libvxl_mem_malloc(sx * sy * sizeof(size_t));
-	memset(stream->chunk_offsets, 0, sx * sy * sizeof(size_t));
+	if(stream->chunk_offsets)
+		memset(stream->chunk_offsets, 0, sx * sy * sizeof(size_t));
 }
 
 void libvxl_stream_free(struct libvxl_stream* stream) {
@@ -453,13 +513,16 @@ void libvxl_stream_free(struct libvxl_stream* stream) {
 #endif
 
 size_t libvxl_stream_read(struct libvxl_stream* stream, void* out) {
-	if(!stream || !out || key_gety(stream->pos) >= stream->map->height)
+	if(!stream || !out || !stream->buffer || !stream->chunk_offsets
+	   || key_gety(stream->pos) >= stream->map->height)
 		return 0;
+	size_t cap = stream->chunk_size + libvxl_column_bound(stream->map->depth);
 	while(stream->buffer_offset < stream->chunk_size
 		  && key_gety(stream->pos) < stream->map->height) {
-		libvxl_column_encode(stream->map, stream->chunk_offsets,
-							 key_getx(stream->pos), key_gety(stream->pos),
-							 stream->buffer, &stream->buffer_offset);
+		if(!libvxl_column_encode(stream->map, stream->chunk_offsets,
+								 key_getx(stream->pos), key_gety(stream->pos),
+								 stream->buffer, &stream->buffer_offset, cap))
+			return 0;
 		if(key_getx(stream->pos) + 1 < stream->map->width)
 			stream->pos
 				= pos_key(key_getx(stream->pos) + 1, key_gety(stream->pos), 0);
@@ -478,24 +541,29 @@ size_t libvxl_stream_read(struct libvxl_stream* stream, void* out) {
 	return min(length, stream->chunk_size);
 }
 
-void libvxl_write(struct libvxl_map* map, void* out, size_t* size) {
+bool libvxl_write(struct libvxl_map* map, void* out, size_t cap, size_t* size) {
 	if(!map || !out)
-		return;
+		return false;
 	size_t sx = (map->width + LIBVXL_CHUNK_SIZE - 1) / LIBVXL_CHUNK_SIZE;
 	size_t sy = (map->height + LIBVXL_CHUNK_SIZE - 1) / LIBVXL_CHUNK_SIZE;
 
 	size_t* chunk_offsets = libvxl_mem_malloc(sx * sy * sizeof(size_t));
+	if(!chunk_offsets)
+		return false;
 	memset(chunk_offsets, 0, sx * sy * sizeof(size_t));
 
 	size_t offset = 0;
-	for(uint32_t y = 0; y < map->height; y++)
-		for(uint32_t x = 0; x < map->width; x++)
-			libvxl_column_encode(map, chunk_offsets, x, y, out, &offset);
+	bool ok = true;
+	for(uint32_t y = 0; y < map->height && ok; y++)
+		for(uint32_t x = 0; x < map->width && ok; x++)
+			ok = libvxl_column_encode(map, chunk_offsets, x, y, out, &offset,
+									  cap);
 
 	if(size)
-		*size = offset;
+		*size = ok ? offset : 0;
 
 	libvxl_mem_free(chunk_offsets);
+	return ok;
 }
 
 size_t libvxl_writefile(struct libvxl_map* map, const char* name) {
@@ -504,14 +572,33 @@ size_t libvxl_writefile(struct libvxl_map* map, const char* name) {
 	uint8_t buf[1024];
 	struct libvxl_stream s;
 	libvxl_stream(&s, map, 1024);
+	if(!s.buffer || !s.chunk_offsets) {
+		libvxl_stream_free(&s);
+		return 0;
+	}
 	FILE* f = fopen(name, "wb");
+	if(!f) {
+		libvxl_stream_free(&s);
+		return 0;
+	}
 	size_t read, total = 0;
+	bool failed = false;
 	while((read = libvxl_stream_read(&s, buf))) {
-		fwrite(buf, 1, read, f);
+		if(fwrite(buf, 1, read, f) != read) {
+			failed = true;
+			break;
+		}
 		total += read;
 	}
-	fclose(f);
+	if(ferror(f))
+		failed = true;
+	if(fclose(f) != 0)
+		failed = true;
 	libvxl_stream_free(&s);
+	if(failed) {
+		remove(name);
+		return 0;
+	}
 	return total;
 }
 
@@ -694,6 +781,7 @@ void libvxl_map_set(struct libvxl_map* map, int x, int y, int z,
 	   || y >= (int)map->height || z >= (int)map->depth)
 		return;
 
+	map->modified++;
 	libvxl_geometry_set(map, x, y, z, 1);
 	libvxl_map_set_internal(map, x, y, z, color);
 
@@ -718,6 +806,7 @@ void libvxl_map_setair(struct libvxl_map* map, int x, int y, int z) {
 	   || y >= (int)map->height || z >= (int)map->depth - 1)
 		return;
 
+	map->modified++;
 	bool surface_prev[6] = {
 		libvxl_map_issolid(map, x, y + 1, z) ?
 			libvxl_map_onsurface(map, x, y + 1, z) :
@@ -756,6 +845,35 @@ void libvxl_map_setair(struct libvxl_map* map, int x, int y, int z) {
 		libvxl_map_set_internal(map, x, y, z + 1, DEFAULT_COLOR(x, y, z + 1));
 	if(!surface_prev[5] && libvxl_map_onsurface(map, x, y, z - 1))
 		libvxl_map_set_internal(map, x, y, z - 1, DEFAULT_COLOR(x, y, z - 1));
+}
+
+bool libvxl_map_fill_solid_columns(struct libvxl_map* map, int z, uint64_t* out,
+									size_t grid_w, size_t grid_h,
+									size_t words_per_row) {
+	if(!map || !out || !grid_w || !grid_h || !words_per_row)
+		return false;
+	if(z < 0)
+		return false;
+	if(words_per_row < (grid_w + 63) / 64)
+		return false;
+
+	const size_t total_words = words_per_row * grid_h;
+	memset(out, 0, total_words * sizeof(uint64_t));
+
+	/* A layer above the map stands solid everywhere, the same way the
+	   single-column path reads it. */
+	const bool above = z >= (int)map->depth;
+	for(size_t gy = 0; gy < grid_h; ++gy) {
+		const size_t my = gy % map->height;
+		for(size_t gx = 0; gx < grid_w; ++gx) {
+			bool solid = above;
+			if(!solid)
+				solid = libvxl_geometry_get(map, gx % map->width, my, (size_t)z);
+			if(solid)
+				out[gx / 64 + gy * words_per_row] |= (uint64_t)1 << (gx % 64);
+		}
+	}
+	return true;
 }
 
 void libvxl_copy_chunk_destroy(struct libvxl_chunk_copy* copy) {

@@ -102,6 +102,19 @@ static int prev_session_count = 0;
    anchor the scroll position only when older lines were actually loaded. */
 static int prev_history_count = 0;
 
+/* The visible lines are a cache, not a rebuild every frame. Walking the
+   whole history - up to two thousand lines, each a lock and a strip of
+   its colour codes - on every frame is a stall the player feels while
+   the chat wall is open. The cache is rebuilt only when something it
+   was built from has actually changed: the history's own clock, the
+   session log's own clock, the filter, or the day the labels name. */
+static int    visible_lines_valid = 0;
+static unsigned int visible_lines_history_version = 0;
+static unsigned int visible_lines_session_version = 0;
+static char   visible_lines_filter[64] = {0};
+static int    visible_lines_filter_hidden = -1;
+static int    visible_lines_day = -1;
+
 #define CTXMENU_W 220
 #define CTXMENU_H 26
 
@@ -203,6 +216,9 @@ enum {
 static int   search_visible    = 0;
 static char  search_query[CHATLOG_SEARCH_QUERY_MAX] = {0};
 static int   search_query_len  = 0;
+/* The match list is a cache of its own: it is rebuilt when the lines it
+   indexes are rebuilt, or when the query it answers changes. */
+static int   search_matches_dirty = 1;
 static struct search_match search_matches[CHATLOG_SEARCH_MAX_MATCHES];
 static int   search_match_count = 0;
 static int   search_current     = 0;       /* index into search_matches */
@@ -960,6 +976,36 @@ static void emit_chat_line(const char* raw, unsigned int color) {
 	}
 }
 
+static int visible_lines_inputs_changed(void) {
+	const unsigned int hv = chathistory_version();
+	const unsigned int sv = session_log_version;
+	const int day = day_index(time(NULL));
+	const int filter_hidden = filter_hide_server;
+	if(!visible_lines_valid)
+		return 1;
+	if(hv != visible_lines_history_version)
+		return 1;
+	if(sv != visible_lines_session_version)
+		return 1;
+	if(day != visible_lines_day)
+		return 1;
+	if(filter_hidden != visible_lines_filter_hidden)
+		return 1;
+	if(strcmp(filter_active_name, visible_lines_filter) != 0)
+		return 1;
+	return 0;
+}
+
+static void visible_lines_inputs_remember(void) {
+	visible_lines_valid = 1;
+	visible_lines_history_version = chathistory_version();
+	visible_lines_session_version = session_log_version;
+	visible_lines_day = day_index(time(NULL));
+	visible_lines_filter_hidden = filter_hide_server;
+	memcpy(visible_lines_filter, filter_active_name, sizeof(visible_lines_filter));
+	visible_lines_filter[sizeof(visible_lines_filter) - 1] = 0;
+}
+
 static void build_visible_lines(void) {
 	line_count = 0;
 
@@ -1218,6 +1264,7 @@ static void search_open(void) {
 		search_current = 0;
 		search_nav_request = SEARCH_NAV_NONE;
 		search_pending_scroll = -1;
+		search_matches_dirty = 1;
 		return;
 	}
 	search_visible = 1;
@@ -1227,6 +1274,7 @@ static void search_open(void) {
 	search_current = 0;
 	search_nav_request = SEARCH_NAV_NONE;
 	search_pending_scroll = -1;
+	search_matches_dirty = 1;
 	/* Clearing this avoids the bar opening at the bottom of the log
 	   then immediately scrolling further - the very next render would
 	   see "user is at bottom + a frame just changed" and re-snap. */
@@ -1256,6 +1304,7 @@ static void search_backspace(void) {
 	while(i > 0 && ((unsigned char)search_query[i] & 0xC0) == 0x80) i--;
 	search_query_len = i;
 	search_query[search_query_len] = 0;
+	search_matches_dirty = 1;
 	/* On further query edits, jump to the newest hit rather than
 	   sticking to whatever index we were on - the user is steering
 	   the query, not navigating yet. */
@@ -1284,6 +1333,7 @@ void chatlog_search_text_input(const char* utf8) {
 	memcpy(search_query + search_query_len, utf8, n);
 	search_query_len += n;
 	search_query[search_query_len] = 0;
+	search_matches_dirty = 1;
 	/* See search_backspace: typing also resets focus to the most
 	   recent hit. */
 	search_nav_request = SEARCH_NAV_LAST;
@@ -1649,6 +1699,9 @@ static void hud_chatlog_init(void) {
 	   prepend and shift the scroll incorrectly. */
 	line_count = 0;
 	prev_history_count = 0;
+	/* the visible lines are rebuilt from scratch on the next frame */
+	visible_lines_valid = 0;
+	search_matches_dirty = 1;
 	content_body_rect = mu_rect(0, 0, 0, 0);
 	ctxmenu_visible = 0;
 	ctxmenu_kind = CTXMENU_KIND_COPY;
@@ -1779,14 +1832,19 @@ static void hud_chatlog_render(mu_Context* ctx, float scalex, float scaley) {
 		int prev_hc = prev_history_count;
 		int cur_hc = chathistory_count();
 
-		build_visible_lines();
-
-		/* Search index lives in line-space, so it has to be rebuilt
-		   the moment the visible_lines array is. We do it here -
-		   before the prepend-anchor and bottom-stick logic - so any
-		   pending nav request can resolve into a concrete pending
-		   scroll target that the post-panel scroll override picks up. */
-		search_recompute_matches();
+		/* The visible lines are a cache: they are rebuilt only when
+		   something they were built from has changed. The search
+		   index lives in line-space, so it is rebuilt with them -
+		   and whenever the query it answers changes. */
+		if(visible_lines_inputs_changed()) {
+			build_visible_lines();
+			visible_lines_inputs_remember();
+			search_matches_dirty = 1;
+		}
+		if(search_matches_dirty) {
+			search_recompute_matches();
+			search_matches_dirty = 0;
+		}
 		search_apply_nav_request();
 
 		/* Anchor the user's reading position only when the growth came

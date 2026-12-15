@@ -52,9 +52,9 @@ void network_sync_build_state(void);
 void network_send_chat(unsigned char chat_type, const char* text);
 void network_updateColor(void);
 void network_disconnect(void);
-int network_identifier_split(char* addr, char* ip_out, int* port_out);
+int network_identifier_split(const char* addr, char* ip_out, int* port_out);
 int network_connect(char* ip, int port);
-int network_connect_string(char* addr);
+int network_connect_string(const char* addr);
 /* A friend's match by its room code (Atyha); 1 when joined. Needs KS_LOCAL_SERVER. */
 int network_connect_room(const char* code, const char* password);
 int network_room_parse(const char* text, char* code_out, char* password_out, size_t password_size);

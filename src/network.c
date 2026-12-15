@@ -67,6 +67,16 @@
 #include <ngnet/p2p.h>
 #endif
 
+#include "netfloat.h"
+
+/* A map transfer is bounded on both sides. The compressed stream of a
+   512x512x64 VXL map is a couple of megabytes and the decompressed form
+   is well under 64 MiB, so these ceilings leave every real map alone
+   while stopping a hostile server from making the client hold gigabytes
+   or terminate the process outright. */
+#define NETWORK_MAP_MAX_COMPRESSED (64u * 1024u * 1024u)
+#define NETWORK_MAP_MAX_DECOMPRESSED (128u * 1024u * 1024u)
+
 void (*packets[256])(void* data, int len) = {NULL};
 
 int network_connected = 0;
@@ -173,6 +183,12 @@ void read_PacketMapChunk(void* data, int len) {
            packet is always covered in a single allocation. */
         size_t required = (size_t)compressed_chunk_data_offset + (size_t)len;
         if(required > (size_t)compressed_chunk_data_size) {
+                if(required > NETWORK_MAP_MAX_COMPRESSED) {
+                        log_error("Compressed map is too large: %zu bytes", required);
+                        network_map_transfer = 0;
+                        network_map_transfer_end = 0;
+                        return;
+                }
                 size_t capacity = compressed_chunk_data_size > 0
                         ? (size_t)compressed_chunk_data_size : 1024u * 1024u;
                 while(capacity < required) {
@@ -183,12 +199,20 @@ void read_PacketMapChunk(void* data, int len) {
                         }
                         capacity = next;
                 }
-                if(capacity > (size_t)INT_MAX) {
-                        log_error("Compressed map is too large: %zu bytes", required);
+                if(capacity > NETWORK_MAP_MAX_COMPRESSED) {
+                        capacity = NETWORK_MAP_MAX_COMPRESSED;
+                }
+                void* grown = realloc(compressed_chunk_data, capacity);
+                if(!grown) {
+                        /* A failed allocation is not fatal: the transfer is
+                           dropped and the session carries on with the map it
+                           already has. */
+                        log_error("Could not allocate %zu bytes for the map transfer", capacity);
+                        network_map_transfer = 0;
+                        network_map_transfer_end = 0;
                         return;
                 }
-                compressed_chunk_data = realloc(compressed_chunk_data, capacity);
-                CHECK_ALLOCATION_ERROR(compressed_chunk_data)
+                compressed_chunk_data = grown;
                 compressed_chunk_data_size = (int)capacity;
         }
 
@@ -577,10 +601,12 @@ void read_PacketStateData(void* data, int len) {
 
         log_info("map data was %i bytes", compressed_chunk_data_offset);
         if(!network_map_cached && compressed_chunk_data && compressed_chunk_data_offset > 0) {
-                int avail_size = 1024 * 1024;
+                size_t avail_size = 1024 * 1024;
                 void* decompressed = malloc(avail_size);
-                CHECK_ALLOCATION_ERROR(decompressed)
-                size_t decompressed_size;
+                if(!decompressed) {
+                        log_error("Unable to allocate the map decompression buffer");
+                } else {
+                size_t decompressed_size = 0;
                 struct libdeflate_decompressor* d = libdeflate_alloc_decompressor();
                 if(!d) log_error("Unable to allocate map decompressor");
                 while(d) {
@@ -588,29 +614,30 @@ void read_PacketStateData(void* data, int len) {
                                                                                            avail_size, &decompressed_size);
                         // switch not fancy enough here, breaking out of the loop is not aesthetic
                         if(r == LIBDEFLATE_INSUFFICIENT_SPACE) {
-                                if(avail_size > INT_MAX - 1024 * 1024) {
+                                if(avail_size >= NETWORK_MAP_MAX_DECOMPRESSED) {
                                         log_error("Decompressed map exceeds supported size");
                                         break;
                                 }
-                                avail_size += 1024 * 1024;
-                                decompressed = realloc(decompressed, avail_size);
-                                CHECK_ALLOCATION_ERROR(decompressed)
+                                size_t next = avail_size * 2;
+                                if(next > NETWORK_MAP_MAX_DECOMPRESSED)
+                                        next = NETWORK_MAP_MAX_DECOMPRESSED;
+                                void* grown = realloc(decompressed, next);
+                                if(!grown) {
+                                        log_error("Unable to grow the map decompression buffer");
+                                        break;
+                                }
+                                decompressed = grown;
+                                avail_size = next;
                                 continue;
                         }
                         if(r == LIBDEFLATE_SUCCESS) {
                                 log_debug("Map decompressed: %zu bytes", decompressed_size);
                                 demo_playback_save_initial_map(decompressed, decompressed_size);
-                                if(!demo_is_seeking())
-                                        map_vxl_load(decompressed, decompressed_size);
-/*#ifndef USE_TOUCH
-                                char filename[128];
-                                snprintf(filename, sizeof(filename), "cache/%08X.vxl", libdeflate_crc32(0, decompressed, decompressed_size));
-                                log_info("%s", filename);
-                                FILE* f = fopen(filename, "wb");
-                                fwrite(decompressed, 1, decompressed_size, f);
-                                fclose(f);
-#endif*/
-                                chunk_rebuild_all();
+                                if(!demo_is_seeking() && map_vxl_load(decompressed, decompressed_size)) {
+                                        chunk_rebuild_all();
+                                } else if(!demo_is_seeking()) {
+                                        log_error("The map the server sent could not be loaded");
+                                }
                                 break;
                         }
                         log_warn("Map decompression failed: r=%i", r);
@@ -618,6 +645,7 @@ void read_PacketStateData(void* data, int len) {
                 }
                 free(decompressed);
                 libdeflate_free_decompressor(d);
+                }
         }
         compressed_chunk_data_offset = 0;
         skins_apply_all(0);
@@ -691,6 +719,10 @@ void read_PacketCreatePlayer(void* data, int len) {
         }
         struct PacketCreatePlayer* p = (struct PacketCreatePlayer*)data;
         if(p->weapon > WEAPON_SHOTGUN) return;
+        if(!net_coord_f32(p->x) || !net_coord_f32(p->y) || !net_coord_f32(p->z)) {
+                log_warn("Rejected PacketCreatePlayer with a bad position");
+                return;
+        }
         size_t name_bytes = (size_t)len - header_size;
         if(name_bytes > sizeof(p->name)) name_bytes = sizeof(p->name);
         ((char*)p->name)[name_bytes - 1] = 0;
@@ -798,14 +830,19 @@ void read_PacketMapStart(void* data, int len) {
         player_clear_corpses();
         bloodmarks_clear();
         damagenumbers_clear();
-        // ffs someone fix the wrong map size of 1.5mb
         if(compressed_chunk_data) {
                 free(compressed_chunk_data);
                 compressed_chunk_data = NULL;
         }
+        /* The buffer starts at a meagre size and grows to what the
+           server says it needs, up to the cap the transfer allows. */
         compressed_chunk_data_size = 1024 * 1024;
         compressed_chunk_data = malloc(compressed_chunk_data_size);
-        CHECK_ALLOCATION_ERROR(compressed_chunk_data)
+        if(!compressed_chunk_data) {
+                log_error("Could not allocate the map transfer buffer");
+                compressed_chunk_data_size = 0;
+                return;
+        }
         compressed_chunk_data_offset = 0;       network_logged_in = 0;
         network_map_transfer = 1;
         network_map_transfer_end = 0;
@@ -813,12 +850,12 @@ void read_PacketMapStart(void* data, int len) {
 
         if(len == sizeof(struct PacketMapStart075)) {
                 struct PacketMapStart075* p = (struct PacketMapStart075*)data;
-                compressed_chunk_data_estimate = (p->map_size > (unsigned int) INT_MAX)
-                        ? INT_MAX : (int) p->map_size;
+                compressed_chunk_data_estimate = (p->map_size > NETWORK_MAP_MAX_COMPRESSED)
+                        ? (int) NETWORK_MAP_MAX_COMPRESSED : (int) p->map_size;
         } else {
                 struct PacketMapStart076* p = (struct PacketMapStart076*)data;
-                compressed_chunk_data_estimate = (p->map_size > (unsigned int) INT_MAX)
-                        ? INT_MAX : (int) p->map_size;
+                compressed_chunk_data_estimate = (p->map_size > NETWORK_MAP_MAX_COMPRESSED)
+                        ? (int) NETWORK_MAP_MAX_COMPRESSED : (int) p->map_size;
                 char map_name[sizeof(p->map_name) + 1];
                 memcpy(map_name, p->map_name, sizeof(p->map_name));
                 map_name[sizeof(p->map_name)] = 0;
@@ -833,10 +870,18 @@ void read_PacketMapStart(void* data, int len) {
                         size_t map_size = 0;
                         void* mapd = file_load_sized(filename, &map_size);
                         if(mapd && map_size) {
-                                network_map_cached = 1;
                                 log_debug("Map cache hit: loading from %s", filename);
-                                map_vxl_load(mapd, map_size);
-                                chunk_rebuild_all();
+                                /* The cache is only declared good once the map
+                                   it names has actually loaded: a corrupt file
+                                   used to leave the client on the old map
+                                   while telling the server it could skip the
+                                   real transfer. */
+                                if(map_vxl_load(mapd, map_size)) {
+                                        network_map_cached = 1;
+                                        chunk_rebuild_all();
+                                } else {
+                                        log_warn("Map cache %s could not be loaded", filename);
+                                }
                         } else {
                                 log_warn("Could not read map cache: %s", filename);
                         }
@@ -919,6 +964,12 @@ void read_PacketWorldUpdate(void* data, int len) {
                                         = (struct PacketWorldUpdate076*)((const unsigned char*)data + k * sizeof(struct PacketWorldUpdate076));
                                 if(p->player_id >= PLAYERS_MAX)
                                         continue;
+                                if(!net_coord_f32(p->x) || !net_coord_f32(p->y)
+                                   || !net_coord_f32(p->z) || !net_axis_f32(p->ox)
+                                   || !net_axis_f32(p->oy) || !net_axis_f32(p->oz)) {
+                                        log_warn("Rejected WorldUpdate with a bad transform");
+                                        continue;
+                                }
                                 if(players[p->player_id].connected && players[p->player_id].alive
                                    && p->player_id != local_player_id) {
                                         if(distance3D(players[p->player_id].pos.x, players[p->player_id].pos.y, players[p->player_id].pos.z, p->x, 63.0F - p->z, p->y)
@@ -935,6 +986,12 @@ void read_PacketWorldUpdate(void* data, int len) {
                         for(int k = 0; k < (len / sizeof(struct PacketWorldUpdate075)); k++) {
                                 struct PacketWorldUpdate075* p
                                         = (struct PacketWorldUpdate075*)((const unsigned char*)data + k * sizeof(struct PacketWorldUpdate075));
+                                if(!net_coord_f32(p->x) || !net_coord_f32(p->y)
+                                   || !net_coord_f32(p->z) || !net_axis_f32(p->ox)
+                                   || !net_axis_f32(p->oy) || !net_axis_f32(p->oz)) {
+                                        log_warn("Rejected WorldUpdate with a bad transform");
+                                        continue;
+                                }
                                 if(players[k].connected && players[k].alive && k != local_player_id) {
                                         if(distance3D(players[k].pos.x, players[k].pos.y, players[k].pos.z, p->x, 63.0F - p->z, p->y)
                                            > 0.1F * 0.1F) {
@@ -953,6 +1010,10 @@ void read_PacketPositionData(void* data, int len) {
                 return;
         }
         struct PacketPositionData* p = (struct PacketPositionData*)data;
+        if(!net_coord_f32(p->x) || !net_coord_f32(p->y) || !net_coord_f32(p->z)) {
+                log_warn("Rejected PacketPositionData with a bad position");
+                return;
+        }
         /* Server-forced position ("rubberband correction"). Never applied
            as a raw snap anymore: small corrections glide via the decaying
            camera offset, big ones (spawns/teleports) still snap. */
@@ -972,8 +1033,10 @@ void read_PacketOrientationData(void* data, int len) {
            as a view orientation instead (OpenSpades semantics): wire
            (x,y,z) maps to internal (x, -z, y). */
         float ox = p->x, oy = -p->z, oz = p->y;
+        if(!net_axis_f32(ox) || !net_axis_f32(oy) || !net_axis_f32(oz))
+                return; /* ignore zero/garbage packets */
         float lenv = sqrtf(ox * ox + oy * oy + oz * oz);
-        if(!isfinite(lenv) || lenv < 0.5F || lenv > 2.0F)
+        if(!net_finite_f32(lenv) || lenv < 0.5F || lenv > 2.0F)
                 return; /* ignore zero/garbage packets */
         float clamped_y = oy;
         if(clamped_y > 1.0F)
@@ -1190,9 +1253,9 @@ void read_PacketGrenade(void* data, int len) {
                 return;
         /* Simulation casts positions to int and integrates velocity. Reject
            nonfinite and wildly unreasonable values before they reach it. */
-        if(!isfinite(p->fuse_length) || p->fuse_length > 60.0F ||
-           !isfinite(p->x) || !isfinite(p->y) || !isfinite(p->z) ||
-           !isfinite(p->vx) || !isfinite(p->vy) || !isfinite(p->vz) ||
+        if(!net_finite_f32(p->fuse_length) || p->fuse_length > 60.0F ||
+           !net_finite_f32(p->x) || !net_finite_f32(p->y) || !net_finite_f32(p->z) ||
+           !net_finite_f32(p->vx) || !net_finite_f32(p->vy) || !net_finite_f32(p->vz) ||
            fabsf(p->x) > 1000000.0F || fabsf(p->y) > 1000000.0F || fabsf(p->z) > 1000000.0F ||
            fabsf(p->vx) > 10000.0F || fabsf(p->vy) > 10000.0F || fabsf(p->vz) > 10000.0F)
                 return;
@@ -1262,6 +1325,10 @@ void read_PacketSetHP(void* data, int len) {
                 local_player_last_damage_timer = window_time();
                 if(!demo_mute_effects()) sound_create(SOUND_LOCAL, &sound_hitplayer, 0.0F, 0.0F, 0.0F);
         }
+        if(!net_coord_f32(p->x) || !net_coord_f32(p->y) || !net_coord_f32(p->z)) {
+                log_warn("Rejected PacketSetHP with a bad damage position");
+                return;
+        }
         local_player_last_damage_x = p->x;
         local_player_last_damage_y = 63.0F - p->z;
         local_player_last_damage_z = p->y;
@@ -1323,6 +1390,10 @@ void read_PacketMoveObject(void* data, int len) {
                 return;
         }
         struct PacketMoveObject* p = (struct PacketMoveObject*)data;
+        if(!net_coord_f32(p->x) || !net_coord_f32(p->y) || !net_coord_f32(p->z)) {
+                log_warn("Rejected PacketMoveObject with a bad position");
+                return;
+        }
         if(gamestate.gamemode_type == GAMEMODE_CTF) {
                 switch(p->object_id) {
                         case TEAM_1_BASE:
@@ -1459,7 +1530,7 @@ void read_PacketTerritoryCapture(void* data, int len) {
                 if(!demo_mute_effects()) sound_create(SOUND_LOCAL, p->winning ? &sound_horn : &sound_pickup, 0.0F, 0.0F, 0.0F);
                 float tx = gamestate.gamemode.tc.territory[p->tent].x;
                 float ty = gamestate.gamemode.tc.territory[p->tent].y;
-                if(!isfinite(tx) || !isfinite(ty) || tx < 0 || ty < 0 ||
+                if(!net_finite_f32(tx) || !net_finite_f32(ty) || tx < 0 || ty < 0 ||
                    tx >= map_size_x || ty >= map_size_z) return;
                 char x = (int)(tx / 64.0F) + 'A';
                 char y = (int)(ty / 64.0F) + '1';
@@ -1707,7 +1778,7 @@ static void read_PacketCrushKick(void* data, int len) {
         memcpy(kick, data, sizeof(kick));
         /* Same guard as read_PacketGrenade: the magnitude has to stay a real
            number, or the local player's integration produces NaN physics. */
-        if(!isfinite(kick[0]) || !isfinite(kick[1]) || !isfinite(kick[2])
+        if(!net_finite_f32(kick[0]) || !net_finite_f32(kick[1]) || !net_finite_f32(kick[2])
            || fabsf(kick[0]) > 1000.0F || fabsf(kick[1]) > 1000.0F || fabsf(kick[2]) > 1000.0F)
                 return;
         p->physics.velocity.x += kick[0];
@@ -2100,6 +2171,17 @@ void network_disconnect() {
                 network_connected = 0;
                 network_logged_in = 0;
                 network_map_transfer_end = 0;
+                /* REMARK - A DISCONNECTED CLIENT IS NEVER IN A MAP
+                   TRANSFER (read this before changing it):
+                   The map-transfer flag drives the loading screen, and the
+                   loading screen is what the map load is drawn on. If the
+                   flag outlives the connection, the client keeps wearing
+                   the loading screen with no server behind it - and the
+                   backdrop that goes with it - and the world is never
+                   drawn again. A join that was cancelled with Escape, and
+                   a transfer that raced a disconnect, both ended here with
+                   the flag still set. Clear it with the connection. */
+                network_map_transfer = 0;
                 player_clear_corpses();
                 bloodmarks_clear();
                 damagenumbers_clear();
@@ -2191,6 +2273,13 @@ int network_connect(char* ip, int port) {
         if(network_connected) {
                 network_disconnect();
         }
+        /* A new attempt starts from a clean slate: a previous attempt may
+           have left a map transfer running (the flag is set when the
+           server's map starts and is cleared when the connection goes),
+           and a stale flag would put the loading screen up over a
+           connection that has not even started yet. */
+        network_map_transfer = 0;
+        network_map_transfer_end = 0;
         /* A connection attempt begins a fresh client-side lighting session,
            including retries that never get far enough to receive a map. */
         glowing_blocks_clear();
@@ -2340,11 +2429,11 @@ int network_room_parse(const char* text, char* code_out, char* password_out, siz
 }
 #endif
 
-int network_identifier_split(char* addr, char* ip_out, int* port_out) {
+int network_identifier_split(const char* addr, char* ip_out, int* port_out) {
         if(!addr || strncmp(addr, "aos://", 6) != 0 || !ip_out || !port_out)
                 return 0;
-        char* ip_start = addr + 6;
-        char* port_start = strchr(ip_start, ':');
+        const char* ip_start = addr + 6;
+        const char* port_start = strchr(ip_start, ':');
         if(port_start) {
                 char* end;
                 unsigned long port = strtoul(port_start + 1, &end, 10);
@@ -2382,7 +2471,7 @@ int network_identifier_split(char* addr, char* ip_out, int* port_out) {
         return 1;
 }
 
-int network_connect_string(char* addr) {
+int network_connect_string(const char* addr) {
         char ip[32];
         int port;
         if(!network_identifier_split(addr, ip, &port))
@@ -2450,6 +2539,11 @@ void network_service(void) {
                                 network_connected = 0;
                                 network_logged_in = 0;
                                 network_map_transfer_end = 0;
+                                /* The loading screen belongs to the map
+                                   transfer, and the transfer belongs to
+                                   this connection: with the connection
+                                   gone, the flag goes with it. */
+                                network_map_transfer = 0;
                                 demo_stop_record();
                                 teamplay_reset_connection();
                                 daytime_weather_reset_connection();

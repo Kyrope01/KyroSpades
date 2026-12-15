@@ -713,14 +713,21 @@ static void recorder_stop_recording(void) {
 
         int mux_a_count = a_count;
         AVStream* as = NULL;
-        if(a_count > 0 && save_aenc) {
-            as = avformat_new_stream(oc, NULL);
-            if(as) {
-                avcodec_parameters_from_context(as->codecpar, save_aenc);
-                as->time_base = save_aenc->time_base;
-            } else {
-                log_warn("Recorder: could not create audio stream; saving video only");
+        if(a_count > 0) {
+            if(!save_aenc) {
+                /* The audio encoder never came up: there is no stream to
+                   mux and no time base to rescale against. */
+                log_warn("Recorder: no audio encoder; saving video only");
                 mux_a_count = 0;
+            } else {
+                as = avformat_new_stream(oc, NULL);
+                if(as) {
+                    avcodec_parameters_from_context(as->codecpar, save_aenc);
+                    as->time_base = save_aenc->time_base;
+                } else {
+                    log_warn("Recorder: could not create audio stream; saving video only");
+                    mux_a_count = 0;
+                }
             }
         }
 
@@ -1426,14 +1433,21 @@ int recorder_save_replay(void) {
     /* Add audio stream if available */
     int mux_a_count = a_count;
     AVStream* as = NULL;
-    if(a_count > 0 && save_aenc) {
-        as = avformat_new_stream(oc, NULL);
-        if(as) {
-            avcodec_parameters_from_context(as->codecpar, save_aenc);
-            as->time_base = save_aenc->time_base;
-        } else {
-            log_warn("Recorder: could not create replay audio stream; saving video only");
+    if(a_count > 0) {
+        if(!save_aenc) {
+            /* The audio encoder never came up: there is no stream to mux
+               and no time base to rescale against. */
+            log_warn("Recorder: no audio encoder for the replay; saving video only");
             mux_a_count = 0;
+        } else {
+            as = avformat_new_stream(oc, NULL);
+            if(as) {
+                avcodec_parameters_from_context(as->codecpar, save_aenc);
+                as->time_base = save_aenc->time_base;
+            } else {
+                log_warn("Recorder: could not create replay audio stream; saving video only");
+                mux_a_count = 0;
+            }
         }
     }
 

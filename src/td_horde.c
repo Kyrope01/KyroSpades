@@ -255,11 +255,20 @@ static int h_near_state(const int32_t* dist, int x, int y, int z) {
 
 static int h_heap_grow(void) {
 	int cap = h_heap_cap ? h_heap_cap * 2 : (1 << 20);
+	if(cap <= h_heap_cap)
+		return 0;
+	/* Each array is reallocated into its own temporary: a half-finished
+	   growth that kept the new distance array but dropped the new score
+	   array left the score pointer dangling on the block realloc had
+	   already freed. */
 	int32_t* d = (int32_t*)realloc(h_heap_d, (size_t)cap * sizeof(int32_t));
+	if(!d)
+		return 0;
 	int32_t* s = (int32_t*)realloc(h_heap_s, (size_t)cap * sizeof(int32_t));
-	if(!d || !s) {
-		if(d)
-			h_heap_d = d;
+	if(!s) {
+		/* The distance array grew, the score array did not: keep the
+		   heap at its old capacity so the two stay the same length. */
+		h_heap_d = d;
 		return 0;
 	}
 	h_heap_d = d;

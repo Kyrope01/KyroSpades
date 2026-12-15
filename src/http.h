@@ -184,6 +184,18 @@ Releases the resources acquired by `http_get` or `http_post`. Should be call whe
 
 #ifdef HTTP_IMPLEMENTATION
 
+/* The rails this client lives with. A response body is held whole in
+   memory, so it is given a ceiling: a server that keeps talking is
+   stopped rather than allowed to take the machine's memory with it.
+   A request that never finishes is given a deadline, so a dead server
+   cannot keep a request pending forever. */
+#ifndef HTTP_MAX_BODY_SIZE
+#define HTTP_MAX_BODY_SIZE (8 * 1024 * 1024)
+#endif
+#ifndef HTTP_TIMEOUT_SECONDS
+#define HTTP_TIMEOUT_SECONDS 30
+#endif
+
 #ifdef _WIN32
     #define _CRT_NONSTDC_NO_DEPRECATE 
     #define _CRT_SECURE_NO_WARNINGS
@@ -200,12 +212,14 @@ Releases the resources acquired by `http_get` or `http_post`. Should be call whe
     #pragma comment (lib, "Ws2_32.lib") 
     #include <string.h>
     #include <stdio.h>
+    #include <time.h>
     #define HTTP_SOCKET SOCKET
     #define HTTP_INVALID_SOCKET INVALID_SOCKET
 #else
     #include <stdlib.h>
     #include <stdio.h>
     #include <string.h>
+    #include <time.h>
     #include <sys/types.h>
     #include <sys/socket.h>
     #include <unistd.h>
@@ -245,7 +259,49 @@ typedef struct http_internal_t
     size_t data_size;
     size_t data_capacity;
     void* data;
+    /* how much of the request has gone out already: the socket does not
+       block, so a header or a body that does not fit in it is sent in
+       pieces, over as many turns of the client's clock as it takes */
+    size_t request_header_sent;
+    size_t request_data_sent;
+    /* when the request has to be given up on */
+    time_t deadline;
     } http_internal_t;
+
+
+/* The searches the response parser makes are made over a buffer that
+   holds no terminator of its own, so they are made over a length. A
+   plain string search would read past the end of what was received. */
+static char const* http_internal_find( char const* haystack, size_t haystack_size, char const* needle )
+    {
+    size_t needle_size = strlen( needle );
+    if( needle_size == 0 ) return haystack;
+    if( haystack_size < needle_size ) return NULL;
+    for( size_t i = 0; i + needle_size <= haystack_size; ++i )
+        if( haystack[ i ] == needle[ 0 ] && memcmp( haystack + i, needle, needle_size ) == 0 )
+            return haystack + i;
+    return NULL;
+    }
+
+
+static char const* http_internal_find_char( char const* haystack, size_t haystack_size, char needle )
+    {
+    for( size_t i = 0; i < haystack_size; ++i )
+        if( haystack[ i ] == needle ) return haystack + i;
+    return NULL;
+    }
+
+
+/* Would the socket have refused to move for now? */
+static int http_internal_would_block( void )
+    {
+    #ifdef _WIN32
+    int err = WSAGetLastError();
+    return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS || err == WSAEINTR;
+    #else
+    return errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EAGAIN || errno == EINTR;
+    #endif
+    }
 
 
 static int http_internal_parse_url( char const* url, char* address, size_t address_capacity, char* port, 
@@ -364,6 +420,7 @@ HTTP_SOCKET http_internal_connect( char const* address, char const* port )
 static http_internal_t* http_internal_create( size_t request_data_size, void* memctx )
     {
     http_internal_t* internal = (http_internal_t*) HTTP_MALLOC( memctx, sizeof( http_internal_t ) + request_data_size );
+    if( !internal ) return NULL;
 
     internal->http.status = HTTP_STATUS_PENDING;
     internal->http.status_code = 0;
@@ -373,6 +430,9 @@ static http_internal_t* http_internal_create( size_t request_data_size, void* me
     internal->memctx = memctx;
     internal->connect_pending = 1;
     internal->request_sent = 0;
+    internal->request_header_sent = 0;
+    internal->request_data_sent = 0;
+    internal->deadline = time( NULL ) + HTTP_TIMEOUT_SECONDS;
     
     strcpy( internal->reason_phrase, "" );
     internal->http.reason_phrase = internal->reason_phrase;
@@ -383,6 +443,11 @@ static http_internal_t* http_internal_create( size_t request_data_size, void* me
     internal->data_size = 0;
     internal->data_capacity = 64 * 1024;
     internal->data = HTTP_MALLOC( memctx, internal->data_capacity );
+    if( !internal->data )
+        {
+        HTTP_FREE( memctx, internal );
+        return NULL;
+        }
     
     internal->request_data = NULL;
     internal->request_data_size = 0;
@@ -409,6 +474,15 @@ http_t* http_get( char const* url, void* memctx )
     if( socket == HTTP_INVALID_SOCKET ) return NULL;
     
     http_internal_t* internal = http_internal_create( 0, memctx );
+    if( !internal )
+        {
+        #ifdef _WIN32
+            closesocket( socket );
+        #else
+            close( socket );
+        #endif
+        return NULL;
+        }
     internal->socket = socket;
 
     char* request_header;   
@@ -421,6 +495,17 @@ http_t* http_get( char const* url, void* memctx )
     else
         {
         internal->request_header_large = (char*) HTTP_MALLOC( memctx, request_header_len + 1 );
+        if( !internal->request_header_large )
+            {
+            HTTP_FREE( memctx, internal->data );
+            HTTP_FREE( memctx, internal );
+            #ifdef _WIN32
+                closesocket( socket );
+            #else
+                close( socket );
+            #endif
+            return NULL;
+            }
         request_header = internal->request_header_large;
         }       
     int default_http_port = (strcmp(port, "80") == 0);
@@ -448,6 +533,15 @@ http_t* http_post( char const* url, void const* data, size_t size, void* memctx 
     if( socket == HTTP_INVALID_SOCKET ) return NULL;
     
     http_internal_t* internal = http_internal_create( size, memctx );
+    if( !internal )
+        {
+        #ifdef _WIN32
+            closesocket( socket );
+        #else
+            close( socket );
+        #endif
+        return NULL;
+        }
     internal->socket = socket;
 
     char* request_header;   
@@ -460,6 +554,17 @@ http_t* http_post( char const* url, void const* data, size_t size, void* memctx 
     else
         {
         internal->request_header_large = (char*) HTTP_MALLOC( memctx, request_header_len + 1 );
+        if( !internal->request_header_large )
+            {
+            HTTP_FREE( memctx, internal->data );
+            HTTP_FREE( memctx, internal );
+            #ifdef _WIN32
+                closesocket( socket );
+            #else
+                close( socket );
+            #endif
+            return NULL;
+            }
         request_header = internal->request_header_large;
         }       
     int default_http_port = (strcmp(port, "80") == 0);
@@ -479,6 +584,15 @@ http_status_t http_process( http_t* http )
     http_internal_t* internal = (http_internal_t*) http;    
     
     if( http->status == HTTP_STATUS_FAILED ) return http->status;
+    
+    /* A request that has run out of its time is given up on: a server
+       that answers never is not allowed to keep the request pending
+       forever. */
+    if( time( NULL ) > internal->deadline )
+        {
+        http->status = HTTP_STATUS_FAILED;
+        return http->status;
+        }
     
     if( internal->connect_pending )
         {   
@@ -505,19 +619,40 @@ http_status_t http_process( http_t* http )
         {
         char const* request_header = internal->request_header_large ? 
             internal->request_header_large : internal->request_header;
-        if( send( internal->socket, request_header, (int) strlen( request_header ), 0 ) == -1 )
+        /* The socket does not block: a request that does not fit in it
+           goes out in pieces, over as many turns of the client's own
+           clock as it takes. A turn that would block waits for the next
+           one instead of calling the request failed. */
+        size_t header_size = strlen( request_header );
+        while( internal->request_header_sent < header_size )
             {
+            size_t left = header_size - internal->request_header_sent;
+            int sent = send( internal->socket, request_header + internal->request_header_sent,
+                             (int)( left > 0x7FFFFFFF ? 0x7FFFFFFF : left ), 0 );
+            if( sent > 0 )
+                {
+                internal->request_header_sent += (size_t) sent;
+                continue;
+                }
+            if( sent < 0 && http_internal_would_block() )
+                return http->status;
             http->status = HTTP_STATUS_FAILED;
             return http->status;
             }
-        if( internal->request_data_size )
+        while( internal->request_data_sent < internal->request_data_size )
             {
-            int res = send( internal->socket, (char const*)internal->request_data, (int) internal->request_data_size, 0 );
-            if( res == -1 )
+            size_t left = internal->request_data_size - internal->request_data_sent;
+            int sent = send( internal->socket, (char const*)internal->request_data + internal->request_data_sent,
+                             (int)( left > 0x7FFFFFFF ? 0x7FFFFFFF : left ), 0 );
+            if( sent > 0 )
                 {
-                http->status = HTTP_STATUS_FAILED;
-                return http->status;
+                internal->request_data_sent += (size_t) sent;
+                continue;
                 }
+            if( sent < 0 && http_internal_would_block() )
+                return http->status;
+            http->status = HTTP_STATUS_FAILED;
+            return http->status;
             }
         internal->request_sent = 1;
         return http->status;
@@ -537,17 +672,34 @@ http_status_t http_process( http_t* http )
         int size = recv( internal->socket, buffer, sizeof( buffer ), 0 );
         if( size == -1 )
             {
+            if( http_internal_would_block() )
+                break; /* the socket had nothing for us after all */
             http->status = HTTP_STATUS_FAILED;
             return http->status;
             }
         else if( size > 0 )
             {
+            /* The body is held whole in memory, so it is given a
+               ceiling: a server that keeps talking is stopped here
+               rather than allowed to take the machine's memory. */
+            if( internal->data_size + (size_t) size > HTTP_MAX_BODY_SIZE )
+                {
+                http->status = HTTP_STATUS_FAILED;
+                return http->status;
+                }
             size_t min_size = internal->data_size + size + 1;
             if( internal->data_capacity < min_size )
                 {
                 internal->data_capacity *= 2; 
                 if( internal->data_capacity < min_size ) internal->data_capacity = min_size;
+                if( internal->data_capacity > HTTP_MAX_BODY_SIZE + 1 )
+                    internal->data_capacity = HTTP_MAX_BODY_SIZE + 1;
                 void* new_data = HTTP_MALLOC( memctx, internal->data_capacity );
+                if( !new_data )
+                    {
+                    http->status = HTTP_STATUS_FAILED;
+                    return http->status;
+                    }
                 memcpy( new_data, internal->data, internal->data_size );
                 HTTP_FREE( memctx, internal->data );
                 internal->data = new_data;
@@ -557,10 +709,15 @@ http_status_t http_process( http_t* http )
             }
         else if( size == 0 )
             {
+            /* The response is held in a buffer that has no terminator
+               of its own yet, so every search in it is made over a
+               length: a plain string search would read past the end of
+               what was received. */
             char const* status_line = (char const*) internal->data;
+            size_t status_size = internal->data_size;
 
             int header_size = 0;
-            char const* header_end = strstr( status_line, "\r\n\r\n" );
+            char const* header_end = http_internal_find( status_line, status_size, "\r\n\r\n" );
             if( header_end )
                 {
                 header_end += 4;
@@ -573,17 +730,18 @@ http_status_t http_process( http_t* http )
                 }
 
             // skip http version
-            status_line = strchr( status_line, ' ' );
+            status_line = http_internal_find_char( status_line, status_size, ' ' );
             if( !status_line )
                 {
                 http->status = HTTP_STATUS_FAILED;
                 return http->status;
                 }
             ++status_line;
+            --status_size;
             
             // extract status code
             char status_code[ 16 ];
-            char const* status_code_end = strchr( status_line, ' ' );
+            char const* status_code_end = http_internal_find_char( status_line, status_size, ' ' );
             if( !status_code_end )
                 {
                 http->status = HTTP_STATUS_FAILED;
@@ -602,10 +760,11 @@ http_status_t http_process( http_t* http )
             memcpy( status_code, status_line, status_code_len );
             status_code[ status_code_len ] = 0;
             status_line = status_code_end + 1;
+            status_size -= status_code_len + 1;
             http->status_code = atoi( status_code );
             
             // extract reason phrase
-            char const* reason_phrase_end = strstr( status_line, "\r\n" );
+            char const* reason_phrase_end = http_internal_find( status_line, status_size, "\r\n" );
             if( !reason_phrase_end )
                 {
                 http->status = HTTP_STATUS_FAILED;
@@ -617,13 +776,22 @@ http_status_t http_process( http_t* http )
             memcpy( internal->reason_phrase, status_line, reason_phrase_len );
             internal->reason_phrase[ reason_phrase_len ] = 0;
             status_line = reason_phrase_end + 1;
+            status_size -= reason_phrase_len + 1;
             
             // extract content type
-            char const* content_type_start = strstr( status_line, "Content-Type: " );
+            char const* content_type_start = http_internal_find( status_line, status_size, "Content-Type: " );
             if( content_type_start )
                 {
+                /* The search that follows runs over the rest of the buffer,
+                   so the length has to shrink by everything that was
+                   skipped to get here - the offset of the header inside the
+                   buffer AND the header's own name. Leaving the offset out
+                   made the length too large, and the search then read past
+                   the end of the response. */
+                size_t content_type_skip = (size_t)( content_type_start - status_line ) + strlen( "Content-Type: " );
                 content_type_start += strlen( "Content-Type: " );
-                char const* content_type_end = strstr( content_type_start, "\r\n" );
+                status_size = content_type_skip < status_size ? status_size - content_type_skip : 0;
+                char const* content_type_end = http_internal_find( content_type_start, status_size, "\r\n" );
                 if( content_type_end )
                     {
                     size_t content_type_len = (size_t)( content_type_end - content_type_start );
@@ -658,9 +826,9 @@ void http_release( http_t* http )
         close( internal->socket );
     #endif
 
-    if( internal->request_header_large) HTTP_FREE( memctx, internal->request_header_large );
-    HTTP_FREE( memctx, internal->data );
-    HTTP_FREE( memctx, internal );
+    if( internal->request_header_large) HTTP_FREE( internal->memctx, internal->request_header_large );
+    HTTP_FREE( internal->memctx, internal->data );
+    HTTP_FREE( internal->memctx, internal );
     #ifdef _WIN32
         WSACleanup();
     #endif

@@ -18,6 +18,7 @@
 */
 
 #include "httpclient.h"
+#include "log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,10 +84,11 @@
    whose leaf chains through DigiCert's 2020 intermediates to
    "DigiCert Global Root CA" and "DigiCert Global Root G2" - both embedded,
    so whichever of the two intermediates GitHub serves verifies on every
-   platform. The system trust store is loaded on top of them when it can be
-   found, which keeps the updater working when GitHub moves to another
-   authority. Windows has no readable trust store, so on that platform the
-   embedded roots are the only source. */
+   platform. The USERTrust ECC root is embedded too: some of the endpoints
+   behind GitHub's CDN chain to it, and on Windows and Android the system
+   bundle is not readable. The system trust store is loaded on top of them
+   when it can be found, which keeps the updater working when GitHub moves
+   to another authority. */
 static const char* httpclient_builtin_ca_pem =
 	"-----BEGIN CERTIFICATE-----\n"
 	"MIICOjCCAcGgAwIBAgIQQvLM2htpN0RfFf51KBC49DAKBggqhkjOPQQDAzBfMQsw\n"
@@ -102,21 +104,24 @@ static const char* httpclient_builtin_ca_pem =
 	"qCG76UeXlImldCBteU/IvZNeWBj7LRoAasm4PdCkT0RHlAFWovgzJQxC36oCMB3q\n"
 	"4S6ILuH5px0CMk7yn2xVdOOurvulGu7t0vzCAxHrRVxgED1cf5kDW21USAGKcw==\n"
 	"-----END CERTIFICATE-----\n"
+	/* The USERTrust ECC root, exactly as published: the copy that used to
+	   sit here carried a stray space in its base64 and did not parse at
+	   all, which silently dropped the root from every trust store. */
 	"-----BEGIN CERTIFICATE-----\n"
 	"MIICjzCCAhWgAwIBAgIQXIuZxVqUxdJxVt7NiYDMJjAKBggqhkjOPQQDAzCBiDEL\n"
 	"MAkGA1UEBhMCVVMxEzARBgNVBAgTCk5ldyBKZXJzZXkxFDASBgNVBAcTC0plcnNl\n"
 	"eSBDaXR5MR4wHAYDVQQKExVUaGUgVVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNVBAMT\n"
 	"JVVTRVJUcnVzdCBFQ0MgQ2VydGlmaWNhdGlvbiBBdXRob3JpdHkwHhcNMTAwMjAx\n"
-	"MDAwMDAwWhcNMzgwMTE4MjM1OTU5WjCBiDELMAkGA1UEBhMCVVMxEzARBgNVBAgTCk5ldw\n"
-	"BZXJzZXkxFDASBgNVBAcTC0plcnNleSBDaXR5MR4wHAYDVQQKExVUaGUgVVNFUlRS\n"
-	"VVNUIE5ldHdvcmsxLjAsBgNVBAMTJVVTRVJUcnVzdCBFQ0MgQ2VydGlmaWNhdGlvbiBB\n"
-	"dXRob3JpdHkwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQarFRaqfloI+d61SRvU8Za2Eur\n"
-	"xtW20eZzca7dnNYMYf3boIkDuAUU7FfO7l0/4iGzzvfUinng o4N+LZfQYcTxmdwlkWOrf\n"
-	"zCjtHDix6EznPO/LlxTsV+zfTJ/ijTjeXmjQjBAMB0GA1UdDgQWBBQ64QmG1M8ZwpZ2dE\n"
-	"l23OA1xmNjmjAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQ\n"
-	"QDAwNoADBlAjA2Z6EWCNzklwBBHU6+4WMBzzuqQhFkoJ2UOQIReVx7Hfpkue4WQrO/isI\n"
-	"JxOzksU0CMQDpKmFHjFJKS04YcPbWRNZu9YO6bVi9JNlWSOrvxKJGgYhqOkbRqZtNyWH\n"
-	"a0V1Xahg=\n"
+	"MDAwMDAwWhcNMzgwMTE4MjM1OTU5WjCBiDELMAkGA1UEBhMCVVMxEzARBgNVBAgT\n"
+	"Ck5ldyBKZXJzZXkxFDASBgNVBAcTC0plcnNleSBDaXR5MR4wHAYDVQQKExVUaGUg\n"
+	"VVNFUlRSVVNUIE5ldHdvcmsxLjAsBgNVBAMTJVVTRVJUcnVzdCBFQ0MgQ2VydGlm\n"
+	"aWNhdGlvbiBBdXRob3JpdHkwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQarFRaqflo\n"
+	"I+d61SRvU8Za2EurxtW20eZzca7dnNYMYf3boIkDuAUU7FfO7l0/4iGzzvfUinng\n"
+	"o4N+LZfQYcTxmdwlkWOrfzCjtHDix6EznPO/LlxTsV+zfTJ/ijTjeXmjQjBAMB0G\n"
+	"A1UdDgQWBBQ64QmG1M8ZwpZ2dEl23OA1xmNjmjAOBgNVHQ8BAf8EBAMCAQYwDwYD\n"
+	"VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAwNoADBlAjA2Z6EWCNzklwBBHU6+4WMB\n"
+	"zzuqQhFkoJ2UOQIReVx7Hfpkue4WQrO/isIJxOzksU0CMQDpKmFHjFJKS04YcPbW\n"
+	"RNZu9YO6bVi9JNlWSOrvxKJGgYhqOkbRqZtNyWHa0V1Xahg=\n"
 	"-----END CERTIFICATE-----\n"
 	"-----BEGIN CERTIFICATE-----\n"
 	"MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n"
@@ -581,11 +586,27 @@ static void httpclient_tls_error(char* err, size_t err_size, const char* what, i
 	httpclient_set_error(err, err_size, "%s failed: %s", what, text);
 }
 
+/* How many roots the trust store holds. The chain is a linked list of
+   parsed certificates; an entry that never filled in has no version. */
+static int httpclient_ca_count(const mbedtls_x509_crt* cacert) {
+	int count = 0;
+	for(const mbedtls_x509_crt* crt = cacert; crt; crt = crt->next)
+		if(crt->version != 0)
+			count++;
+	return count;
+}
+
 static int httpclient_load_ca(mbedtls_x509_crt* cacert, char* err, size_t err_size) {
 	int ret = mbedtls_x509_crt_parse(cacert, (const unsigned char*) httpclient_builtin_ca_pem, strlen(httpclient_builtin_ca_pem) + 1);
 	if(ret < 0) {
-		httpclient_tls_error(err, err_size, "parsing the built in certificate authorities", ret);
-		return -1;
+		/* The built in bundle did not parse at all. The system store may
+		   still hold roots, so this is a warning for now and not the end
+		   of the road. */
+		log_warn("The built in certificate authorities could not be parsed: %d", ret);
+	} else if(ret > 0) {
+		/* Some blocks did not parse. The trust store is thinner than it
+		   looks, so say so instead of shipping a broken bundle quietly. */
+		log_warn("%d built in certificate authorities could not be parsed", ret);
 	}
 
 	/* The system trust store is optional: on top of the embedded roots it
@@ -608,6 +629,13 @@ static int httpclient_load_ca(mbedtls_x509_crt* cacert, char* err, size_t err_si
 	mbedtls_x509_crt_parse_path(cacert, "/system/etc/security/cacerts");
 #endif
 #endif
+	/* Without a single root no TLS connection can be verified, so the
+	   handshake would fail on every host. Say so plainly instead of
+	   letting it fail later with an opaque error. */
+	if(httpclient_ca_count(cacert) <= 0) {
+		httpclient_set_error(err, err_size, "no certificate authorities could be loaded");
+		return -1;
+	}
 	return 0;
 }
 

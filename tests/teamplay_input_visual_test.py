@@ -16,10 +16,10 @@ draw = (root / "src/teamplay_draw.c").read_text()
 
 # Both backends must map G to the menu, H to the former G action. An existing
 # config can override defaults, so also exercise the actual post-parse fixup.
-for backend in ("GLFW", "SDL"):
-    prefix = "GLFW_KEY_" if backend == "GLFW" else "SDLK_"
-    assert re.search(rf'WINDOW_KEY_PIE_MENU, {prefix}G\b' if backend == 'GLFW' else rf'WINDOW_KEY_PIE_MENU, {prefix}g\b', config)
-    assert re.search(rf'WINDOW_KEY_LASTTOOL, {prefix}H\b' if backend == 'GLFW' else rf'WINDOW_KEY_LASTTOOL, {prefix}h\b', config)
+# The bindings live in one table that carries both backends' key names, so a
+# single row proves the pair: the table cannot drift between the two builds.
+assert re.search(r'WINDOW_KEY_PIE_MENU, SDLK_g, GLFW_KEY_G,', config)
+assert re.search(r'WINDOW_KEY_LASTTOOL, SDLK_h, GLFW_KEY_H,', config)
 assert 'case 72:  return SDLK_h;' in config  # legacy GLFW H must migrate on SDL
 assert re.search(r'^pie_menu\s*= 71$', (root / 'resources/config.ini').read_text(), re.M)
 assert re.search(r'^last_tool\s*= 72$', (root / 'resources/config.ini').read_text(), re.M)

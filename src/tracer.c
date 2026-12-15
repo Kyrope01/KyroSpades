@@ -106,6 +106,11 @@ static bool tracer_render_single(void* obj, void* user) {
 	(void)user;
 	struct Tracer* t = (struct Tracer*)obj;
 
+	/* The type names the weapon's tracer model. A value outside the
+	   table would index past the array of models. */
+	if(t->type < 0 || t->type > 2)
+		return false;
+
 	matrix_push(matrix_model);
 	matrix_translate(matrix_model, t->r.origin.x, t->r.origin.y, t->r.origin.z);
 	matrix_pointAt(matrix_model, t->r.direction.x, t->r.direction.y, t->r.direction.z);
@@ -171,7 +176,9 @@ static bool tracer_update_single(void* obj, void* user) {
 	float len = distance3D(t->x, t->y, t->z, t->r.origin.x, t->r.origin.y, t->r.origin.z);
 
 	// 128.0[m] / 256.0[m/s] = 0.5[s]
-	if((t->hit.type != CAMERA_HITTYPE_NONE && len > t->hit.distance * t->hit.distance) || window_time() - t->created > 0.5F) {
+	/* Both sides are distances: len is the distance the tracer has
+	   travelled and hit.distance is how far the camera ray reached. */
+	if((t->hit.type != CAMERA_HITTYPE_NONE && len > t->hit.distance) || window_time() - t->created > 0.5F) {
 		if(t->hit.type != CAMERA_HITTYPE_NONE)
 			sound_create(SOUND_WORLD, &sound_impact, t->r.origin.x, t->r.origin.y, t->r.origin.z);
 

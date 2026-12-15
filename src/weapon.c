@@ -65,12 +65,13 @@ void weapon_update() {
 		weapon_reload_inprogress = 0;
 	}
 
-	float t, delay = weapon_delay(players[local_player_id].weapon);
+	float t = 2.5F, delay = weapon_delay(players[local_player_id].weapon);
 	int bullets = weapon_can_reload();
 	switch(players[local_player_id].weapon) {
-		case WEAPON_RIFLE: t = 2.5F; break;
+		case WEAPON_RIFLE:
 		case WEAPON_SMG: t = 2.5F; break;
 		case WEAPON_SHOTGUN: t = 0.5F * bullets; break;
+		default: break;
 	}
 
 	if(weapon_reload_inprogress) {

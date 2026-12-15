@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 
 #include "common.h"
@@ -356,7 +357,7 @@ static void dress_scale_poll(void) {
     size_t size = 0;
     unsigned char* bytes;
     char text[4096];
-    float all = 1.0F;
+    float all = dress_scale_all;
     float one[sizeof(store_dresses) / sizeof(*store_dresses)];
     time_t at = time(NULL);
     char* p;
@@ -403,10 +404,17 @@ static void dress_scale_poll(void) {
         if(*q == '-' || *q == '.' || (*q >= '0' && *q <= '9')) {
             /* a bare number fits every dress; a number it cannot read
                leaves the fit it had */
-            (void)sscanf(q, "%f", &all);
+            float read;
+            if(sscanf(q, "%f", &read) == 1 && isfinite(read) && read > 0.0F)
+                all = read;
             continue;
         }
         if(sscanf(q, "%63s %f", word, &value) != 2)
+            continue;
+        /* A size the eye cannot see is no size at all: an infinite or
+           nonsensical fit would be worn as it stands, so it leaves the
+           fit the dress had. */
+        if(!isfinite(value) || value <= 0.0F)
             continue;
         for(k = 0; k < sizeof(store_dresses) / sizeof(*store_dresses); ++k)
             if(strcmp(store_dresses[k].folder, word) == 0)

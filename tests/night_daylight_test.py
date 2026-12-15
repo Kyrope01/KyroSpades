@@ -36,7 +36,8 @@ assert '__atomic_store_n(&sky_level, level, __ATOMIC_RELAXED)' in lighting
 assert '__atomic_load_n(&sky_level, __ATOMIC_RELAXED)' in lighting
 assert 'settings.sunlight_intensity * 0.01F * ((float)level / 255.0F)' in lighting
 assert 'chunk_rebuild_all();' in lighting
-assert 'float baked_sunlight = lighting_world_supported() ? 1.0F : lighting_sunlight_scale();' in chunk
+assert 'float baked_sunlight = world_lighting ? 1.0F : snap->sun_scale;' in chunk
+assert 'float sun = snap->sun_scale;' in chunk
 assert 'int r = blue(col) * baked_sunlight;' in chunk
 assert 'lighting_sunlight_scale()' not in map_source[map_source.index('void fog_color_render('):map_source.index('struct damaged_voxel')]
 # Independent flash/point contributions must be added, not scaled by daylight.

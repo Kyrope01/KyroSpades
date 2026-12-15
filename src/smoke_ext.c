@@ -75,6 +75,11 @@ void smoke_ext_reset_connection(void) {
     memset(turrets, 0, sizeof turrets);
     memset(bosses, 0, sizeof bosses);
     memset(boss_live, 0, sizeof boss_live);
+    /* The turret pillars and the shells in flight belong to the world
+       that just ended: their hidden cells and their paint must not reach
+       into the next one. The turret module watches the generation and
+       cleans up after itself, so the parser does not have to know about
+       the map and the chunk queue. */
     shot_head = 0;
     shot_count = 0;
     core_valid = false;

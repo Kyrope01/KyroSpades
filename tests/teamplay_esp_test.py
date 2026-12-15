@@ -16,8 +16,7 @@ obscured = player[player.index('static int player_is_obscured(struct Player* p) 
                                player.index('static int player_is_obscured(struct Player* p) {'))]
 config = (root / 'src/config.c').read_text()
 hud = (root / 'src/hud.c').read_text()
-assert 'WINDOW_KEY_TEAM_OVERLAY, SDLK_j' in config
-assert 'WINDOW_KEY_TEAM_OVERLAY, GLFW_KEY_J' in config
+assert 'WINDOW_KEY_TEAM_OVERLAY, SDLK_j, GLFW_KEY_J,' in config
 assert 'case 74:  return SDLK_j;' in config
 assert 'team_overlay                  = 74' in (root / 'resources/config.ini').read_text()
 assert 'window_key_down(WINDOW_KEY_TEAM_OVERLAY)' in hud

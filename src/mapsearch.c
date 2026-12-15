@@ -27,9 +27,14 @@
 #include "httpclient.h"
 #include "mapsearch.h"
 #include "parson.h"
+#include "log.h"
 
 #define MAPSEARCH_URL "https://raw.githubusercontent.com/ngspades/maps/main/maps.json"
 #define MAPSEARCH_MODES 8
+/* The map list is a few hundred entries of JSON. A body far larger than
+   that is a broken or hostile endpoint, not a bigger list, and it is
+   refused before anything is allocated for it. */
+#define MAPSEARCH_MAX_BODY (8u * 1024u * 1024u)
 
 struct entry {
 	char name[64];
@@ -57,6 +62,9 @@ static void* fetch_thread(void* arg) {
 
 	if(httpclient_get(MAPSEARCH_URL, &opts, &res, err, sizeof err) == 0 && res.status_code == 200 && res.body) {
 		/* the body is not NUL terminated for us: copy it */
+		if(res.body_size > MAPSEARCH_MAX_BODY) {
+			log_warn("The map list is too large (%zu bytes); refusing it", res.body_size);
+		} else {
 		char* text = malloc(res.body_size + 1);
 		if(text) {
 			memcpy(text, res.body, res.body_size);
@@ -89,14 +97,22 @@ static void* fetch_thread(void* arg) {
 				json_value_free(root);
 			free(text);
 		}
+		}
 	}
 	httpclient_response_free(&res);
 
 	pthread_mutex_lock(&lock);
 	if(ok) {
-		entries = list;
-		entry_count = count;
-		state = MAPSEARCH_READY;
+		/* The published list is never replaced or freed: the readers
+		   hand out pointers into it. A later fetch that succeeded while
+		   one was already up keeps the list that is already there. */
+		if(!entries) {
+			entries = list;
+			entry_count = count;
+			state = MAPSEARCH_READY;
+		} else {
+			free(list);
+		}
 	} else {
 		free(list);
 		state = MAPSEARCH_FAILED;
@@ -145,8 +161,15 @@ static bool contains_nocase(const char* hay, const char* needle) {
 }
 
 size_t mapsearch_find(const char* query, const char* mode, size_t* out, size_t max) {
-	if(mapsearch_state() != MAPSEARCH_READY)
+	if(!query)
 		return 0;
+	/* The list is published under the lock: a reader that walked it
+	   unlocked could see the new count with the old (still null) array. */
+	pthread_mutex_lock(&lock);
+	if(state != MAPSEARCH_READY) {
+		pthread_mutex_unlock(&lock);
+		return 0;
+	}
 	size_t total = 0;
 	for(size_t i = 0; i < entry_count; i++) {
 		const struct entry* e = &entries[i];
@@ -161,13 +184,22 @@ size_t mapsearch_find(const char* query, const char* mode, size_t* out, size_t m
 			out[total] = i;
 		total++;
 	}
+	pthread_mutex_unlock(&lock);
 	return total;
 }
 
+/* The published list is never freed or replaced, so the pointer these
+   hand out stays valid once the lock is dropped. */
 const char* mapsearch_name(size_t index) {
-	return index < entry_count ? entries[index].name : "";
+	pthread_mutex_lock(&lock);
+	const char* name = index < entry_count ? entries[index].name : "";
+	pthread_mutex_unlock(&lock);
+	return name;
 }
 
 const char* mapsearch_folder(size_t index) {
-	return index < entry_count ? entries[index].folder : "";
+	pthread_mutex_lock(&lock);
+	const char* folder = index < entry_count ? entries[index].folder : "";
+	pthread_mutex_unlock(&lock);
+	return folder;
 }

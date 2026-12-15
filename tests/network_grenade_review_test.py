@@ -6,6 +6,7 @@ harness=r'''
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include "netfloat.h"
 #define log_warn(...) ((void)0)
 #define PLAYERS_MAX 256
 struct PacketGrenade { unsigned char player_id; float fuse_length,x,y,z,vx,vy,vz; };
@@ -45,5 +46,5 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'test.c').write_text(harness)
- subprocess.run(['cc','-std=c11','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all',str(p/'test.c'),'-lm','-o',str(p/'test')],check=True)
+ subprocess.run(['cc','-std=c11','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-I',str(root/'src'),str(p/'test.c'),'-lm','-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

@@ -417,12 +417,15 @@ static void hud_refresh_accent_style(mu_Context* ctx) {
 }
 
 static void hud_settings_commit(void);
+static void hud_macros_commit(void);
 
 void hud_change(struct hud* new) {
         int entering = hud_active != new;
         /* A drag can be interrupted by Escape or navigation before mouse-up. */
         if(hud_active == &hud_settings && new != &hud_settings)
                 hud_settings_commit();
+        if(hud_active == &hud_macros && new != &hud_macros)
+                hud_macros_commit();
         config_key_reset_togglestates();
         hud_active = new;
 
@@ -1139,6 +1142,28 @@ static int hud_ingame_onscreencontrol(int index, char* str, int activate) {
         return 0;
 }
 
+/* The in-game backdrop: one flat wash of the accent colour over the whole
+   window. The map-loading screen wears this too - it is in-game as well -
+   and it must NEVER wear the menu background image below (the random
+   picture from png/bg that the server list wears), or the map load looks
+   like the server list is still up behind it.
+
+   REMARK - THE LOADING SCREEN'S BACKDROP (read this before changing it):
+   The loading screen draws this wash ITSELF, right after the menu
+   backdrop, in hud_ingame_render()'s loading branch - see the REMARK
+   there. It used to take the wash from here instead, behind a
+   `network_connected` test, and a map transfer that raced a disconnect
+   put the server list's picture back behind the loading bar. Keep both
+   halves: this wash for the in-game HUD, and the wash in the loading
+   screen for the loading screen. DO NOT make the loading screen's wash
+   conditional on the connection state, and DO NOT let the loading screen
+   fall through to texture_ui_bg. */
+static inline void hud_ingame_backdrop(void) {
+        mu_Color color = mu_accent_color(0.15F, 1.F);
+        glColor3ub(color.r, color.g, color.b);
+        texture_draw_empty(0, settings.window_height, settings.window_width, settings.window_height);
+}
+
 static inline void hud_common_render(mu_Context* ctx) {
         /* RGB accents animate continuously, so refresh retained microui colors
            every frame rather than only when switching menus. */
@@ -1146,14 +1171,7 @@ static inline void hud_common_render(mu_Context* ctx) {
 
         // Ingame menu
         if(network_connected) {
-                /* The map-loading screen is in-game too, so it wears the same
-                   backdrop as the rest of the HUD. It used to fall through to
-                   the menu background image - the random picture from png/bg
-                   that the server list wears - so the map load looked like the
-                   server list was still up behind it. */
-                mu_Color color = mu_accent_color(0.15F, 1.F);
-                glColor3ub(color.r, color.g, color.b);
-                texture_draw_empty(0, settings.window_height, settings.window_width, settings.window_height);
+                hud_ingame_backdrop();
                 return;
         }
 
@@ -1209,15 +1227,7 @@ static inline void hud_font_render(float x, float y, float h, char* text, float 
 }
 
 static inline void hud_font_render_outlined(float x, float y, float h, char* text, float a) {
-        float color[4];
-        glx_get_current_color(color);
-        glColor4f(0.F, 0.F, 0.F, a);
-        font_render(x - 1.F, y, h, text);
-        font_render(x + 1.F, y, h, text);
-        font_render(x, y - 1.F, h, text);
-        font_render(x, y + 1.F, h, text);
-        glColor4f(color[0], color[1], color[2], color[3]);
-        font_render(x, y, h, text);
+        font_render_outlined(x, y, h, text, a);
 }
 
 static inline void hud_font_render_centered(float x, float y, float h, char* text, float a) {
@@ -1400,6 +1410,37 @@ static void hud_ammo_crosshair_render(float scalef) {
 static int chat_messages = 16;
 static int chat_scroll_offset = 0;
 
+/* The mention words are split once, when the setting changes, instead of
+ * once per message per frame: every chat line is redrawn every frame and
+ * the old code copied and tokenized the whole word list for each of
+ * them. The tokens are kept in lower case. */
+#define HUD_MENTION_MAX 32
+static char hud_mention_words[HUD_MENTION_MAX][64];
+static int hud_mention_count = 0;
+static char hud_mention_source[256] = {0};
+
+static void hud_mention_words_update(void) {
+if(!strcmp(hud_mention_source, settings.chat_mention_words))
+        return;
+snprintf(hud_mention_source, sizeof hud_mention_source, "%s", settings.chat_mention_words);
+hud_mention_count = 0;
+const char* p = settings.chat_mention_words;
+while(*p && hud_mention_count < HUD_MENTION_MAX) {
+        while(*p == ',' || *p == ' ') p++;
+        if(!*p) break;
+        const char* start = p;
+        while(*p && *p != ',' && *p != ' ') p++;
+        size_t len = (size_t)(p - start);
+        if(len == 0) continue;
+        if(len >= sizeof hud_mention_words[0]) len = sizeof hud_mention_words[0] - 1;
+        memcpy(hud_mention_words[hud_mention_count], start, len);
+        hud_mention_words[hud_mention_count][len] = '\0';
+        for(char* c = hud_mention_words[hud_mention_count]; *c; c++)
+                if(*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
+        hud_mention_count++;
+}
+}
+
 static void hud_render_message(unsigned int channel, unsigned int k) {
 char *c;
 float x, y;
@@ -1430,37 +1471,20 @@ y = settings.window_height - 22.0F - 10.0F * k - k * 8.F;
 
 // Check if this message contains any mention word
 int is_mentioned = 0;
-if(settings.chat_mention_words[0] != '\0' && channel == 0 && *chat[channel][idx] != '\0') {
+if(channel == 0 && *chat[channel][idx] != '\0') {
+hud_mention_words_update();
+if(hud_mention_count > 0) {
 char msg_copy[256];
-strncpy(msg_copy, chat[channel][idx], 255);
-msg_copy[255] = '\0';
+snprintf(msg_copy, sizeof msg_copy, "%s", chat[channel][idx]);
 
 // Convert message to lowercase for comparison
 for(char* p = msg_copy; *p; p++) {
-if(*p >= 'A' && *p <= 'Z') *p = *p + 32;
+if(*p >= 'A' && *p <= 'Z') *p = (char)(*p + 32);
 }
 
-// Parse mention words (comma or space separated)
-char mentions_copy[256];
-strncpy(mentions_copy, settings.chat_mention_words, 255);
-mentions_copy[255] = '\0';
-
-char* token = strtok(mentions_copy, ", ");
-while(token != NULL) {
-// Convert token to lowercase
-for(char* p = token; *p; p++) {
-if(*p >= 'A' && *p <= 'Z') *p = *p + 32;
-}
-
-// Skip empty tokens
-if(strlen(token) > 0) {
-// Check if token exists in message
-if(strstr(msg_copy, token) != NULL) {
-is_mentioned = 1;
-break;
-}
-}
-token = strtok(NULL, ", ");
+for(int t = 0; t < hud_mention_count && !is_mentioned; t++)
+        if(strstr(msg_copy, hud_mention_words[t]))
+                is_mentioned = 1;
 }
 }
 
@@ -1582,7 +1606,23 @@ static void demo_playback_render_overlay(float scalef) {
 }
 
 
+/* The projection can hand back a NaN or an endless value when the window
+   has no size yet or the angles are not finite. The bit test survives a
+   fast-math build, unlike isfinite(). */
+static int hud_float_finite(float v) {
+        union { float f; unsigned int u; } bits;
+        bits.f = v;
+        return (bits.u & 0x7F800000u) != 0x7F800000u;
+}
+
 static int hud_project_aim(float yaw, float pitch, float* sx, float* sy) {
+        if(!sx || !sy)
+                return 0;
+        if(settings.window_width <= 0 || settings.window_height <= 0)
+                return 0;
+        if(!hud_float_finite(yaw) || !hud_float_finite(pitch))
+                return 0;
+
         float cx, cy, cz, ax, ay, az;
         camera_vector_from_angles(camera_rot_x, camera_rot_y, &cx, &cy, &cz);
         camera_vector_from_angles(yaw, pitch, &ax, &ay, &az);
@@ -1597,10 +1637,12 @@ static int hud_project_aim(float yaw, float pitch, float* sx, float* sy) {
         vec4 clip = {ax, ay, az, 1.0F};
         vec4 out;
         glmc_mat4_mulv(mvp, clip, out);
-        if(fabsf(out[3]) < 0.0001F)
+        if(!hud_float_finite(out[3]) || fabsf(out[3]) < 0.0001F)
                 return 0;
         float ndc_x = out[0] / out[3];
         float ndc_y = out[1] / out[3];
+        if(!hud_float_finite(ndc_x) || !hud_float_finite(ndc_y))
+                return 0;
         *sx = (ndc_x * 0.5F + 0.5F) * (float)settings.window_width;
         *sy = (ndc_y * 0.5F + 0.5F) * (float)settings.window_height;
         return *sx > -128.0F && *sx < settings.window_width + 128.0F
@@ -2708,6 +2750,22 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         if(network_map_transfer || daytime_weather_awaiting_sky()) {
                 if(ctx)
                         hud_common_render(ctx);
+                /* REMARK - THE LOADING SCREEN'S OWN BACKDROP (read this
+                   before changing it):
+                   The wash below is the loading screen's OWN, it is drawn
+                   after the menu backdrop, and it is drawn ALWAYS. The
+                   loading screen is in-game as well, so it wears the
+                   in-game wash and never the menu background image - the
+                   random picture from png/bg that the server list wears.
+                   It used to take the wash from hud_common_render() behind
+                   a `network_connected` test, so a map transfer that raced
+                   a disconnect (or a join that was cancelled with Escape)
+                   put the server list's picture back behind the loading
+                   bar, and the map load looked like the server list was
+                   still up behind it. DO NOT make this conditional, DO NOT
+                   drop it, and DO NOT let the loading screen fall through
+                   to the menu background image. */
+                hud_ingame_backdrop();
                 glColor3ub(255, 255, 255);
 
                 texture_draw(&texture_splash_icon,
@@ -2795,7 +2853,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                 g = team.green / 255.F;
                                 b = team.blue / 255.F;
 
-                                char score_str[16];
+                                char score_str[32] = {0};
                                 glColor3ub(team.red, team.green, team.blue);
 
                                 switch(gamestate.gamemode_type) {
@@ -2813,7 +2871,14 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                                 snprintf(score_str, sizeof(score_str), "%i-%i", t, gamestate.gamemode.tc.territory_count);
                                                 break;
                                         }
+                                        default:
+                                                /* A mode this client does not know has no score
+                                                   to show, and the string must never be read
+                                                   uninitialised. */
+                                                break;
                                 }
+                                if(!score_str[0])
+                                        continue;
 
                                 float score_width = font_length(16.F, score_str);
                                 float box_width = score_width + 20.F;
@@ -2908,7 +2973,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                         b = 0.1F;
                                 }
 
-                                char score_str[16];
+                                char score_str[32] = {0};
 
                                 if(i != 2) {
                                         switch(gamestate.gamemode_type) {
@@ -2926,6 +2991,10 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                                         snprintf(score_str, sizeof(score_str), "%i-%i", t, gamestate.gamemode.tc.territory_count);
                                                         break;
                                                 }
+                                                default:
+                                                        /* An unknown mode has no score to show, and
+                                                           the string must never be read uninitialised. */
+                                                        break;
                                         }
                                 }
 
@@ -2951,7 +3020,10 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                         SCOREBOARD_HEADER_HEIGHT, SCOREBOARD_TEXT_HEIGHT);
                                 if(i != 2) {
                                         char header_str[64];
-                                        snprintf(header_str, sizeof(header_str), "%s (%s)", team.name, score_str);
+                                        if(score_str[0])
+                                                snprintf(header_str, sizeof(header_str), "%s (%s)", team.name, score_str);
+                                        else
+                                                snprintf(header_str, sizeof(header_str), "%s", team.name);
                                         font_centered(x_offset + 150.0F, header_text_y,
                                                       SCOREBOARD_TEXT_HEIGHT, header_str);
                                 } else {
@@ -3940,17 +4012,18 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
 
                 if(hit.type == CAMERA_HITTYPE_PLAYER
                    && player_intersection_type >= 0 && player_intersection_type < 4
+                   && player_intersection_player >= 0 && player_intersection_player < PLAYERS_MAX
                    && (players[local_player_id].team == TEAM_SPECTATOR
                            || players[player_intersection_player].team == players[local_player_id].team)) {
                         font_select(FONT_FIXEDSYS);
                         char* th[4] = {"torso", "head", "arms", "legs"};
-                        char str[32];
+                        char str[64];
                         switch(players[player_intersection_player].team) {
                                 case TEAM_1: glColor3ub(gamestate.team_1.red, gamestate.team_1.green, gamestate.team_1.blue); break;
                                 case TEAM_2: glColor3ub(gamestate.team_2.red, gamestate.team_2.green, gamestate.team_2.blue); break;
                                 default: glColor3f(1.0F, 1.0F, 1.0F);
                         }
-                        sprintf(str, "%s's %s", players[player_intersection_player].name, th[player_intersection_type]);
+                        snprintf(str, sizeof(str), "%s's %s", players[player_intersection_player].name, th[player_intersection_type]);
                         font_centered(settings.window_width / 2.0F, settings.window_height * 0.2F, 16.0F, str);
                 }
 
@@ -5659,9 +5732,54 @@ static int serverlist_checked_for_updates = 0;
 static int serverlist_con_established;
 static pthread_mutex_t serverlist_lock;
 
+/* REMARK - THE SERVER LIST'S REQUEST LIFECYCLE (read this before changing
+   it):
+   The server list owns exactly one request, and it is released exactly
+   once. The two hands below are the only ones that may touch
+   request_serverlist: the stop hand releases the request AND clears the
+   pointer before anything else can release it again, so a request can
+   never be freed twice.
+
+   The old code did not do this. A failed fetch released the request and
+   then called hud_serverlist_init(), which released it a second time - a
+   double free - and tore the whole screen down: the connection, the
+   pings, the news strip and the list itself (hud_serverlist_init sets
+   server_count to zero). Every failed fetch therefore blanked the list
+   and kicked the client off the server, and the list flickered between
+   "Fetching servers..." and its rows. A failed fetch now only starts the
+   request again; the screen is left alone. */
+static void hud_serverlist_request_stop(void) {
+        if(!request_serverlist)
+                return;
+        http_release(request_serverlist);
+        request_serverlist = NULL;
+}
+
+static void hud_serverlist_request_start(void) {
+        const char* url = serverlist_source == 0 ? "http://services.buildandshoot.com/serverlist.json" : "http://checkpoint.aos.coffee/serverlist.json";
+        /* This screen doubles as its own refresh: the request that is
+           still running is given up before a new one starts, or every
+           visit would leak a request and its thread. */
+        hud_serverlist_request_stop();
+        request_serverlist = http_get(url, NULL);
+}
+
 static void hud_serverlist_copy_field(char* dst, size_t size, const JSON_Object* object, const char* key) {
         const char* value = json_object_get_string(object, key);
         snprintf(dst, size, "%s", value ? value : "");
+}
+
+/* The player counts arrive as JSON numbers. A hostile or broken server
+   can send a negative, fractional or endless value, and turning one of
+   those into an int is undefined. The value is checked and clamped
+   first, so the list only ever holds a number a server can have. */
+static int hud_serverlist_count(const JSON_Object* object, const char* key) {
+        double value = json_object_get_number(object, key);
+        if(!isfinite(value) || value <= 0.0)
+                return 0;
+        if(value >= 100000.0)
+                return 100000;
+        return (int)value;
 }
 
 /* Two-step server selection for touch: a first tap on a row only highlights it
@@ -5723,6 +5841,9 @@ static void hud_serverlist_clear_news(void) {
 
 static pthread_t serverlist_news_thread;
 static int serverlist_news_fetch_started = 0;
+/* Set by the fetch thread when a book or a picture has landed. The
+   render pass takes the flag with an exchange, so an arrival that
+   happens while the strip is being rebuilt is not lost. */
 static volatile int serverlist_news_fresh = 0;
 
 /* Where the book is fetched from: the book itself names its home. The
@@ -5772,7 +5893,7 @@ static void hud_serverlist_news_fetch_pictures(const char* base, const httpclien
                 httpclient_response_init(&res);
                 if(httpclient_download(url, path, opts, &res, err, sizeof(err)) == 0) {
                         /* the new picture has landed: the strip swaps to it */
-                        serverlist_news_fresh = 1;
+                        __atomic_store_n(&serverlist_news_fresh, 1, __ATOMIC_RELEASE);
                 } else {
                         log_warn("news fetch: picture %s did not arrive: %s", image, err);
                 }
@@ -5814,7 +5935,7 @@ static void* hud_serverlist_news_fetch(void* arg) {
                    from there, and the next launch fetches from there */
                 hud_serverlist_news_base(base, sizeof(base));
                 hud_serverlist_news_fetch_pictures(base, &opts);
-                serverlist_news_fresh = 1;
+                __atomic_store_n(&serverlist_news_fresh, 1, __ATOMIC_RELEASE);
         } else {
                 log_warn("news fetch: the fresh book did not arrive: %s", err);
         }
@@ -5900,7 +6021,7 @@ static void hud_serverlist_load_news(void) {
 }
 
 void hud_deinit(void) {
-        if(request_serverlist) http_release(request_serverlist);
+        hud_serverlist_request_stop();
 #ifdef JENKINS_BUILD
         if(request_version) http_release(request_version);
 #endif
@@ -5938,10 +6059,7 @@ void hud_process_aimtrainer_request(void) {
                 return;
         }
         ping_stop();
-        if(request_serverlist) {
-                http_release(request_serverlist);
-                request_serverlist = NULL;
-        }
+        hud_serverlist_request_stop();
         chat_clear(0);
         show_exit = 0;
         screen_current = SCREEN_NONE;
@@ -5966,11 +6084,14 @@ static void hud_serverlist_init() {
         server_count = 0;
         serverlist_selected[0] = '\0';
         serverlist_join_pending = false;
-        const char* url = serverlist_source == 0 ? "http://services.buildandshoot.com/serverlist.json" : "http://checkpoint.aos.coffee/serverlist.json";
-        request_serverlist = http_get(url, NULL);
+        hud_serverlist_request_start();
 #ifdef JENKINS_BUILD
         if (!serverlist_checked_for_updates) {
                 serverlist_is_outdated = 0;
+                if(request_version) {
+                        http_release(request_version);
+                        request_version = NULL;
+                }
 #if defined(__amd64__) || defined(__x86_64__)
                 request_version = http_get("http://butter.penguins.win/api/version/", NULL);
 #elif defined(__i386__)
@@ -6031,14 +6152,16 @@ static int hud_serverlist_sort(const void* a, const void* b) {
                 return 1;
         }
 
-        if(abs(aa->current - bb->current) == 0) {
-                if(abs(aa->ping - bb->ping) == 0)
-                        return strcmp(aa->name, bb->name);
-                else
-                        return aa->ping - bb->ping;
-        }
+        /* The comparisons are relational. Subtracting the values could
+           overflow for an extreme count, and a comparator that overflows
+           breaks the contract qsort expects of it. */
+        if(aa->current != bb->current)
+                return bb->current > aa->current ? -1 : 1;
 
-        return bb->current - aa->current;
+        if(aa->ping != bb->ping)
+                return aa->ping > bb->ping ? 1 : -1;
+
+        return strcmp(aa->name, bb->name);
 }
 
 static int hud_serverlist_sort_players(const void* a, const void* b) {
@@ -6048,7 +6171,9 @@ static int hud_serverlist_sort_players(const void* a, const void* b) {
         int cp = compare_pinned(a, b);
         if(cp) return cp;
 
-        return bb->current - aa->current;
+        if(aa->current != bb->current)
+                return bb->current > aa->current ? -1 : 1;
+        return 0;
 }
 
 static int hud_serverlist_sort_name(const void* a, const void* b) {
@@ -6088,7 +6213,9 @@ static int hud_serverlist_sort_ping(const void* a, const void* b) {
         int cp = compare_pinned(a, b);
         if(cp) return cp;
 
-        return aa->ping - bb->ping;
+        if(aa->ping != bb->ping)
+                return aa->ping > bb->ping ? 1 : -1;
+        return 0;
 }
 
 static void hud_serverlist_pingupdate(void* e, float time_delta, char* aos) {
@@ -6136,9 +6263,12 @@ static void pinned_load() {
         char* end = (char*)data + sz;
         while(p < end && pinned_count < MAX_PINNED) {
                 char* nl = strchr(p, '\n');
-                int len = nl ? (nl - p) : (end - p);
-                if(len > 0 && len < (int)sizeof(pinned_identifiers[0])) {
-                        memcpy(pinned_identifiers[pinned_count], p, len);
+                ptrdiff_t len = nl ? (nl - p) : (end - p);
+                /* A file written on another system ends its lines with a
+                   carriage return: it is not part of the name. */
+                if(len > 0 && p[len - 1] == '\r') len--;
+                if(len > 0 && len < (ptrdiff_t)sizeof(pinned_identifiers[0])) {
+                        memcpy(pinned_identifiers[pinned_count], p, (size_t)len);
                         pinned_identifiers[pinned_count][len] = 0;
                         pinned_count++;
                 }
@@ -6171,6 +6301,10 @@ static void pinned_toggle(const char* identifier) {
                 pinned_count--;
         } else if(pinned_count < MAX_PINNED) {
                 strncpy(pinned_identifiers[pinned_count], identifier, sizeof(pinned_identifiers[0]) - 1);
+                /* strncpy does not end the string when the source is
+                   longer than the count: the terminator is written by
+                   hand so the entry is always a proper string. */
+                pinned_identifiers[pinned_count][sizeof(pinned_identifiers[0]) - 1] = '\0';
                 pinned_count++;
         }
         pinned_save();
@@ -6194,7 +6328,11 @@ static void server_c(char* address, char* name, int slots) {
                         free(data);
                         return;
                 }
-                map_vxl_load(data, map_size);
+                if(!map_vxl_load(data, map_size)) {
+                        log_warn("Could not load map file: %s", address);
+                        free(data);
+                        return;
+                }
                 free(data);
                 chunk_rebuild_all();
                 camera_mode = CAMERAMODE_FPS;
@@ -6298,9 +6436,9 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
            handler: return to the in-game hud, clear the exit-menu flag,
            recapture the pointer. Connected-only (nothing to resume from the
            disconnected main menu). NOTE: the sidebar superseded the old top
-           nav bar (hud_common_nav), which is where this button used to live —
-           if that function is ever revived or this sidebar is replaced again,
-           the Resume entry must move with it. */
+           nav bar, which is where this button used to live - that bar has
+           since been removed, so if this sidebar is ever replaced again, the
+           Resume entry must move with it. */
         if(network_connected) {
                 mu_text_color(ctx, 120, 230, 120);
                 if(mu_button(ctx, "Resume")) {
@@ -6402,134 +6540,6 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
         mu_end_panel(ctx);
 }
 
-static void hud_common_nav(mu_Context* ctx, mu_Rect* frame, float scalex, float scaley) {
-        mu_Container* cnt = mu_get_current_container(ctx);
-        cnt->rect = *frame;
-
-        /* Build the right-hand status text FIRST: its width has to take part in
-           the layout computation. Previously the status cell just received
-           whatever space was left over after the fixed-width buttons, so on
-           narrow windows it clipped ("...aying for 2m31s", truncated server
-           counts). */
-        char total_str[128];
-        if(hud_active == &hud_serverlist) {
-                sprintf(total_str, (server_count > 0) ? "%i players on %i servers" : "No servers", player_count, server_count);
-        } else {
-                if(network_connected) {
-                        sprintf(total_str, "Playing for %im%is", (int)window_time() / 60, (int)window_time() % 60);
-                } else {
-                        sprintf(total_str, "KyroSpades %s %s", KYROSPADES_VERSION, BS_VER_INFO);
-                }
-        }
-
-        /* Nav entries in DRAW order. The old code kept the width array and the
-           button calls in two separate, manually synced lists -- and they had
-           drifted apart: when connected, the widths row still contained the
-           width for the hidden "Demos" tab, so "Chat Log" was sized for the
-           label "Demos" and "Disconnect" for the label "Chat Log" (hence both
-           rendering cramped). Build labels and widths from ONE list instead so
-           they cannot disagree again. */
-        const char* labels[8];
-        float mults[8];
-        int n = 0;
-#if defined(OS_IOS)
-        /* iOS has no Escape key, and while a menu is open the in-game HUD (with
-           its Menu button) isn't drawn — so without this there is NO on-screen
-           way back to the game once a menu is opened mid-match. Surface a
-           Resume button as the first nav entry, connected-only (no game to
-           resume from the disconnected main menu). The matching mu_button is
-           drawn first below; keep label list and draw order in sync. */
-        if(network_connected) { labels[n] = "Resume"; mults[n++] = 1.5F; }
-#endif
-        if(!network_connected) { labels[n] = "Servers"; mults[n++] = 1.5F; }
-        labels[n] = "Settings"; mults[n++] = 1.5F;
-        labels[n] = "Controls"; mults[n++] = 1.5F;
-        labels[n] = "Skins"; mults[n++] = 1.5F;
-        if(!network_connected) { labels[n] = "Demos"; mults[n++] = 1.5F; }
-        if(network_connected) { labels[n] = "Chat Log"; mults[n++] = 1.5F; }
-        if(serverlist_is_outdated) { labels[n] = "New updates"; mults[n++] = 1.2F; }
-        labels[n] = network_connected ? "Disconnect" : "Exit"; mults[n++] = 1.5F;
-
-        int raw[8], widths[9];
-        int sum = 0;
-        for(int k = 0; k < n; k++) {
-                raw[k] = ctx->text_width(ctx->style->font, (char*)labels[k], 0);
-                widths[k] = raw[k] * mults[k];
-                sum += widths[k];
-        }
-
-        /* Reserve room for the status text, then check what's actually
-           available in this row. If buttons + status don't fit, compress the
-           buttons' padding (each carries 20-50% slack) down to a 1.05x floor
-           before letting anything clip. Only if even that is not enough does
-           the status text lose width -- i.e. on absurdly small windows. */
-        int status_w = ctx->text_width(ctx->style->font, total_str, 0) + ctx->style->padding * 2;
-        int inner = frame->w - ctx->style->padding * 2 - ctx->style->spacing * (n + 2);
-        if(sum + status_w > inner && sum > 0) {
-                float f = (float)(inner - status_w) / (float)sum;
-                for(int k = 0; k < n; k++) {
-                        int minw = raw[k] * 1.05F;
-                        int scaled = (int)(widths[k] * f);
-                        widths[k] = max(scaled, minw);
-                }
-        }
-
-        widths[n] = -1;
-        mu_layout_row(ctx, n + 1, widths, 0);
-
-#if defined(OS_IOS)
-        /* Resume — mirrors hud_settings_keyboard's Escape handler: drop back to
-           the in-game HUD, clear the exit-menu flag, recapture the pointer.
-           Connected-only so it lines up with the label added above. */
-        if(network_connected) {
-                mu_text_color(ctx, 120, 230, 120);
-                if(mu_button(ctx, "Resume")) {
-                        hud_change(&hud_ingame);
-                        show_exit = 0;
-                        window_mousemode(WINDOW_CURSOR_DISABLED);
-                }
-                mu_text_color_default(ctx);
-        }
-#endif
-
-        if(!network_connected) {
-                hud_nav_button(ctx, &hud_serverlist, "Servers");
-        }
-
-        hud_nav_button(ctx, &hud_settings, "Settings");
-        hud_nav_button(ctx, &hud_controls, "Controls");
-        hud_nav_button(ctx, &hud_skins, "Skins");
-        if(!network_connected)
-                hud_nav_button(ctx, &hud_demolist, "Demos");
-
-        /* Chat Log only makes sense while connected to a server (it's where the
-           messages come from). When disconnected we hide the tab entirely so
-           the layout collapses cleanly. */
-        if(network_connected) {
-                hud_nav_button(ctx, &hud_chatlog, "Chat Log");
-        }
-
-        if(serverlist_is_outdated) {
-                mu_text_color(ctx, 255, 255, 60);
-                if(mu_button(ctx, "New updates")) {
-                        show_update_popup = 1;
-                }
-
-                mu_text_color_default(ctx);
-        }
-
-        mu_text_color(ctx, 255, 60, 60);
-        if(mu_button(ctx, network_connected ? "Disconnect": "Exit")) {
-                if(network_connected)
-                        hud_change(&hud_serverlist);
-                else
-                        exit(0);
-        }
-        mu_text_color_default(ctx);
-
-        mu_button_ex(ctx, total_str, 0, MU_OPT_ALIGNRIGHT | MU_OPT_NOINTERACT);
-}
-
 static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
         hud_common_render(ctx);
 
@@ -6552,9 +6562,11 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_layout_row(ctx, 1, (int[]) {-1}, settings.window_height * 0.3F);
 
                 /* the fetch thread lands the book and then each picture;
-                   the strip rereads the folder the moment one arrives */
-                if(serverlist_news_fresh) {
-                        serverlist_news_fresh = 0;
+                   the strip rereads the folder the moment one arrives.
+                   The flag is taken with an exchange: an arrival that
+                   happens while the strip is being rebuilt must not be
+                   swallowed by the clear. */
+                if(__atomic_exchange_n(&serverlist_news_fresh, 0, __ATOMIC_ACQ_REL)) {
                         hud_serverlist_load_news();
                 }
                 if(serverlist_news_exists && settings.show_news) {
@@ -6925,16 +6937,14 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                                 if(!servers || count > INT_MAX || count > SIZE_MAX / sizeof(struct serverlist_entry)) {
                                         log_warn("Invalid server-list response");
                                         json_value_free(js);
-                                        http_release(request_serverlist);
-                                        request_serverlist = NULL;
+                                        hud_serverlist_request_stop();
                                         break;
                                 }
                                 struct serverlist_entry* entries = count ? calloc(count, sizeof(*entries)) : NULL;
                                 if(count && !entries) {
                                         log_warn("Could not allocate server list");
                                         json_value_free(js);
-                                        http_release(request_serverlist);
-                                        request_serverlist = NULL;
+                                        hud_serverlist_request_stop();
                                         break;
                                 }
 
@@ -6949,8 +6959,8 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                                         JSON_Object* s = json_array_get_object(servers, k);
                                         memset(&serverlist[k], 0, sizeof(struct serverlist_entry));
 
-                                        serverlist[k].current = (int)json_object_get_number(s, "players_current");
-                                        serverlist[k].max = (int)json_object_get_number(s, "players_max");
+                                        serverlist[k].current = hud_serverlist_count(s, "players_current");
+                                        serverlist[k].max = hud_serverlist_count(s, "players_max");
                                         serverlist[k].ping = -1;
 
                                         hud_serverlist_copy_field(serverlist[k].name, sizeof(serverlist[k].name), s, "name");
@@ -6964,7 +6974,13 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                                         if(network_identifier_split(serverlist[k].identifier, ip, &port))
                                                 ping_check(ip, port, serverlist[k].identifier);
 
-                                        player_count += serverlist[k].current;
+                                        /* The sum of every server's players is
+                                           shown in the header: a list of
+                                           extreme counts would wrap it. */
+                                        if(player_count > INT_MAX - serverlist[k].current)
+                                                player_count = INT_MAX;
+                                        else
+                                                player_count += serverlist[k].current;
                                 }
 
                                 for(int k = 0; k < server_count; k++)
@@ -6974,14 +6990,22 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                                         qsort(serverlist, server_count, sizeof(struct serverlist_entry), hud_serverlist_sort);
                                 pthread_mutex_unlock(&serverlist_lock);
 
-                                http_release(request_serverlist);
+                                hud_serverlist_request_stop();
                                 json_value_free(js);
-                                request_serverlist = NULL;
                                 break;
                         }
                         case HTTP_STATUS_FAILED:
-                                http_release(request_serverlist);
-                                hud_serverlist_init();
+                                /* The fetch failed. Only the request is
+                                   started again: the screen is left alone.
+                                   The old code called hud_serverlist_init()
+                                   here, which released the request a second
+                                   time (a double free) and tore the whole
+                                   screen down - the connection, the pings,
+                                   the news strip and the list itself - on
+                                   every failed fetch, which is what made
+                                   the server list flicker. */
+                                hud_serverlist_request_stop();
+                                hud_serverlist_request_start();
                                 break;
                 }
         }
@@ -7042,6 +7066,11 @@ static char towerdefense_roster_path[TOWERDEFENSE_MAX_MAPS][256];
 static char towerdefense_roster_name[TOWERDEFENSE_MAX_MAPS][80];
 static int towerdefense_roster_count = 0;
 static int towerdefense_selected = 0;
+/* The roster is the menu's own, but the embedded server's /va word asks
+   it from the server thread. Every hand that touches the roster takes
+   this lock, so a rescan cannot replace the arrays between the count
+   and the entries the server thread reads. */
+static pthread_mutex_t towerdefense_roster_lock = PTHREAD_MUTEX_INITIALIZER;
 static char towerdefense_root[256] = "";
 static char towerdefense_maps_dir[512] = "";
 static char towerdefense_friend_code[24] = "";
@@ -7061,7 +7090,10 @@ static http_t* towerdefense_coop_request = NULL;
    defers. Both Start and Play only request the join here. */
 static bool towerdefense_join_pending = false;
 /* The join the Join button asks: a fellow's host, not the embedded
-   server - the field's word is the whole address. */
+   server - the field's word is the whole address.  The beta stands the
+   Join button down (it wears the border's grey and answers nothing),
+   so nothing sets this flag yet and the branch that reads it waits for
+   the day the beta ends.  It stays whole and correct meanwhile. */
 static bool towerdefense_join_host = false;
 
 /* The short name of a map file: no folder, no suffix - the spelling the
@@ -7205,9 +7237,12 @@ static void towerdefense_roster_cb(const char* name, void* user) {
 }
 
 static void towerdefense_scan_maps(void) {
+        pthread_mutex_lock(&towerdefense_roster_lock);
         towerdefense_roster_count = 0;
-        if(!towerdefense_maps_dir[0])
+        if(!towerdefense_maps_dir[0]) {
+                pthread_mutex_unlock(&towerdefense_roster_lock);
                 return;
+        }
         file_dir_list(towerdefense_maps_dir, towerdefense_roster_cb, &towerdefense_roster_count);
         /* alphabetical, the order XRspades lists them in */
         for(int i = 1; i < towerdefense_roster_count; i++) {
@@ -7224,6 +7259,7 @@ static void towerdefense_scan_maps(void) {
                 memcpy(towerdefense_roster_path[j + 1], path, sizeof(path));
                 memcpy(towerdefense_roster_name[j + 1], name, sizeof(name));
         }
+        pthread_mutex_unlock(&towerdefense_roster_lock);
 }
 
 static void towerdefense_scan_scores(void) {
@@ -7314,20 +7350,32 @@ static void towerdefense_coop_poll(void) {
    when the course has no other map beside it. Leaving and pressing
    Tower Defense plays the map the selection now names. */
 static const char* towerdefense_map_advance_next(void) {
+        /* The server thread asks this hand. The roster belongs to the
+           menu's thread, so the answer is taken under the roster's lock
+           and copied out: the caller may use the name after the lock is
+           gone. Only the server thread ever asks, so one buffer serves
+           them all. */
+        static char next_name[80];
         const char* hosted = td_server_map_path();
-        int n = towerdefense_roster_count;
+        int n;
         int idx = 0;
         int i;
-        if(n <= 0)
+        pthread_mutex_lock(&towerdefense_roster_lock);
+        n = towerdefense_roster_count;
+        if(n <= 0) {
+                pthread_mutex_unlock(&towerdefense_roster_lock);
                 return NULL;
+        }
         for(i = 0; i < n; ++i) {
                 if(hosted[0] && !strcmp(hosted, towerdefense_roster_path[i])) {
                         idx = (i + 1) % n;
                         break;
                 }
         }
+        snprintf(next_name, sizeof(next_name), "%s", towerdefense_roster_name[idx]);
         towerdefense_selected = idx + 1;
-        return towerdefense_roster_name[idx];
+        pthread_mutex_unlock(&towerdefense_roster_lock);
+        return next_name;
 }
 
 static void hud_towerdefense_init() {
@@ -7338,8 +7386,10 @@ static void hud_towerdefense_init() {
         towerdefense_scan_scores();
         /* the server's /va word asks the roster through this hand */
         td_server_set_map_advance_hook(towerdefense_map_advance_next);
+        pthread_mutex_lock(&towerdefense_roster_lock);
         if(towerdefense_selected > towerdefense_roster_count)
                 towerdefense_selected = 0;
+        pthread_mutex_unlock(&towerdefense_roster_lock);
         if(towerdefense_coop_url && !towerdefense_coop_request) {
                 towerdefense_coop_count = 0;
                 towerdefense_coop_request = http_get(towerdefense_coop_url, NULL);
@@ -7377,9 +7427,23 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_begin_panel(ctx, "Maps");
                 int start_w = ctx->text_width(ctx->style->font, "Start", 0) * 2.0F;
                 mu_layout_row(ctx, 2, (int[]) {-start_w, -1}, 0);
+                /* The roster is read under its lock and copied out: the
+                   server thread may move the selection while the panel
+                   is drawn. */
+                char roster_names[TOWERDEFENSE_MAX_MAPS][80];
+                int roster_count = 0;
+                int roster_selected = 0;
+                pthread_mutex_lock(&towerdefense_roster_lock);
+                roster_count = towerdefense_roster_count;
+                if(roster_count > TOWERDEFENSE_MAX_MAPS)
+                        roster_count = TOWERDEFENSE_MAX_MAPS;
+                for(int i = 0; i < roster_count; i++)
+                        memcpy(roster_names[i], towerdefense_roster_name[i], sizeof(roster_names[0]));
+                roster_selected = towerdefense_selected;
+                pthread_mutex_unlock(&towerdefense_roster_lock);
                 char selected_label[96];
                 snprintf(selected_label, sizeof(selected_label), "Selected: %s",
-                         towerdefense_selected ? towerdefense_roster_name[towerdefense_selected - 1]
+                         roster_selected ? roster_names[roster_selected - 1]
                                                : "Termina Fields");
                 mu_button_ex(ctx, selected_label, 0, MU_OPT_NOINTERACT);
                 /* the one button that plays: it stands beside the selected
@@ -7387,21 +7451,23 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 if(mu_button(ctx, "Start"))
                         towerdefense_join_pending = true;
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
-                for(int i = 0; i <= towerdefense_roster_count; i++) {
-                        const char* name = i ? towerdefense_roster_name[i - 1] : "Termina Fields";
-                        int wave = towerdefense_best_wave(i ? towerdefense_roster_name[i - 1] : "");
+                for(int i = 0; i <= roster_count; i++) {
+                        const char* name = i ? roster_names[i - 1] : "Termina Fields";
+                        int wave = towerdefense_best_wave(i ? roster_names[i - 1] : "");
                         char caption[160];
                         if(wave >= 0)
                                 snprintf(caption, sizeof(caption), "%s   (best wave %d)", name, wave);
                         else
                                 snprintf(caption, sizeof(caption), "%s   - no wave survived yet", name);
-                        if(i == towerdefense_selected) {
+                        if(i == roster_selected) {
                                 mu_Color old_button_bg = ctx->style->colors[MU_COLOR_BUTTON];
                                 ctx->style->colors[MU_COLOR_BUTTON] = ctx->style->colors[MU_COLOR_BORDER];
                                 mu_button_ex(ctx, caption, 0, MU_OPT_NOINTERACT);
                                 ctx->style->colors[MU_COLOR_BUTTON] = old_button_bg;
                         } else if(mu_button(ctx, caption)) {
+                                pthread_mutex_lock(&towerdefense_roster_lock);
                                 towerdefense_selected = i;
+                                pthread_mutex_unlock(&towerdefense_roster_lock);
                         }
                 }
                 mu_end_panel(ctx);
@@ -7483,7 +7549,16 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                            directly - no embedded server to start, no map to
                            pick, the field's whole word is the address. The
                            dotted form is packed into the integer the aos://
-                           link speaks; the integer form rides as it is. */
+                           link speaks; the integer form rides as it is.
+
+                           The beta stands this road down: the friend code
+                           field and the Join beside it wear the border's
+                           grey and answer nothing, so nothing sets the
+                           flag and this branch waits for the day the beta
+                           ends.  It is no accident - it is kept whole and
+                           correct so that switching the road on is a
+                           matter of letting the button speak, not of
+                           writing the join again. */
                         char addr[64];
                         const char* code = towerdefense_friend_code;
                         unsigned a, b, c, d, port;
@@ -7516,17 +7591,33 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                    Every failure says so too now: a join at a dead port used
                    to search for a few seconds and die without a word. */
                 const char* td_map_path = NULL;
-                if(towerdefense_selected > 0 && towerdefense_selected <= towerdefense_roster_count)
-                        td_map_path = towerdefense_roster_path[towerdefense_selected - 1];
-                if(!td_map_path) {
-                        /* the default row: the field the mode was born on */
-                        for(int i = 0; i < towerdefense_roster_count; i++) {
-                                if(!strcmp(towerdefense_roster_name[i], "Termina_FieldsTD")) {
-                                        td_map_path = towerdefense_roster_path[i];
-                                        break;
-                                }
+                /* the pick is copied out of the roster under its lock: the
+                   server thread may move the selection while the menu is
+                   drawn */
+                static char td_picked_map[512];
+                char td_default_name[512] = {0};
+                int td_selected = 0;
+                int td_count = 0;
+                pthread_mutex_lock(&towerdefense_roster_lock);
+                td_selected = towerdefense_selected;
+                td_count = towerdefense_roster_count;
+                if(td_count > TOWERDEFENSE_MAX_MAPS)
+                        td_count = TOWERDEFENSE_MAX_MAPS;
+                if(td_selected > 0 && td_selected <= td_count)
+                        snprintf(td_picked_map, sizeof(td_picked_map), "%s",
+                                 towerdefense_roster_path[td_selected - 1]);
+                for(int i = 0; i < td_count; i++) {
+                        if(!strcmp(towerdefense_roster_name[i], "Termina_FieldsTD")) {
+                                snprintf(td_default_name, sizeof(td_default_name), "%s",
+                                         towerdefense_roster_path[i]);
+                                break;
                         }
                 }
+                pthread_mutex_unlock(&towerdefense_roster_lock);
+                if(td_picked_map[0])
+                        td_map_path = td_picked_map;
+                if(!td_map_path && td_default_name[0])
+                        td_map_path = td_default_name;
                 if(!td_map_path && towerdefense_maps_dir[0]) {
                         static char td_default_map[512];
                         snprintf(td_default_map, sizeof(td_default_map), "%s/Termina_FieldsTD.vxl", towerdefense_maps_dir);
@@ -8415,6 +8506,17 @@ struct hud hud_skins = {
 
 static struct config_key_pair* hud_controls_edit;
 static int macro_edit_index = -1;
+/* The macro text is typed into a text box. The edit is remembered here
+   and written to the config file when the menu is left, so the file is
+   not rewritten on every keystroke. */
+static bool hud_macros_dirty = false;
+
+static void hud_macros_commit(void) {
+        if(!hud_macros_dirty)
+                return;
+        hud_macros_dirty = false;
+        config_save();
+}
 
 static void hud_controls_init() {
         hud_controls_edit = NULL;
@@ -8526,7 +8628,8 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
                         int bw = ctx->text_width(ctx->style->font, "Yes", 0) * 1.6F;
                         mu_layout_row(ctx, 2, (int[]) {-bw, -1}, 0);
                         if(mu_button(ctx, "Yes")) {
-                                remove(demo_files[demo_delete_index]);
+                                if(remove(demo_files[demo_delete_index]) != 0)
+                                        log_warn("Could not delete the demo %s", demo_files[demo_delete_index]);
                                 demo_delete_index = -1;
                                 hud_demolist_init();
                         }
@@ -8553,20 +8656,44 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
                         if(mu_button(ctx, "Rename") || (res & MU_RES_SUBMIT)) {
                                 const char* slash = strrchr(demo_files[demo_rename_index], '/');
                                 char new_path[512];
+                                new_path[0] = 0;
+                                bool path_ok = true;
                                 if(slash) {
-                                        int dir_len = slash - demo_files[demo_rename_index];
-                                        memcpy(new_path, demo_files[demo_rename_index], dir_len);
-                                        new_path[dir_len] = '/';
-                                        new_path[dir_len + 1] = 0;
-                                } else {
-                                        new_path[0] = 0;
+                                        size_t dir_len = (size_t)(slash - demo_files[demo_rename_index]);
+                                        if(dir_len >= sizeof(new_path) - 2) {
+                                                log_warn("The demo's path is too long to rename");
+                                                path_ok = false;
+                                        } else {
+                                                memcpy(new_path, demo_files[demo_rename_index], dir_len);
+                                                new_path[dir_len] = '/';
+                                                new_path[dir_len + 1] = 0;
+                                        }
                                 }
+                                /* The new name is a name, not a path: a name
+                                   with a separator or a parent reference would
+                                   move the file out of the demos folder. */
+                                bool bad_name = !demo_rename_buf[0]
+                                        || strchr(demo_rename_buf, '/') != NULL
+                                        || strchr(demo_rename_buf, '\\') != NULL
+                                        || !strcmp(demo_rename_buf, ".")
+                                        || !strcmp(demo_rename_buf, "..");
                                 char* ext = strrchr(demo_rename_buf, '.');
-                                if(!ext || strcmp(ext, ".demo") != 0) {
-                                        strncat(demo_rename_buf, ".demo", sizeof(demo_rename_buf) - strlen(demo_rename_buf) - 1);
+                                if(!bad_name && (!ext || strcmp(ext, ".demo") != 0)) {
+                                        size_t room = sizeof(demo_rename_buf) - strlen(demo_rename_buf) - 1;
+                                        if(room >= strlen(".demo"))
+                                                strncat(demo_rename_buf, ".demo", room);
                                 }
-                                strncat(new_path, demo_rename_buf, sizeof(new_path) - strlen(new_path) - 1);
-                                rename(demo_files[demo_rename_index], new_path);
+                                if(!path_ok) {
+                                        /* the path was already refused */
+                                } else if(bad_name) {
+                                        log_warn("That is not a usable demo name");
+                                } else if(strlen(new_path) + strlen(demo_rename_buf) >= sizeof(new_path)) {
+                                        log_warn("The new name is too long");
+                                } else {
+                                        strncat(new_path, demo_rename_buf, sizeof(new_path) - strlen(new_path) - 1);
+                                        if(rename(demo_files[demo_rename_index], new_path) != 0)
+                                                log_warn("Could not rename the demo to %s", new_path);
+                                }
                                 demo_rename_index = -1;
                                 hud_demolist_init();
                         }
@@ -8787,7 +8914,11 @@ static void hud_macros_render(mu_Context* ctx, float scalex, float scaley) {
                                 strcpy(key_label, "Unbound");
                         }
                         mu_layout_row(ctx, 3, (int[]) {col1_w, key_w, del_w}, 0);
-                        hud_textbox(ctx, m->text, sizeof(m->text), 0);
+                        int text_res = hud_textbox(ctx, m->text, sizeof(m->text), 0);
+                        /* The typed text belongs to the config file: it is
+                           written when the menu is left. */
+                        if(text_res & MU_RES_CHANGE)
+                                hud_macros_dirty = true;
                         if(macro_edit_index == k) {
                                 mu_text_color(ctx, 255, 0, 0);
                                 mu_button_ex(ctx, "...", 0, MU_OPT_NOINTERACT);
@@ -8966,7 +9097,13 @@ static void hud_replay_render(mu_Context* ctx, float scalex, float scaley) {
 
                 mu_label(ctx, "Duration (s):");
                 if(!recorder_is_buffer_active()) {
+                        int old_duration = settings.replay_duration;
                         int_slider(ctx, &settings.replay_duration, 10, 120);
+                        /* The length belongs to the config file: without
+                           this the slider would be forgotten on the next
+                           launch. */
+                        if(settings.replay_duration != old_duration)
+                                config_save();
                 } else {
                         char dur_str[16];
                         snprintf(dur_str, sizeof(dur_str), "%d", settings.replay_duration);

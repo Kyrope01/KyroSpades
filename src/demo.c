@@ -629,7 +629,10 @@ static int demo_reset_world(float time) {
     struct DemoMapSnapshot* m = demo_map_for_time(time);
     if (!m) return 0;
 
-    map_vxl_load(m->data, m->size);
+    if(!map_vxl_load(m->data, m->size)) {
+        log_warn("Could not restore the map for the seek");
+        return 0;
+    }
     chunk_rebuild_all();
     player_init();
     teamplay_reset_connection();

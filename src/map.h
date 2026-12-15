@@ -66,12 +66,16 @@ void map_vxl_setgeom(int x, int y, int z, unsigned int t, unsigned int* map);
 void map_vxl_setcolor(int x, int y, int z, unsigned int t, unsigned int* map);
 int map_dirt_color(int x, int y, int z);
 int map_placedblock_color(int color);
-void map_vxl_load(void* v, size_t size);
+bool map_vxl_load(void* v, size_t size);
 bool map_load_aimtrainer(void);
+/* Bumped every time the map itself is replaced. Code that keeps
+   client-painted cells of its own can tell whether the world it painted
+   them into is still the one on screen. */
+unsigned map_generation(void);
 void map_collapsing_render(void);
 void map_collapsing_update(float dt);
 int map_height_at(int x, int z);
-void map_save_file(const char* filename);
+bool map_save_file(const char* filename);
 void map_copy_blocks(struct libvxl_chunk_copy* copy, size_t x, size_t y);
 int map_total_blocks(void);
 float map_sun_shadow(int x, int y, int z, int steps);

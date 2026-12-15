@@ -42,6 +42,7 @@ assert 'int offerable = updater_release_offerable;' in run_update
 assert 'if(!known || !offerable || !release.download_url[0])' in run_update
 
 parts = [
+    extract('static char updater_ascii_lower'),
     extract('static int updater_contains_ci'),
     extract('static int updater_equals_ci'),
     extract('static void updater_set_state'),

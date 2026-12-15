@@ -67,6 +67,7 @@ for declaration in (
 parts = [
     extract(source, 'static long updater_days_from_civil'),
     extract(source, 'long updater_parse_timestamp'),
+    extract(source, 'static char updater_ascii_lower'),
     extract(source, 'static int updater_contains_ci'),
     extract(source, 'static int updater_equals_ci'),
     extract(source, 'static int updater_ends_with_ci'),
@@ -432,6 +433,7 @@ try:
     exe = path.with_suffix('.bin')
     subprocess.run(['gcc', '-std=gnu99', '-O1', '-Wall', '-pthread', '-o', str(exe), str(path),
                     str(root / 'src' / 'httpclient.c'),
+                    str(root / 'src' / 'log.c'),
                     '-I' + str(root / 'src'),
                     '-I' + str(root / 'deps' / 'mbedtls' / 'include'),
                     '-L' + str(root / 'build' / 'src' / 'mbedtls' / 'library'),

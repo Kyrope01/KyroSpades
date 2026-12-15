@@ -54,6 +54,9 @@ int map_size_z = 512;
 static struct libvxl_map map;
 static pthread_rwlock_t map_lock;
 static int total_blocks_cache = -1;
+/* Bumped whenever the map itself is replaced, so client-painted cells of
+   their own can tell whether the world they painted into is still up. */
+static unsigned map_generation_counter = 0;
 
 float fog_color[4] = {0.5F, 0.9098F, 1.0F, 1.0F};
 float sun_dir[3] = {-0.5F, 0.8F, -0.3F};
@@ -81,6 +84,28 @@ struct tesselator map_damaged_tesselator;
 /* Guards map_damaged_voxels: written by network/player threads, read and
    removed from by the render thread. */
 static pthread_mutex_t map_damaged_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* The overlay's own work list. The damaged cells are copied out under the
+   damage lock and drawn outside it: the overlay probes the map (which takes
+   the map's own lock) and builds its geometry, and neither belongs inside
+   the damage table's critical section. Holding the damage lock across both
+   nests two locks in a fixed order and keeps every other thread that wants
+   to record a hit waiting for a whole frame's worth of geometry. */
+struct damaged_voxel_entry {
+        uint32_t pos;
+        int damage;
+        float timer;
+        bool expired;
+};
+
+static struct damaged_voxel_entry* damaged_voxel_snapshot = NULL;
+static size_t damaged_voxel_snapshot_n = 0;
+static size_t damaged_voxel_snapshot_cap = 0;
+/* Keyed by the cell's packed position, valued by the index into the
+   snapshot above. Lets the removal pass find a cell's snapshot again
+   without a linear scan. */
+static HashTable damaged_voxel_snapshot_map;
+static int damaged_voxel_snapshot_ready = 0;
 
 int map_object_visible(float x, float y, float z) {
         return !(x <= 0.0F && z <= 0.0F);
@@ -147,37 +172,59 @@ static unsigned int damaged_voxel_tint(int damage) {
         return alpha << 24;
 }
 
-static bool damaged_voxel_update(void* key, void* value, void* user) {
+/* One damaged cell, copied out of the table. */
+static bool damaged_voxel_collect(void* key, void* value, void* user) {
         uint32_t pos = *(uint32_t*)key;
-        struct damaged_voxel* voxel = (struct damaged_voxel*)value;
-        struct tesselator* tess = (struct tesselator*)user;
-        int x = pos_keyx(pos);
-        int y = pos_keyy(pos);
-        int z = pos_keyz(pos);
+        const struct damaged_voxel* voxel = (struct damaged_voxel*)value;
+        (void)user;
 
-        /* Match chunk meshing: submerged blocks have no static terrain to tint,
-           but damage on a floor below a solid, dry water-level block remains. */
-        if(window_time() - voxel->timer > 10.0F || map_isair(x, y, z)
-           || (water_surface_enabled() && (float)y < WATER_LEVEL
-               && map_isair(x, (int)WATER_LEVEL, z)))
-                return true;
+        if(damaged_voxel_snapshot_n == damaged_voxel_snapshot_cap) {
+                const size_t cap = damaged_voxel_snapshot_cap
+                                   ? damaged_voxel_snapshot_cap * 2 : 64;
+                struct damaged_voxel_entry* grown =
+                        realloc(damaged_voxel_snapshot, cap * sizeof(*grown));
+                if(!grown)
+                        return true; /* the cell is simply not drawn this frame */
+                damaged_voxel_snapshot = grown;
+                damaged_voxel_snapshot_cap = cap;
+        }
 
-        /* Terrain chunks wrap around the map near its X/Z seams. Draw the
-           damage overlay on the same nearest copy, otherwise the tint vanishes
-           while the wrapped terrain remains visible. */
-        int draw_x = map_nearest_wrapped_coordinate(x, camera_x, map_size_x);
-        int draw_z = map_nearest_wrapped_coordinate(z, camera_z, map_size_z);
+        const size_t index = damaged_voxel_snapshot_n;
+        damaged_voxel_snapshot[index].pos = pos;
+        damaged_voxel_snapshot[index].damage = voxel->damage;
+        damaged_voxel_snapshot[index].timer = voxel->timer;
+        damaged_voxel_snapshot[index].expired = false;
+        damaged_voxel_snapshot_n++;
 
-        tesselator_set_color(tess, damaged_voxel_tint(voxel->damage));
+        {
+                uint32_t stored = (uint32_t)index;
+                if(ht_insert(&damaged_voxel_snapshot_map, &pos, &stored)
+                   != HT_INSERTED) {
+                        /* the cell cannot be found again later, so it is
+                           never removed by the pass below */
+                        damaged_voxel_snapshot[index].expired = false;
+                }
+        }
+        return true;
+}
 
-        tesselator_addi_cube_face(tess, CUBE_FACE_Z_N, draw_x, y, draw_z);
-        tesselator_addi_cube_face(tess, CUBE_FACE_Z_P, draw_x, y, draw_z);
-        tesselator_addi_cube_face(tess, CUBE_FACE_X_N, draw_x, y, draw_z);
-        tesselator_addi_cube_face(tess, CUBE_FACE_X_P, draw_x, y, draw_z);
-        tesselator_addi_cube_face(tess, CUBE_FACE_Y_P, draw_x, y, draw_z);
-        tesselator_addi_cube_face(tess, CUBE_FACE_Y_N, draw_x, y, draw_z);
-
-        return false;
+/* A cell leaves the table when its tint has faded or the block it marked
+   is gone. The check that made that decision was made outside the lock,
+   so the cell's own clock is read again here: a cell hit again since the
+   snapshot keeps its fresh damage. */
+static bool damaged_voxel_should_remove(void* key, void* value, void* user) {
+        uint32_t pos = *(uint32_t*)key;
+        const struct damaged_voxel* voxel = (struct damaged_voxel*)value;
+        const HashTable* snapshot = (const HashTable*)user;
+        uint32_t* index_ptr = (uint32_t*)ht_const_lookup(snapshot, &pos);
+        if(!index_ptr)
+                return false; /* a cell added since the snapshot: leave it be */
+        const struct damaged_voxel_entry* entry = &damaged_voxel_snapshot[*index_ptr];
+        if(!entry->expired)
+                return false;
+        if(voxel->timer != entry->timer)
+                return false; /* hit again since the snapshot: the damage is fresh */
+        return true;
 }
 
 void map_damaged_voxels_render() {
@@ -196,8 +243,50 @@ void map_damaged_voxels_render() {
 
         tesselator_clear(&map_damaged_tesselator);
 
+        /* the snapshot: taken under the damage lock, drawn outside it */
         pthread_mutex_lock(&map_damaged_lock);
-        ht_iterate_remove(&map_damaged_voxels, &map_damaged_tesselator, damaged_voxel_update);
+        damaged_voxel_snapshot_n = 0;
+        ht_clear(&damaged_voxel_snapshot_map);
+        ht_iterate(&map_damaged_voxels, NULL, damaged_voxel_collect);
+        pthread_mutex_unlock(&map_damaged_lock);
+
+        const float now = window_time();
+        for(size_t k = 0; k < damaged_voxel_snapshot_n; k++) {
+                struct damaged_voxel_entry* entry = &damaged_voxel_snapshot[k];
+                const int x = pos_keyx(entry->pos);
+                const int y = pos_keyy(entry->pos);
+                const int z = pos_keyz(entry->pos);
+
+                /* Match chunk meshing: submerged blocks have no static terrain to tint,
+                   but damage on a floor below a solid, dry water-level block remains. */
+                if(now - entry->timer > 10.0F || map_isair(x, y, z)
+                   || (water_surface_enabled() && (float)y < WATER_LEVEL
+                       && map_isair(x, (int)WATER_LEVEL, z))) {
+                        entry->expired = true;
+                        continue;
+                }
+
+                /* Terrain chunks wrap around the map near its X/Z seams. Draw the
+                   damage overlay on the same nearest copy, otherwise the tint vanishes
+                   while the wrapped terrain remains visible. */
+                const int draw_x = map_nearest_wrapped_coordinate(x, camera_x, map_size_x);
+                const int draw_z = map_nearest_wrapped_coordinate(z, camera_z, map_size_z);
+
+                tesselator_set_color(&map_damaged_tesselator,
+                                     damaged_voxel_tint(entry->damage));
+
+                tesselator_addi_cube_face(&map_damaged_tesselator, CUBE_FACE_Z_N, draw_x, y, draw_z);
+                tesselator_addi_cube_face(&map_damaged_tesselator, CUBE_FACE_Z_P, draw_x, y, draw_z);
+                tesselator_addi_cube_face(&map_damaged_tesselator, CUBE_FACE_X_N, draw_x, y, draw_z);
+                tesselator_addi_cube_face(&map_damaged_tesselator, CUBE_FACE_X_P, draw_x, y, draw_z);
+                tesselator_addi_cube_face(&map_damaged_tesselator, CUBE_FACE_Y_P, draw_x, y, draw_z);
+                tesselator_addi_cube_face(&map_damaged_tesselator, CUBE_FACE_Y_N, draw_x, y, draw_z);
+        }
+
+        /* the cells that faded leave the table, under the lock again */
+        pthread_mutex_lock(&map_damaged_lock);
+        ht_iterate_remove(&map_damaged_voxels, &damaged_voxel_snapshot_map,
+                          damaged_voxel_should_remove);
         pthread_mutex_unlock(&map_damaged_lock);
 
         tesselator_draw(&map_damaged_tesselator, 1);
@@ -211,6 +300,19 @@ void map_damaged_voxels_render() {
 struct map_work_packet {
         int x, y, z;
 };
+
+/* The collapse requests the world hands the worker are bounded. A wide
+   demolition would otherwise hand the worker the same handful of cells
+   over and over - every block that falls asks for all six of its
+   neighbours - and each of those asks is a fresh flood fill of the whole
+   structure. The pending set remembers which cells are already waiting,
+   so the same flood fill is never asked for twice, and its size caps how
+   much work a single demolition may pile up. */
+#define MAP_COLLAPSE_PENDING_MAX 512
+
+static pthread_mutex_t map_work_pending_lock = PTHREAD_MUTEX_INITIALIZER;
+static HashTable map_work_pending;
+static int map_work_pending_ready = 0;
 
 struct channel map_work_queue;
 struct channel map_result_queue;
@@ -545,20 +647,51 @@ void map_collapsing_update(float dt) {
         entitysys_iterate(&map_collapsing_structures, &dt, falling_blocks_update);
 }
 
+/* Ask the worker to look at a cell. The cell is remembered until the
+   worker has finished with it, so the same flood fill is never asked for
+   twice, and the pile of waiting cells is capped: a demolition may not
+   hand the worker an unbounded amount of work. */
+static void map_collapse_request(int x, int y, int z) {
+        uint32_t key = pos_key(x, y, z);
+        bool accepted = false;
+
+        pthread_mutex_lock(&map_work_pending_lock);
+        if(map_work_pending_ready && map_work_pending.size < MAP_COLLAPSE_PENDING_MAX
+           && !ht_contains(&map_work_pending, &key)) {
+                uint32_t stored = key;
+                if(ht_insert(&map_work_pending, &key, &stored) == HT_INSERTED)
+                        accepted = true;
+        }
+        pthread_mutex_unlock(&map_work_pending_lock);
+
+        if(!accepted)
+                return;
+        channel_put(&map_work_queue, &(struct map_work_packet) {.x = x, .y = y, .z = z});
+}
+
+/* The worker is done with a cell: it may be asked about again. */
+static void map_collapse_done(int x, int y, int z) {
+        uint32_t key = pos_key(x, y, z);
+        pthread_mutex_lock(&map_work_pending_lock);
+        if(map_work_pending_ready)
+                ht_erase(&map_work_pending, &key);
+        pthread_mutex_unlock(&map_work_pending_lock);
+}
+
 void map_update_physics(int x, int y, int z) {
         if(!map_worker_started) return;
         if(x + 1 < map_size_x && !map_isair(x + 1, y, z))
-                channel_put(&map_work_queue, &(struct map_work_packet) {.x = x + 1, .y = y, .z = z});
+                map_collapse_request(x + 1, y, z);
         if(x >= 1 && !map_isair(x - 1, y, z))
-                channel_put(&map_work_queue, &(struct map_work_packet) {.x = x - 1, .y = y, .z = z});
+                map_collapse_request(x - 1, y, z);
         if(z + 1 < map_size_z && !map_isair(x, y, z + 1))
-                channel_put(&map_work_queue, &(struct map_work_packet) {.x = x, .y = y, .z = z + 1});
+                map_collapse_request(x, y, z + 1);
         if(z >= 1 && !map_isair(x, y, z - 1))
-                channel_put(&map_work_queue, &(struct map_work_packet) {.x = x, .y = y, .z = z - 1});
+                map_collapse_request(x, y, z - 1);
         if(y >= 3 && !map_isair(x, y - 1, z)) // don't check ground layers
-                channel_put(&map_work_queue, &(struct map_work_packet) {.x = x, .y = y - 1, .z = z});
+                map_collapse_request(x, y - 1, z);
         if(y + 1 < map_size_y && !map_isair(x, y + 1, z))
-                channel_put(&map_work_queue, &(struct map_work_packet) {.x = x, .y = y + 1, .z = z});
+                map_collapse_request(x, y + 1, z);
 }
 
 // see this for details: https://github.com/infogulch/pyspades/blob/protocol075/pyspades/vxl_c.cpp#L380
@@ -583,6 +716,7 @@ void* falling_blocks_worker(void* user) {
                 struct map_collapsing collapsing;
                 if(map_update_physics_sub(&collapsing, work.x, work.y, work.z))
                         channel_put(&map_result_queue, &collapsing);
+                map_collapse_done(work.x, work.y, work.z);
         }
 
         return NULL;
@@ -600,6 +734,20 @@ void map_init() {
         ht_setup(&map_damaged_voxels, sizeof(uint32_t), sizeof(struct damaged_voxel), 16);
         map_damaged_voxels.compare = int_cmp;
         map_damaged_voxels.hash = int_hash;
+
+        if(ht_setup(&damaged_voxel_snapshot_map, sizeof(uint32_t), sizeof(uint32_t), 16)
+           == HT_SUCCESS) {
+                damaged_voxel_snapshot_map.compare = int_cmp;
+                damaged_voxel_snapshot_map.hash = int_hash;
+                damaged_voxel_snapshot_ready = 1;
+        }
+
+        if(ht_setup(&map_work_pending, sizeof(uint32_t), sizeof(uint32_t), 64)
+           == HT_SUCCESS) {
+                map_work_pending.compare = int_cmp;
+                map_work_pending.hash = int_hash;
+                map_work_pending_ready = 1;
+        }
 
         entitysys_create(&map_collapsing_structures, sizeof(struct map_collapsing), 32);
 
@@ -629,6 +777,12 @@ void map_stop_worker(void) {
                 pthread_join(map_worker, NULL);
                 map_worker_started = 0;
         }
+        /* the cells that were waiting leave with the worker */
+        pthread_mutex_lock(&map_work_pending_lock);
+        if(map_work_pending_ready) {
+                ht_clear(&map_work_pending);
+        }
+        pthread_mutex_unlock(&map_work_pending_lock);
 }
 
 void map_deinit(void) {
@@ -645,6 +799,18 @@ void map_deinit(void) {
         channel_destroy(&map_result_queue);
         tesselator_free(&map_damaged_tesselator);
         ht_destroy(&map_damaged_voxels);
+        if(damaged_voxel_snapshot_ready) {
+                ht_destroy(&damaged_voxel_snapshot_map);
+                damaged_voxel_snapshot_ready = 0;
+        }
+        free(damaged_voxel_snapshot);
+        damaged_voxel_snapshot = NULL;
+        damaged_voxel_snapshot_n = 0;
+        damaged_voxel_snapshot_cap = 0;
+        if(map_work_pending_ready) {
+                ht_destroy(&map_work_pending);
+                map_work_pending_ready = 0;
+        }
         pthread_rwlock_wrlock(&map_lock);
         libvxl_free(&map);
         pthread_rwlock_unlock(&map_lock);
@@ -876,14 +1042,19 @@ static bool map_replace_vxl(const void* v, size_t size) {
         total_blocks_cache = -1;
         libvxl_free(&map);
         map = next;
+        map_generation_counter++;
         pthread_rwlock_unlock(&map_lock);
         glowing_blocks_clear();
         water_invalidate();
         return true;
 }
 
-void map_vxl_load(void* v, size_t size) {
-        map_replace_vxl(v, size);
+unsigned map_generation(void) {
+        return map_generation_counter;
+}
+
+bool map_vxl_load(void* v, size_t size) {
+        return map_replace_vxl(v, size);
 }
 
 bool map_load_aimtrainer(void) {
@@ -896,10 +1067,13 @@ bool map_load_aimtrainer(void) {
         return loaded;
 }
 
-void map_save_file(const char* filename) {
+bool map_save_file(const char* filename) {
+        if(!filename)
+                return false;
         pthread_rwlock_rdlock(&map_lock);
-        libvxl_writefile(&map, filename);
+        size_t written = libvxl_writefile(&map, filename);
         pthread_rwlock_unlock(&map_lock);
+        return written > 0;
 }
 
 void map_copy_blocks(struct libvxl_chunk_copy* copy, size_t x, size_t y) {
@@ -909,19 +1083,29 @@ void map_copy_blocks(struct libvxl_chunk_copy* copy, size_t x, size_t y) {
 }
 
 int map_total_blocks(void) {
-        if(total_blocks_cache >= 0)
-                return total_blocks_cache;
+        /* The cache is published under the map lock so a concurrent
+           map_set() (which invalidates it under the write lock) cannot
+           be overwritten by a total computed from a pre-edit snapshot. */
+        pthread_rwlock_wrlock(&map_lock);
+        if(total_blocks_cache >= 0) {
+                int cached = total_blocks_cache;
+                pthread_rwlock_unlock(&map_lock);
+                return cached;
+        }
 
-        pthread_rwlock_rdlock(&map_lock);
         size_t bits = (size_t)map.width * map.height * map.depth;
         size_t words = (bits + sizeof(size_t) * 8 - 1) / (sizeof(size_t) * 8);
         int total = 0;
         for(size_t i = 0; i < words; i++) {
-                total += __builtin_popcountl(map.geometry[i]);
+                /* size_t is 64 bits wide on Windows too, so the low and
+                   high halves are counted separately instead of letting
+                   __builtin_popcountl() truncate the word. */
+                uint64_t word = (uint64_t)map.geometry[i];
+                total += __builtin_popcountll(word & 0xFFFFFFFFULL);
+                total += __builtin_popcountll(word >> 32);
         }
-        pthread_rwlock_unlock(&map_lock);
-
         total_blocks_cache = total;
+        pthread_rwlock_unlock(&map_lock);
         return total;
 }
 

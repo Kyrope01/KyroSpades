@@ -7,6 +7,7 @@ model=(root/'src/model.c').read_text(); map_c=(root/'src/map.c').read_text(); pl
 helper=hud[hud.index('static void hud_serverlist_copy_field('):hud.index('\n/* Two-step server selection')]
 check=r'''
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "parson.h"

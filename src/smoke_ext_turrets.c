@@ -227,6 +227,39 @@ static const struct smoke_turret* turret_by_id(uint8_t id) {
    list, so a gun the list stops naming gives its blocks back. */
 static int hidden_cells[SMOKE_MAX][2][3];
 static bool hidden_live[SMOKE_MAX][2];
+/* The map the hidden cells belong to. A map that was replaced carries no
+   pillar of ours, so the old cells must not be given back to it. */
+static unsigned turret_map_generation = 0;
+/* The connection the turrets belong to. A reconnect leaves the old world
+   behind, so the turrets clean up after themselves when the generation
+   moves on. */
+static unsigned turret_connection_generation = 0;
+
+/* Forgets the turret pillars and the shells in flight: a reconnect or a
+   new map leaves the old world behind. The hidden cells are unhidden
+   again, but the pillar's paint is only taken back when the map is still
+   the one the paint went onto - on a new map those coordinates are real
+   terrain, and carving air into them would be a corruption the server
+   never asked for. */
+void smoke_ext_turrets_reset(void) {
+        bool same_map = turret_map_generation == map_generation();
+        for(int id = 0; id < SMOKE_MAX; ++id)
+                for(int j = 0; j < 2; ++j) {
+                        if(!hidden_live[id][j]) continue;
+                        chunk_set_cell_hidden(hidden_cells[id][j][0],
+                                              hidden_cells[id][j][1],
+                                              hidden_cells[id][j][2], false);
+                        if(same_map)
+                                map_set(hidden_cells[id][j][0], hidden_cells[id][j][1],
+                                        hidden_cells[id][j][2], 0xFFFFFFFFu);
+                        hidden_live[id][j] = false;
+                }
+        memset(hidden_cells, 0, sizeof hidden_cells);
+        turret_map_generation = map_generation();
+        /* the shells fly over the old world too */
+        memset(casings, 0, sizeof casings);
+        casings_next = 0;
+}
 
 /* The pillar's own colour by tier, the reference's own greens: the
    mesh hides the cells, but the map's word is what a dig's crumbs and
@@ -285,6 +318,16 @@ static void turret_hidden_sync(void) {
 }
 
 void smoke_ext_turrets_update(float dt) {
+    /* A new connection or a new map leaves the old world behind: the
+       hidden cells and the paint have to go with it. The cleanup waits
+       for the next tick, so the parser stays independent of the map and
+       the chunk queue. */
+    if(turret_connection_generation != smoke_ext_generation() ||
+       turret_map_generation != map_generation()) {
+        turret_connection_generation = smoke_ext_generation();
+        smoke_ext_turrets_reset();
+    }
+
     if(dt <= 0.0f) return;
 
     turret_sounds_load();

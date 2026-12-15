@@ -17,8 +17,12 @@ assert 'settings.voxel_reflectivity' not in lighting + config + main + hud
 assert '"voxel_reflectivity"' in config  # remove the obsolete key on save
 assert 'voxel_reflectivity' not in (root / 'resources/config.ini').read_text()
 assert 'if(!world_program || !lighting_world_program_required())' in lighting
-assert 'VERTEX_INT, lighting_world_supported(), work.textured_blocks' in chunk, (
+assert 'VERTEX_INT, work.snapshot.world_lighting,\n                                  work.snapshot.textured_blocks' in chunk, (
     "the mesher must read the snapshot in its work packet, not the live settings"
+)
+assert 'lighting_world_supported()' not in chunk[
+    chunk.index('void* chunk_generate(void* data)'):chunk.index('/* ── Glowing blocks')], (
+    "the worker must not read the live lighting state"
 )
 assert 'if(lighting_world_supported())\n                texture_blocks_prepare_normal_map();' in texture
 print('Retired voxel reflectivity checks passed')

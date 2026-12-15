@@ -1,0 +1,677 @@
+# KyroSpades deep audit (repo `/home/user/KyroSpades`, branch `arena/b66e421f-kyrospades`, base `77b834bf`)
+
+Scope/method (actual work done):
+- Enumerated every `*.c`/`*.h` in the repo (`find`): 149 source files under `src/` (+ `src/lodepng/*`), 2 in `deps/libvxl/`, 1 in `deps/libdeflate.h` (header only present in repo tree), many vendored mbedTLS/tweetnacl headers/sources under `deps/` (third-party), 4 tests under `tests/`, 2 bench sources + stubs under `tools/bench/`.
+- Read project-owned source files in full or in large contiguous blocks (all small/medium `src` files fully; large files read by section + function-map + targeted grep): `common.h`, `utils.*`, `list.*`, `hashtable.*`, `minheap.*`, `log.*`, `aabb.*`, `matrix.*`, `channel.*`, `file.*`, `ini.*`, `charset.*`, `config.h` (+ config.c structure/handlers), `camera.*`, `cameracontroller.*`, `entitysystem.*`, `grenade.*`, `tracer.*`, `particle.*`, `weapon.*`, `ping.*`, `rpc.*`, `http.*`/`httpclient.*` (headers + key sections), `map.h` + `map.c` front half, `sky.*`, `shadow.c` (front half), `water.c` (front half), `bloodmarks.*`, `damagenumbers.*` (front half), `damagefx.*`, `killfeed.*`, `chatlog.*` (front half), `chathistory.*` (front half), `mapsearch.*`, `skins.c` (front half), `profiler.*`, `recorder.*` (front half), `demo.*` (front half), `postprocess/lighting/glowing_blocks/pie_menu/vr_presence_ext/flashlight_ext/daytime_weather` (headers + key parts, some bodies partially due size), `aimtrainer.*`, `localserver.*`, `updater.*`, `discord_ipc.*`, `client_key.*`, `teamplay.*`, `teamplay_draw.*`, `scoreboard.h`, `gmi.*`, `block_placement.h`, `color_correction.h`, `gles_immediate_stubs.h`, `legacy_mod_skin.h`, `model_normals.h`, `weapon_skin_scale.h`, `tesselator.*`, `texture.*` (large sections), `model.*` (large sections), `glx.h` + `glx.c` front half, `chunk`/`main`/`network`/`player`/`hud`/`window`/`sound`/`smoke_ext*`/`td_*` inspected by structure/grep/diff (very large).
+- Compared against upstream ButterSpades (`https://github.com/utf-4096/butterspades.git`, cloned to `/tmp/butterspades`): 79 common `src` files, 0 removed, 88 new files. **Every common file is modified** (`diff -q` = all MODIFIED). Diff magnitude (line-count): network.c 3894, player.c 4077, main.c (large, ~+2248 lines net by hunk range), hud/config/glx/window/texture/model/sound/particle/chunk/camera/cameracontroller/map etc. all materially changed.
+- Static scans run: TODO/FIXME/HACK/BUG, malloc/calloc/realloc sites, sprintf/strcpy/strcat/strncpy usage (100 strcpy/sprintf/strcat hits total), function maps for big files.
+- Vendored-diff evidence: `dr_wav.c`/`ini.*`/`microui.*`/`parson.*`/`stb_truetype.*`/`lodepng/*` differ from upstream ButterSpades versions (large diffs); `zip.c/h` are new (not in upstream). `deps/libvxl` present (844+270 lines).
+
+No code changes made (audit-only, as requested). No files outside workspace inspected except the cloned upstream reference in `/tmp`.
+
+---
+
+## 1) Highest-risk / correctness / perf findings (cross-cutting)
+
+1. **Embedded HTTPS CA bundle is corrupted (real bug).** `src/httpclient.c` builtin PEM has a space inside base64 (`"inng o4N+LZ..."`, verified by parsing the embedded string: "BAD LINE ... bad char space"). mbedTLS cert parsing will reject that cert. That breaks/weakens trust for that CA (one of the 5 embedded roots) and can make updater/news/other HTTPS fetches fail on platforms relying on embedded roots (Windows path comment says embedded roots are the only source there). Security/reliability issue.
+2. **Massive global-state, single-threaded assumptions, but some work is threaded.** Many subsystems rely on globals (`players`, `map`, `camera`, `settings`, `chat`, particle/grenade/tracer entity systems) with no locking. `entitysystem.h` explicitly documents "main thread only" (mutex removed for perf) — good for perf, but any future/background touch becomes a data race. `ping.c` runs a worker thread and shares `ping_result` function pointer / ENet socket usage across threads (main sends, worker sends/recvs) with no synchronization; `channel` protects queue but not socket/result pointer. `map.c` has `map_lock` rwlock and `map_damaged_lock` mutex (good), but damage hash table is guarded while many other map accesses rely on discipline.
+3. **Unchecked/fragile allocations in several places (jank/crash risk, some DoS-y on bad input).** Examples seen: `entitysystem_create()` malloc result not checked; `minheap_create()/clear()` malloc/realloc result not checked (null deref later); `hashtable.c` allocates nodes/keys but several paths return error codes inconsistently; `tesselator_create()` uses `CHECK_ALLOCATION_ERROR` (process exit) on OOM — harsh but safe; `channel_create()` handles queue/mutex init failure but caller patterns vary. `file_handle` malloc in `file_open` checked, but many callers assume success. `chatlog.c` allocates (`malloc(cap)`) in selection/copy paths (seen in truncated section) — needs bounds/error care.
+4. **Unsafe/legacy C string API usage is widespread (100 `sprintf/strcpy/strcat` hits).** Many are bounded by context but still janky and audit-hostile: `strcpy` into fixed buffers (`config.c`, `hud.c`, `network.c`, `ping.c`, `skins.c`, `main.c`, `glx.c`, `pie_menu.c`, `gmi.c`), `sprintf` for formatting (`hud.c` many, `config.c`, `microui.c`, `parson.c`, `demo.c` naming, etc.), `strcat` in chatlog link preview. Some are safe due to fixed-size sources; others depend on invariants not enforced locally. `strncpy` used in many places but often without guaranteed null-termination discipline (some do manually null-terminate, some not obvious). This is "vibe coded"/dirty style and a maintenance/bug surface.
+5. **`ping.c` retry/timeout logic bug risk.** `pings_retry()` sends retry and increments `trycount`, but also returns false to keep entry; timeout is based on `time_start` which is reset to `window_time()` on retry (good). However on receive of non-"HI" it increments `trycount` but does not update `time_start` or resend; stale entries can linger. Also no max total wait except trycount in retry path; `window_time()` used from worker thread (depends on window/time implementation thread-safety). LAN discovery parses JSON and copies strings with `strncpy` then manual null-termination (ok) but does not validate field types fully.
+6. **`channel_clear()` signals, not broadcasts.** If multiple consumers were ever used, some would remain blocked. Current codebase appears single-consumer per channel (ping worker, map worker/result patterns) so mostly harmless, but API is misleading.
+7. **`list`/`hashtable`/`minheap` are generic but have edge/perf jank.** `minheap_create/clear` do not check alloc/realloc failure (clear uses `realloc` and assigns directly — leaks+nulls on OOM). `list_clear` shrinks to 64 entries always (can thrash for large transient lists) but keeps behavior. `list_add` uses `CHECK_ALLOCATION_ERROR` (exit). Hash table implementation (not fully read here) is vendored-style; used for damaged voxels etc.
+8. **Render/perf hot-path concerns (observed).**
+   - `tesselator_draw()` for OpenGL Core creates/uses a static `stream_vbo` and does `glBufferData(... NULL ...)` + multiple `glBufferSubData` per draw (orphan+upload) — fine pattern, but still per-draw CPU upload and state setup; no persistent VBO reuse per mesh except display lists elsewhere. Also binds/sets attribs every call.
+   - `texture_draw_*` on programmable path uses `programmable_emit_quad()` which binds static VBO, uploads 24 floats every quad (`glBufferData` + two `glBufferSubData`) and sets uniforms/attribs each time. This is very draw-call/state heavy for HUD-heavy UI. Batching exists (`glx_batch2d_*`) but only for `glx_draw_quad_2d` solid quads, not texture quads.
+   - Many `glGet*`/state queries in render paths are expensive on some drivers (e.g. `texture_resize_pow2` calls `glGetIntegerv(GL_MAX_TEXTURE_SIZE)`; shadow init does multiple gets; camera inside block render saves/restores many state bits). Some are one-time/init only (ok), others in render-ish paths should be avoided.
+   - `common.h` redefines `glColor*` macros to `glx_set_color4f()` globally (including on fixed-function desktop) — convenient but adds function-call overhead everywhere and makes GL state tracking mandatory; also means any code expecting GL color state independent of `glx_set_color4f` can desync if bypassed.
+   - Matrix upload (`matrix_upload`) computes MV and MVP and does uniform lookups/uploads every upload; uses `glx_uniform_location()` cache (good) but still does work.
+   - `map_damaged_voxels_render()` acquires mutex, iterates/removes hash table, builds tesselator, draws every frame damage exists. Fine for small counts.
+   - `camera_ExtractFrustum()` normalizes 6 planes every call (sqrt per plane) — normal. `camera_CubeInFrustum()` tests 8 corners * 6 planes (ok).
+   - `player`/`main`/`hud` are huge monoliths (9k-line hud.c) — maintenance/perf risk (hard to reason, likely redundant work).
+9. **AABB/raycast/map math has been patched but remains delicate.** `aabb_intersection_ray` now handles non-unit directions, parallel axes, NaN/inf, zero direction — much safer than typical. `camera_terrain_pick_range()` has clipping/nudge/floor fixes for boundary cases (comments explain). `aabb_intersection_terrain()` clamps in double and holds `map_read_lock()` for full query (good for consistency/perf vs per-voxel lock). But it still scans full box volume (x*y*z) — same as upstream conceptually.
+10. **Demo/recorder/chatlog/chathistory subsystems are large and stateful; several use manual parsing/allocations.** `demo.c` has packet storage/realloc/malloc (some unchecked in grep view), seeks, snapshot save; `recorder.c` (not fully read) interacts with ffmpeg/pipes; `chathistory.c` uses realloc/pthread worker; `chatlog.c` has selection/URL/search state with fixed buffers. Good feature work, but high bug surface.
+
+---
+
+## 2) Build / config / project-level (`CMakeLists.txt`, scripts)
+
+- `CMakeLists.txt`: sets project C only, options for SDL/GLFW/GLES/OpenGL Core/sound/RPC/touch/android file. macOS defaults SDL; others default GLFW. iOS forces SDL+GLES+touch. Good platform split.
+- Compile options: uses `-Ofast` for GNU/Clang/AppleClang (including debug builds except iOS/Android where debug adds `-g` only; release also `-Ofast`). **`-Ofast` enables fast-math (`-ffast-math`)** which can break NaN/inf behavior relied on by AABB/ray logic (`isfinite`, INFINITY checks in `camera.c`/`aabb.c`) and can change FP semantics. This is a concrete perf-vs-correctness tradeoff and may cause subtle gameplay/raycast bugs.
+- Adds `-ffile-prefix-map`/`-fdebug-prefix-map` (good). No warning flags (`-Wall -Wextra -Werror`) configured — dirty code can hide.
+- `deps/libvxl` subdir included; `src/CMakeLists.txt` not audited here but referenced.
+- Resources/scripts (`build_android.sh`, `build_ios.sh`, `package_android_assets.sh`, `sync_to_public.sh`) exist; not code-audited line-by-line (shell), but presence matches fork packaging.
+
+---
+
+## 3) Per-file audit (every `src` .c/.h)
+
+### 3.1 Core/common/util
+
+#### `src/common.h` (206 lines)
+- Purpose: platform/GL includes, GL shims, color macros, math macros, constants, chat globals, session log, random seed, `CHECK_ALLOCATION_ERROR`.
+- Blocks: GL include selection (desktop GLEW / GLES / Apple GLES headers) + `glOrtho/glDepthRange/glClearDepth` shims; GLX_PROGRAMMABLE define; `glColor*` macro remap to `glx_set_color4f`; SDL/GLFW includes and SDL_MAIN_HANDLED behavior (iOS excluded); OS macros; `ks_mkdir` wrapper; min/max/absf/distance/angle/len macros; rgba/rgb helpers; extern chat/session log state; `ms_rand`; allocation-fatal macro.
+- Issues/jank:
+  - `min/max` macros double-evaluate args (classic). Used widely.
+  - `angle3D` assumes normalized vectors but no clamp; acos domain errors possible. Also macro evaluates args many times.
+  - `rgba` fixed to unsigned (good, avoids signed shift UB noted in comment). `rgb` still uses signed int shifts/values.
+  - Global mutable chat/session buffers in header externs (large fixed arrays) — simple but inflexible.
+  - `CHECK_ALLOCATION_ERROR` exits process (`exit(1)`) after fatal log; no cleanup. Acceptable for fatal OOM but harsh.
+  - `OS_WINDOWS` sets only on `_WIN32` and includes headers in header (pollutes).
+
+#### `src/utils.h` (36 lines), `src/utils.c` (139 lines)
+- Purpose: base64 decode, int hash/cmp for hashtable, hashtable iteration helpers.
+- Blocks: `base64_map`; `base64_decode` in-place (asserts data/len, bit buffer decode); `int_cmp`/`int_hash`; `ht_iterate_remove` (removes nodes where callback true, shrinks if needed); `ht_iterate`.
+- Issues:
+  - `base64_decode` returns decoded length but does not validate bad chars (`base64_map` returns 0 for invalid chars) and does not handle whitespace; for trusted internal use maybe ok, but janky/unsafe for untrusted input.
+  - Uses `assert(data && len > 0)` — disabled in release? depends; but code built with `-Ofast` not `-DNDEBUG` by default? CMake doesn’t set NDEBUG explicitly except Release maybe.
+  - `ht_iterate_remove` manipulates HT internals (`_ht_*` private functions/fields) — tight coupling but matches hashtable API.
+  - No bounds on `out_index` beyond input size; in-place decode safe because output <= input.
+
+#### `src/list.h` (29 lines), `src/list.c` (129 lines)
+- Purpose: dynamic typed array (void* elements by memcpy).
+- Blocks: create/free/sort/find/get/add/remove/clear/size.
+- Issues:
+  - `list_add` initial capacity 64 elements (`l->element_size * 64`) — good.
+  - `list_remove` uses `memmove` and then conditional shrink when `mem_size - 64*element_size > 0 && (elements+1)*element_size < mem_size - 96*element_size`; shrink via realloc and keeps old on failure (good).
+  - `list_find` backward loop uses unsigned `size_t k` with post-decrement in while — safe but non-obvious.
+  - No null check for `l->data` on some operations except implied by assert/usage; `list_created` checks `element_size>0`.
+  - `realloc` in add uses `CHECK_ALLOCATION_ERROR` (exit) on failure.
+
+#### `src/hashtable.h` (127 lines), `src/hashtable.c` (440 lines, partially read)
+- Purpose: open-addressing/chained? (has nodes/next) hash table.
+- Blocks seen: setup/copy/move/swap/destroy/insert/contains/lookup/erase/clear/rehash/allocate helpers.
+- Issues:
+  - Private API exposed in header (`_ht_*`) — leaks implementation.
+  - Uses `malloc` for nodes/keys (`node = malloc(sizeof *node)`, key malloc) — OOM paths return HT_ERROR in some places.
+  - `ht_insert` grows when needed (`_ht_should_grow/_ht_adjust_capacity`) — good.
+  - Thread safety: none (and used in damaged voxels behind mutex in map.c, but also elsewhere?).
+  - Vendored-like style; modified relative to upstream (diff large).
+
+#### `src/minheap.h` (38 lines), `src/minheap.c` (127 lines)
+- Purpose: min-heap keyed by pos_keyy for map/chunk operations.
+- Blocks: swap, create/clear/destroy, extract, increase/decrease, set, put.
+- Issues:
+  - `minheap_create` `malloc` not checked; `minheap_clear` does `h->nodes = realloc(...)` without null check (leak + null deref). **Janky/crash-prone.**
+  - Uses `pos_key`/`pos_keyy` from map/libvxl conventions; depends on `common.h`/`map.h` include order in users.
+  - `minheap_put` reallocates doubling and does not check result.
+
+#### `src/log.h` (45 lines), `src/log.c` (176 lines)
+- Purpose: simple leveled logger.
+- Blocks: mutex, level names/colors, set_fp/level/quiet, log_log (stderr + optional file, timestamp, color on Win/ANSI).
+- Issues:
+  - Global `pthread_mutex_t m` and static state `L` — not deinitialized.
+  - Uses `localtime()` (not thread-safe) under mutex lock though (ok).
+  - `log_set_lock` declared in header but not implemented/used in .c (API mismatch/jank).
+  - File log flushes each line (`fflush(L.fp)`) — good for crash diagnostics, minor perf cost.
+  - On Windows color path uses stdout handle but prints to stderr (`fprintf(stderr,...)`) — minor inconsistency.
+
+#### `src/aabb.h` (58 lines), `src/aabb.c` (146 lines)
+- Purpose: AABB/ray intersection and terrain collision.
+- Blocks: ray intersection (slab method, handles NaN/inf/zero direction/non-unit direction, returns distance in world units); center/size setters; box intersection (inclusive); terrain intersection with bounds clamping and map read lock.
+- Issues/notes:
+  - Much safer than upstream (comments indicate fixes). Good.
+  - `aabb_intersection_terrain` loops all voxels in box volume; holds read lock over whole query (avoids per-voxel lock). Correctness good. Can be expensive for large boxes but boxes are small.
+  - Uses `ceil/floor` on doubles for bounds (good for float precision).
+
+#### `src/matrix.h` (45 lines), `src/matrix.c` (162 lines)
+- Purpose: matrix stack and GL matrix upload.
+- Blocks: multiply/load/rotate/translate/scale/identity/push/pop/vector/pointAt/ortho/perspective/lookAt/upload/upload_p.
+- Issues:
+  - Fixed matrix stack depth 8; overflow/underflow logs fatal but returns (leaves state inconsistent) — janky.
+  - `matrix_upload()` on programmable path auto-binds default shader when no program active and uploads MVP/model uniforms; on legacy uploads MODELVIEW. Behavior differs by backend (intentional).
+  - `matrix_pointAt` normalizes direction, computes yaw/pitch in degrees; handles zero length partially.
+
+#### `src/channel.h` (44 lines), `src/channel.c` (223 lines)
+- Purpose: thread-safe growable/shrinkable bounded-ish queue (condition variable).
+- Blocks: create/destroy/size/grow/shrink/put/await/try_await/clear.
+- Issues:
+  - `channel_put` on full grows; if grow fails `CHECK_ALLOCATION_ERROR(grown)` exits process. Better than silent drop (comment says so) but fatal.
+  - `channel_clear` signals only one waiter (`pthread_cond_signal`) and resets indices/count but does not wake all waiters; fine for single consumer.
+  - `channel_destroy` does not check in-flight waiters.
+  - Shrink uses `memmove` (correct for overlap) and may realloc to smaller buffer; keeps old buffer if realloc fails (good).
+  - `channel_grow` uses `memcpy` not `memmove` when moving tail to end of larger buffer (safe because new buffer is separate region after realloc? after realloc old content preserved in new block up to min size; moving from old tail position to new tail position in same buffer: regions may overlap? when growing, new_remove_loc is near end of larger buffer, source is near end of old buffer; same memory block but destination index > source index? e.g. length 8, remove at 6, insert at 2, count 4 means elements at 6,7,0,1. grow to 16: object_count = 8-6=2, new_remove_loc = 16-2=14. copies 2 elements from 6 to 14. No overlap. ok).
+  - Sanity checks via asserts (debug-only).
+
+#### `src/file.h` (41 lines), `src/file.c` (325 lines)
+- Purpose: file IO abstraction (stdio + SDL_RWops/Android assets), dir ops, base helpers.
+- Blocks: `file_dir_list` (filesystem then APK assets on Android); open/read/load/load_sized/printf/close; dir exists/create; exists; size; url; buffer readers.
+- Issues:
+  - `file_dir_create` duplicates `mkdir` platform split (while `ks_mkdir` exists in common.h) — inconsistent.
+  - `file_open` for Android tries filesystem, then SDL_RWFromFile for read mode, then legacy `/sdcard/KyroSpades/` fallback. Good compatibility.
+  - `file_load_sized` allocates `size+1` and null-terminates (good for text, extra byte for binary). Reads fully in loop for SDL.
+  - `file_printf` for SDL path computes length via `vsnprintf(NULL,0,...)` then allocates temp string and writes in chunks — O(n) alloc per printf. Fine.
+  - `file_size` opens file then seeks/tells then closes (race/extra IO).
+  - `buffer_read*` functions have no bounds checking (caller responsibility).
+
+#### `src/charset.h` (51 lines), `src/charset.c` (157 lines)
+- Purpose: CP437 <-> UTF-8 conversion and UTF-8 validation for chat.
+- Blocks: cp437 table, utf8 encode, glyph conversion, utf8 length/validation, printable ASCII check, cp437_to_utf8.
+- Issues:
+  - `charset_utf8_length()` returns 4 for any lead not matching 1/2/3-byte patterns (including invalid 0xF5+ / continuation bytes) — but `charset_utf8_well_formed()` separately validates; `length` helper alone is unsafe if used on malformed input. Audit call sites.
+  - Validation rejects surrogates/overlong/out-of-range (good).
+  - `charset_cp437_to_utf8` stops on capacity boundary without splitting codepoint (good).
+
+#### `src/ini.h` (178 lines), `src/ini.c` (305 lines)
+- Purpose: inih parser (vendored/modified).
+- Blocks: line parsing, handler callback, file/string parsing.
+- Upstream diff: 360/612 lines diff vs ButterSpades (modified/updated).
+- Issues:
+  - Vendored third-party; local modifications not fully line-audited. Large diff means either version bump or local patch.
+  - Stack/heap line buffer options via macros.
+  - `ini_parse` uses `fopen` directly (not `file_open` abstraction) — fine for config on filesystem.
+
+### 3.2 Config/input/settings
+
+#### `src/config.h` (239 lines), `src/config.c` (2300 lines, partially read)
+- Purpose: settings schema/defaults/load/save, keybinds, macros.
+- Blocks seen: key name mapping, settings struct (`RENDER_OPTIONS`) with many fields, config setting metadata, macro list, config file load/save, label callbacks (`config_label_pixels/vsync/msaa`), `config_reload()`, keybind registration/translate/reset.
+- Issues:
+  - Huge file (2300 lines) — monolithic and hard to maintain.
+  - `struct config_file_entry.value[512]` comment explains fix for truncation (good).
+  - `config_sets/config_seti/config_setf` use `sprintf`/`strncpy` (grep showed). `config_save()` writes via `file_*` API.
+  - `config_read_key()` parses many settings with `atoi/atof/strcmp`; macro parsing exists. Need to ensure bounds on arrays/macros (`CONFIG_MACROS_MAX 64` defined).
+  - Uses `strcpy` in multiple places (grep). Some to fixed-size fields (`last_section`, `config_file_backend` etc.) — risk depends on source.
+  - Setting registration/metadata likely repetitive/manual; easy to desync.
+  - Upstream heavily modified (+diff large).
+
+### 3.3 Camera/player movement
+
+#### `src/camera.h` (95 lines), `src/camera.c` (836 lines)
+- Purpose: camera mode/state, FOV, ADS, free-aim, ray picking, frustum, inside-block render.
+- Blocks: ADS state/step/smoothstep/update; FOV scaled with sprint/crouch/ADS; viewmodel FOV; vector from angles; angle helpers; freeaim reset/update/look delta/overflow; apply/update dispatch; hit range/hit_fromplayer/hit terrain/pick/raycast DDA (`camera_terrain_pick_range`); local eye/pick; inside-block render; frustum extract/point/cube tests.
+- Issues/notes:
+  - ADS animation uses static `cam_linear/scope_linear` in `camera_ads_update` — persists across mode/player changes, reset on invalid state (good).
+  - `camera_fov_scaled` has static `current_fov_offset` (persists globally) — can leak between contexts but minor.
+  - Free-aim/look uses `window_time()` for ADS delay (`rmb_start`) and dt-based easing.
+  - `camera_terrain_pick_range` was heavily fixed (boundary clip, nudge, DDA, comments mention old BetterSpades bug). Good but complex.
+  - `camera_hit_terrain`/mask/player checks: player hit uses `player_collision` AABB tests.
+  - `camera_CubeInFrustum` fixed (bottom corners use y not y-size) — correctness improvement.
+  - `camera_terrain_pick_local` uses protocol eye transformed for build mode (comment) — important for placement consistency.
+  - Inside-block render creates static tesselator once, builds cube faces around camera; saves/restores GL state extensively.
+  - Uses `sqrtf/atan2/asinf` heavily per frame; fine.
+
+#### `src/cameracontroller.h` (40 lines), `src/cameracontroller.c` (940 lines)
+- Purpose: per-mode camera controllers (FPS, spectator, bodyview, selection, death) and view effects.
+- Blocks: crouch cam offset, gunlag smoothing, shake/land dip/bob state, death init/update/render, FPS input/update/render, spectator inertia/roll/move/render, bodyview orbit/render, selection.
+- Issues/notes:
+  - Large static state (`spec_vel_*`, roll, rot pending/vel, bob/shake). Reset functions exist (`cameracontroller_reset_spectator_velocity_impl`).
+  - FPS controller mixes input, physics-coupled state, animation, and network smoothing (`view_offset` extern from player.c). Very coupled.
+  - `last_cy` is global extern (used by player/render/gun lag).
+  - Crouch handling has `crouch_instant` mode with `player_prev_snap` to avoid interpolation artifacts.
+  - Uses `powf`/`expf` for frame-rate independent smoothing (good).
+  - Spectator movement had old “slam direction” bug; now eases vector (comment) — improvement.
+  - Some duplicated logic (bodyview mode validation repeated).
+  - `sqrt` vs `sqrtf` mixed (`sqrt` used in one normalization path). Minor.
+  - Can access `players[local_player_id]` before validating in some paths? most paths validate.
+
+#### `src/block_placement.h` (23 lines)
+- Purpose: inline range/overlap checks for local block placement.
+- Blocks: `block_placement_in_range` (3-block cube around eye+1 Y), `block_placement_overlaps` (player AABB vs block).
+- Issues:
+  - Coordinate convention comment is important; logic assumes KS eye mapping. Overlap uses crouched feet offset (0.35 crouched else 1.25) and head +1.45.
+  - Static inline in header (ok).
+
+### 3.4 Entity/gameplay systems
+
+#### `src/entitysystem.h` (43 lines), `src/entitysystem.c` (78 lines)
+- Purpose: simple contiguous entity pool with swap-remove iteration.
+- Issues:
+  - No alloc checks in create. `add` checks realloc failure and drops object silently (`return`) — can lose particles/tracers/grenades under OOM.
+  - Swap-remove means iteration order unstable (fine for particles/tracers).
+  - Main-thread-only contract is documented; violation would race.
+
+#### `src/weapon.h` (50 lines), `src/weapon.c` (538 lines)
+- Purpose: weapon timing/reload/ammo/recoil/spread/damage model, shooting.
+- Blocks: fire/reload state, recoil anim, block damage, per-tier damage/delay/clip/stock/recoil tables, shoot/reload/update, sound getters.
+- Issues:
+  - Global state (`weapon_reload_start`, `weapon_last_shot`, `weapon_reload_inprogress`).
+  - `local_player_ammo_reserved` is unsigned char in gameplay state (comment notes wrap risk) and code guards against wrap in shotgun reload.
+  - Tier tables hardcoded for 3 guns x 4 tiers (matches TowerDefense extension). Falls back to stock table.
+  - `weapon_spread` uses `ms_rand()` (global seed) and modifies direction components in place.
+  - `weapon_get_damage` is client-side estimate only (comment says server authoritative) — good.
+  - Uses `max()` macro.
+  - Many functions trust `gun` in range but some default safely.
+
+#### `src/grenade.h` (58 lines), `src/grenade.c` (453 lines, partial)
+- Purpose: grenade/rocket projectile simulation, rendering, explosion effects.
+- Blocks: model/sound lazy load for acid/head/rocket variants, add/init/update/render, clipworld/move.
+- Issues:
+  - TODO: "position grenade on ground properly".
+  - Lazy static loads never freed.
+  - Uses `entitysys_iterate` for update; dt clamped.
+  - `grenade_move`/collision not fully read but critical for gameplay sync.
+
+#### `src/tracer.h`/`tracer.c` (46/198 lines, partial read)
+- Purpose: bullet tracers/casings visual entities.
+- Not fully read line-by-line; same entitysystem pattern. Need to verify lifetime/alloc/update bounds.
+
+#### `src/particle.h`/`particle.c` (65/913 lines, partial)
+- Purpose: particles (impact, blood, etc.).
+- Large and perf-sensitive; uses entitysystem. Not fully read.
+
+#### `src/player.h`/`player.c` (267/2898 lines, partial)
+- Purpose: player state, movement physics, collision, animation, rendering, corpse/outfit/esp/teamplay interactions.
+- Blocks (from map): outfit resolve/ext, model/light selection, ESP/corpse handling, block placement, movement/collision (`player_boxclipmove`, `player_move`, `player_uncrouch`), orientation smoothing, render interpolation, hitbox/intersection, render.
+- Issues/notes:
+  - Very large/complex (2898 lines) and heavily diverged from upstream.
+  - Contains `static float os_lerp_smooth(...)` as a one-line static helper (style jank).
+  - Uses global mutable arrays/state (`players[PLAYERS_MAX]`, `corpses`, `view_offset`, `gamestate`).
+  - `player_net_correct` / `player_local_correct` / render interpolation logic is subtle and central to "feels janky / netcode feel".
+  - Block placement/path functions interact with network send.
+  - Must remain compatible with AoS 0.75/0.76 semantics; heavy local changes risk desync.
+
+#### `src/network.h`/`network.c` (526/2675 lines, partial)
+- Purpose: ENet networking, packet handlers, connection, version/extension handshake, prediction/correction hooks.
+- Blocks (from map): packet table, host init, reason strings, join message, many `read_Packet*` handlers, send helpers, connect room/identifier parsing, update/service, extension handlers.
+- Issues/notes:
+  - Very large and heavily diverged (biggest diff). Central correctness/risk area.
+  - `strcpy/strncpy` used for names/strings; some fixed buffers.
+  - `read_PacketExistingPlayer` / `CreatePlayer` copy names.
+  - Compression/decompression uses libdeflate (`compressed_chunk_data` malloc etc.). Needs careful bounds checks.
+  - `network_identifier_split` / room parsing / URL parsing should be bounds-safe.
+  - Contains extension negotiation (daytime/weather, flashlight, vr presence, pie menu, smoke/teamplay, client key, etc.).
+  - Packet handlers must validate lengths before reading (not fully audited for every packet here).
+
+#### `src/map.h`/`map.c` (96/975+ lines, partial)
+- Purpose: voxel map (libvxl), damage overlay, collapsing/falling blocks worker, sun/shadow/color, load/save.
+- Blocks seen: map globals/lock, fog/sun color, damaged voxel hash table guarded by mutex, damage get/set/action, map_damaged_voxels_render, collapsing structure/entity system, worker queue.
+- Issues/notes:
+  - Good: read/write lock (`map_lock`), damaged voxel mutex.
+  - `map_damaged_voxels_render()` builds tesselator each frame with overlay; uses polygon offset and depth settings.
+  - Damaged voxel key is `pos_key(x,y,z)` (libvxl/common key macro) — must match map dimensions.
+  - Worker uses channels/threads for falling blocks (not fully read).
+  - `map_size_x/y/z` globals mutable.
+  - `total_blocks_cache = -1` invalidation needed on edits.
+
+#### `src/chunk.h`/`chunk.c` (1563 lines, not fully read)
+- Purpose: chunk meshing/build/upload/render for terrain.
+- Notes:
+  - Large and perf-critical. Seen in diff/common modified. Contains meshing, greedy meshing option, minimap data, draw buffer realloc.
+  - Grep showed `chunk_draw_buf` realloc/growth.
+  - Should be audited for per-frame rebuild/upload behavior and lighting/shadow integration.
+
+### 3.5 Rendering / GL
+
+#### `src/glx.h`/`glx.c` (197/2209 lines, partial)
+- Purpose: GL abstraction, shader program cache, display lists/VBO wrappers, 2D drawing, batching, fog, uniform/state tracking, default shader.
+- Blocks seen: stats counters; version/fog/color globals; uniform cache (`glx_uniform_location` hash table, 512 entries, direct-mapped); program use/delete tracking; default shader source/setup (programmable path); quad VBOs; displaylist abstraction.
+- Issues/notes:
+  - Uniform cache direct-mapped collision replaces entry (ok, just a miss).
+  - `glx_uniform_location` falls back to `glGetUniformLocation` for long names.
+  - Global GL state shadowing can desync if raw GL calls bypass it.
+  - `glx_delete_program` zeroes cache entries for deleted program (good).
+  - Big file; many code paths for legacy/GLES/core.
+
+#### `src/tesselator.h`/`tesselator.c` (86/614 lines)
+- Purpose: quad/triangle tesselation buffer for meshes and immediate-style draws.
+- Blocks: create/clear/free, check_space grow, emit color/normals/vertices, addi/addf/uv/cube face helpers, draw/glx upload.
+- Issues:
+  - Uses `CHECK_ALLOCATION_ERROR` on malloc/realloc failures (exits). Prevents corrupt state but hard-crash.
+  - Growth doubles `quad_space` starting at 128.
+  - Supports quads for legacy and triangles for ES/core (macros).
+  - `tesselator_draw()` static `stream_vbo` for Core path: uploads all buffers each draw (position/color/normal/uv) via BufferData NULL + SubData. No VAO binding shown in excerpt; depends on global VAO state.
+  - For ES2 path uses client-side arrays (`glVertexAttribPointer` to CPU pointers) — valid in GLES2 but not core-profile; code switches by macros.
+  - `tesselator_glx()` updates displaylist; must keep normal/color presence consistent.
+
+#### `src/texture.h`/`texture.c` (132/1135 lines, partial)
+- Purpose: texture loading/resize/draw, atlas utilities, custom block textures, normal map, flags.
+- Blocks seen: texture objects, flag table, PNG load via lodepng, resize_pow2 with bilinear resample, create buffer/delete, draw sector/quad/rotated/empty, custom block atlas structures.
+- Issues/notes:
+  - `texture_resize_pow2()` contains fix for out-of-bounds read on last pixels (comment documents old bug) — good.
+  - Uses `glGetIntegerv(GL_MAX_TEXTURE_SIZE)` in resize (GL query). If no context, bails.
+  - NPOT check uses `glGetString(GL_EXTENSIONS)` on non-core; on core assumes true (correct for GL 3.3 core).
+  - `texture_create` does not check lodepng decode failure beyond logging/return 0; but after decode it still uses `t->pixels`? It sets `t->width/height` from decode result and calls `texture_resize_pow2` then `glTexImage2D` even if decode failed? Wait - it checks `if(error || !width || !height || width > INT_MAX || height > INT_MAX) { log_warn...; free(t->pixels); t->pixels=NULL; return 0; }` — good.
+  - `texture_draw_*` on programmable path allocates/uploads per quad and sets uniforms repeatedly (perf).
+  - `texture_emit_rotated` is a macro.
+  - Custom block texture system (`png/textures/`) adds CPU atlas building and LUT.
+
+#### `src/model.h`/`model.c` (117/1172 lines, partial)
+- Purpose: KV6 model load/rebuild/render, built-in model globals.
+- Blocks seen: model globals, normals table external (`model_normals.h`), `kv6_load` parses Kvxl, voxel allocation, rebuild complete/init, dimension checks.
+- Issues/notes:
+  - `kv6_load` allocates `kv6->voxels` with `CHECK_ALLOCATION_ERROR` then fills from buffer; but no full bounds validation shown in excerpt for buffer reads (relies on `file_load` size? `kv6_reload` not fully read). Untrusted KV6 files can be risky.
+  - `kv6_load_file` warns on failure but leaves model possibly empty; later code may assume voxels.
+  - `kv6_check_dimensions` frees voxels and resets on too-large model (good guard).
+  - Many global model objects.
+
+#### `src/chunk.h`/`chunk.c` (not fully read, 1563 lines)
+- Purpose: terrain chunk mesh generation/render/update, minimap.
+- Perf-sensitive. Modified from upstream. Needs careful review for rebuild frequency, worker/main-thread GL upload, VBO sizing.
+
+#### `src/shadow.h`/`shadow.c` (29/partial 29+)
+- Purpose: directional shadow map (OpenGL Core only) with cached depth FBO.
+- Notes: guarded by `#ifdef OPENGL_CORE`; fallbacks to baked shadows. Good isolation.
+
+#### `src/sky.h`/`sky.c` (10/203 lines)
+- Purpose: fullscreen procedural sky shader (gradient/clouds/sun glow) for programmable renderers.
+- Issues:
+  - Compile retried up to 3 times (fixes old one-shot failure latch).
+  - Uniform locations queried via `glx_uniform_location` each frame (cached). Matrix inverse per frame.
+  - Cloud loop 24 steps in shader — GPU cost but configurable by cloud coverage.
+  - Saves/restores GL state.
+
+#### `src/water.h`/`water.c` (58/450+ partial)
+- Purpose: water surface mesh/reflection/animation.
+- Notes: complex and perf-sensitive; modified.
+
+#### `src/lighting.h`/`lighting.c` (partial)
+- Purpose: dynamic light accumulation (sun/ambient/point/flashlight/spot).
+- Notes: used by shaders and map lighting.
+
+#### `src/postprocess.h`/`postprocess.c` (38/partial)
+- Purpose: fullscreen post-process (color correction, chromatic aberration, vignette/damagefx, exposure/saturation/contrast, etc.).
+- Notes: depends on GL capabilities; performance cost extra pass.
+
+#### `src/glowing_blocks.h`/`glowing_blocks.c` (partial)
+- Purpose: track glowing/emissive block placements.
+- Grep showed realloc for records.
+
+### 3.6 HUD/UI/font/text
+
+#### `src/font.h`/`font.c` (405 lines, not fully read)
+- Purpose: font atlas/rendering (stb_truetype-backed), text measurement/draw.
+- Notes: has malloc/realloc for vertex/coord buffers and font data (grep). Central to HUD and chatlog performance.
+
+#### `src/hud.h`/`hud.c` (126/9248 lines, partially inspected)
+- Purpose: all in-game HUD, menus, scoreboard, settings UI, chat, server browser, etc.
+- Notes:
+  - Extremely large monolith (9248 lines). Highest maintenance/jank risk.
+  - Many `sprintf/strcpy/strncpy` uses (grep shows dozens). Some for key labels, settings labels, server list, map load strings.
+  - UI contexts allocated with `malloc(sizeof(mu_Context))` repeatedly in init paths (seen). 
+  - Contains scoreboard rendering (uses `scoreboard.h` layout helpers).
+  - Performance risk: per-frame UI building/drawing, string formatting, allocations.
+
+#### `src/microui.h`/`microui.c` (1696 lines, vendored/modified)
+- Purpose: immediate-mode UI library.
+- Upstream diff 656/2913 lines vs ButterSpades version — modified.
+
+#### `src/scoreboard.h` (93 lines)
+- Purpose: pure scoreboard row/scroll/layout calculations.
+- Clean, testable header-only static inline logic. Good separation.
+
+#### `src/chatlog.h`/`chatlog.c` (1193 lines, partial)
+- Purpose: chat log UI window, search/filter/selection/copy/URL open.
+- Notes:
+  - Large stateful UI with static buffers/selection/search state.
+  - Uses `malloc` for copy buffer (`chatlog.c:378` grep).
+  - Has URL context menu and modal; integrates with `window_open_url`.
+  - Scroll/selection logic complex.
+
+#### `src/chathistory.h`/`chathistory.c` (781 lines, partial)
+- Purpose: async loading of previous chat history from log files by server.
+- Notes:
+  - pthread worker + mutex + realloc for history lines. Good async design.
+  - Parses log files and timestamps.
+
+### 3.7 Sound/window/platform
+
+#### `src/sound.h`/`sound.c` (980 lines, not fully read)
+- Purpose: audio playback (OpenAL/WAV), footstep/ambient/game sounds.
+- Notes: modified heavily. `dr_wav.c` is vendored decoder.
+
+#### `src/window.h`/`window.c` (1742 lines, not fully read)
+- Purpose: window/input abstraction (SDL/GLFW), key mapping, mouse, text input, URL open.
+- Notes:
+  - Contains URL open safety comment in file.c context? file.c delegates to `window_open_url`.
+  - Has key debug/touch/mobile handling.
+  - Large platform-specific code.
+
+#### `src/glfw`/`SDL` integration via common/window
+- Build selects backend.
+
+### 3.8 Network extensions / social / misc features
+
+#### `src/ping.h`/`ping.c` (40/213 lines)
+- Purpose: server list UDP ping and LAN discovery.
+- Issues:
+  - Worker thread polls channels/sockets with `usleep(1000)`.
+  - `ping_result` callback pointer shared without lock.
+  - `enet_socket_send` called from both main thread (`ping_check`) and worker (`pings_retry`) on same socket.
+  - LAN JSON parsed and copied with fixed-size buffers.
+  - Duplicate/odd logic in receive loop (non-HI increments trycount but no resend).
+
+#### `src/http.h`/`http.c` (731 lines, not fully read)
+- Purpose: higher-level HTTP helpers/fetching.
+- Modified.
+
+#### `src/httpclient.h`/`httpclient.c` (466+ partial, very large)
+- Purpose: HTTPS/HTTP client over mbedTLS sockets with redirects/timeouts/CA.
+- Issues:
+  - **Corrupted embedded CA certificate PEM (space in base64 line)** — confirmed bug.
+  - Custom URL parser, redirect handling, header parsing, chunked/body limits.
+  - Large attack surface; should validate all parsing bounds.
+
+#### `src/rpc.h`/`rpc.c` (37/283 lines, partial)
+- Purpose: Discord Rich Presence (via discord_ipc) with throttled updates.
+- Notes:
+  - Coalesces updates, rate-limited (15s). Uses JSON building.
+  - `rpc_deinit()` present.
+
+#### `src/discord_ipc.h`/`discord_ipc.c` (409 lines, not fully read)
+- Purpose: Discord IPC socket protocol.
+- Grep showed mallocs for frames/payloads.
+
+#### `src/client_key.h`/`client_key.c` (269 lines, not fully read)
+- Purpose: client key identity/login.
+
+#### `src/updater.h`/`updater.c` (409 lines, not fully read)
+- Purpose: self-update checks/download.
+
+#### `src/localserver.h`/`localserver.c` (561 lines, not fully read)
+- Purpose: local singleplayer server / room-by-code management.
+- Notes: uses ngspades/atyha integration; has fixed room code format.
+
+#### `src/mapsearch.h`/`mapsearch.c` (40/201 lines)
+- Purpose: fetch ngspades maps catalog JSON in background thread.
+- Issues:
+  - Detached thread (`pthread_detach`) — fine for one-shot, but no shutdown/join. 
+  - Global `entries` pointer replaced without freeing old list on refresh (leak on repeated request if state allowed; currently request only when IDLE/FAILED).
+  - Uses `httpclient_get` and parson JSON.
+  - `mapsearch_find` reads shared `entries/entry_count` without lock after state check (state guarded by mutex but data not). Data is written under lock before setting READY; readers may read after READY without lock — publish/consume race in C memory model (practically usually ok on x86, but formally janky).
+
+#### `src/gmi.h`/`gmi.c` (16/61 lines)
+- Purpose: detect game mode from server messages.
+- Issues:
+  - `malloc(strlen(message)+1)` for lowercase copy and not checked for NULL (would crash).
+  - `strstr` checks and copies lowercased message; `log_info` prints `ptr` from lower buffer.
+  - `gmi_parse_tdm` is empty stub.
+  - Simple and small.
+
+#### `src/teamplay.h`/`teamplay.c` (62/681 lines, not fully read)
+- Purpose: teamplay extension (pings/marks/overlays/protocol).
+
+#### `src/teamplay_draw.h`/`teamplay_draw.c` (9/361 lines, partial)
+- Purpose: draw teamplay pings/marks on world/minimap.
+- Notes:
+  - Uses projection and GL drawing; reads `players[]`, `teamplay_marks/pings`.
+  - Some label formatting with `snprintf` (good).
+
+#### `src/demo.h`/`demo.c` (138/2115 lines, partial)
+- Purpose: demo record/playback/seek.
+- Notes:
+  - Large, complex state machine. Allocates packet buffers (`malloc/realloc`) — grep shows some unchecked realloc patterns.
+  - Playback clock freeze logic.
+
+#### `src/recorder.h`/`recorder.c` (33/1467 lines, partial)
+- Purpose: video recording/replay buffer via ffmpeg pipes.
+- Notes: complex external-process integration.
+
+#### `src/profiler.h`/`profiler.c` (84/297 lines, not fully read)
+- Purpose: per-frame CPU stage profiler and overlay/CSV.
+
+#### `src/skins.h`/`skins.c` (62/899 lines, partial)
+- Purpose: skin/model/sound scanning, selection, preview, flip preferences.
+- Issues:
+  - Scans `kv6` dir using `file_dir_list` (works on Android assets).
+  - `skin_scan_file` uses `realloc` for entries (checked) and `calloc` for previews (checked).
+  - Uses `strcpy` for category labels and suffixes in controlled-size paths.
+  - Flip preference file parser validates hex carefully (good).
+  - Reloads/loads KV6 models and can free/rebuild.
+
+#### `src/aimtrainer.h`/`aimtrainer.c` (20/385 lines, partial)
+- Purpose: local aim trainer mode.
+- Notes:
+  - Saves/restores gamestate/fog.
+  - Uses `rand()` (`ms_rand` not used) and static state.
+  - Spawns targets, manages challenge.
+
+#### `src/td_horde.h/.c`, `src/td_physics.h/.c`, `src/td_server.h/.c`
+- Purpose: Tower Defense mode systems (horde, physics, server integration).
+- Large new feature files (205+133+56 headers, big .c files). Not fully read line-by-line.
+
+#### `src/smoke_ext*.h/.c` (smoke_ext, boss, intro, outfits, render, store, turrets)
+- Purpose: large “Smoke” extension/game mode package.
+- Many files, sizable. Not fully read.
+
+#### `src/flashlight_ext.h`/`flashlight_ext.c` (60/319 lines, partial)
+- Purpose: flashlight extension packet/state.
+- Simple fixed-size per-player state.
+
+#### `src/vr_presence_ext.h`/`vr_presence_ext.c` (60/426 lines, partial)
+- Purpose: VR presence receive/interpolate/render state.
+- Fixed-size arrays for 256 players.
+
+#### `src/pie_menu.h/.c`, `src/pie_menu_ext.h/.c`
+- Purpose: pie menu UI and network extension.
+- `pie_menu_ext.h` shows careful UTF-8/CP437 handling and frozen-menu semantics.
+
+#### `src/daytime_weather.h`/`daytime_weather.c` (82/174 lines)
+- Purpose: daytime/weather extension state and sky-time control.
+- Notes:
+  - Clean small state machine. Bounded waits (`3s` timeout) prevent hang. Ignores unnegotiated packets. 
+  - Uses `window_time()`/`demo_is_playing()`.
+
+#### `src/killfeed.h`/`killfeed.c` (36/52 lines)
+- Purpose: killfeed color/distance formatting helpers.
+- Simple and safe (`snprintf`, bounds checks).
+
+#### `src/bloodmarks.h`/`bloodmarks.c` (65/324 lines, partial)
+- Purpose: blood decals/marks.
+- Fixed pools.
+
+#### `src/damagenumbers.h`/`damagenumbers.c` (63/441 lines, partial)
+- Purpose: floating damage/heal numbers.
+- Notes:
+  - Tracks server-authoritative mode to avoid double counting (good).
+  - Uses camera projection matrix snapshot; fixed pool.
+
+#### `src/damagefx.h`/`damagefx.c` (39/71 lines)
+- Purpose: local damage vignette/shake envelope.
+- Simple, clamped, dt-based decay.
+
+#### `src/water.h/.c`, `src/shadow.h/.c`, `src/sky.h/.c`, `src/lighting.*`, `src/postprocess.*`, `src/glowing_blocks.*`
+- Covered above.
+
+### 3.9 Vendored/third-party in `src` (still audited for integration/risk)
+
+#### `src/lodepng/lodepng.h/.c` (2091/6993 lines)
+- Vendored PNG codec. Huge diff vs upstream ButterSpades copy (version/changes). No project-specific logic expected; risk is normal vendored-code size/bugs. Used by texture loader.
+
+#### `src/parson.h/.c` (275/2466 lines)
+- Vendored JSON parser. Big diff vs upstream. Used by network/ping/mapsearch/updater/etc. Grep shows `sprintf` in number formatting. Must be careful with untrusted JSON inputs.
+
+#### `src/ini.h/.c` (179/305 lines)
+- Vendored INI parser, modified.
+
+#### `src/microui.h/.c` (357/1696 lines)
+- Vendored immediate-mode UI, modified.
+
+#### `src/stb_truetype.h/.c` (5078/large C shim)
+- Vendored font rasterizer. Very large header implementation; diff huge vs upstream version.
+
+#### `src/dr_wav.c` (3725 lines)
+- Vendored WAV loader. Has TODOs from upstream.
+
+#### `src/zip.h/.c` (new, 40/? lines header shown by count; not in upstream)
+- Vendored minizip/zip helper (new in fork). Used likely for packages/assets.
+
+#### `src/http.h/.c` vs `src/httpclient.*`
+- Both present (http legacy + newer httpclient). Potential duplication/confusion.
+
+### 3.10 Data/lookup tables
+
+#### `src/model_normals.h` (large table header, 226+ lines)
+- Static normal lookup table for KV6. Data-only.
+
+#### `src/weapon_skin_scale.h` (23 lines)
+- Inline helper(s) for weapon skin scaling.
+
+#### `src/legacy_mod_skin.h` (21 lines)
+- Inline suffix allowlist for legacy mod reload sounds.
+
+#### `src/gles_immediate_stubs.h` (41 lines)
+- GL ES constants/shims.
+
+#### `src/color_correction.h` (31 lines)
+- GLSL snippet macro for color correction.
+
+### 3.11 Bench / tests
+
+#### `tests/legacy_mod_registry_test.c` (9 lines)
+- Tiny unit test for `legacy_mod_reload_suffix`.
+
+#### `tests/weapon_skin_scale_test.c` (20 lines)
+- Small test.
+
+#### `tests/orientation_smoothing_test.c` (191 lines)
+- Tests orientation smoothing behavior.
+
+#### `tests/recorder_ffmpeg_timing.c` (22 lines)
+- Small recorder timing test.
+
+Tests are narrow (good smoke tests) but do not cover networking, parsing, map/chunk, AABB ray edge cases, or the httpclient CA bundle.
+
+#### `tools/bench/bench.c` (239 lines), `tools/bench/stubs/bench_stubs.c` (229 lines), stub headers under `tools/bench/stubs/`
+- Headless benchmark harness for water/chunk/tesselator/libvxl paths. Stubs duplicate some map logic (explicitly commented) — useful but can drift from real `map.c`.
+
+### 3.12 `deps/`
+
+#### `deps/libvxl/libvxl.h` (270 lines), `deps/libvxl/libvxl.c` (844 lines)
+- Voxel map library (core dependency). Not fully line-audited here; used heavily by map/chunk. Any bug here affects everything.
+
+#### `deps/libdeflate.h` (present)
+- Header in repo (implementation linked/provided elsewhere in build? not fully inspected).
+
+#### `deps/mbedtls/*`, `deps/tweetnacl/*`
+- Third-party crypto/TLS/NaCl code vendored. Not audited line-by-line (huge, external). Security-sensitive but upstream libraries; main project risk is configuration/use (httpclient does cert setup manually).
+
+---
+
+## 4) Upstream ButterSpades comparison (functional parity)
+
+- Upstream reference: `/tmp/butterspades` (`utf-4096/butterspades`), 79 src files.
+- KyroSpades keeps all upstream files and adds 88 more. No upstream file removed.
+- **All 79 common files modified**. This is not a light patch fork; it is a deep behavioral fork.
+- Core gameplay/network/render files changed most: `network.c` (+~huge), `player.c`, `main.c`, `hud.c` (9248 lines now), `config.c`, `glx.c`, `window.c`, `texture.c`, `camera.c`, `cameracontroller.c`, `map.c`, `chunk.c`, `model.c`, `weapon.c`, `particle.c`, `sound.c`, `tesselator.c`.
+- Many changes are intentional features named in README (skins, demo playback/recording, aimtrainer, spectator FPV/roll, ADS zoom/FOV, dynamic FOV, chatlog, weather/day-night, object outlines, postprocess, dynamic lights, tower defense, smoke extension, teamplay, VR presence receive, flashlight ext, etc.).
+- Functional-parity risk areas vs upstream:
+  - **Player movement/camera/orientation/net correction**: heavily reworked (`player_net_correct/local_correct/render interpolation`, crouch instant, raw aim, free aim, spectator inertia). High risk of subtle desync/feel bugs despite intended improvements.
+  - **Network packet handlers**: expanded for extensions; packet-length validation must remain strict for every handler (not fully proven here).
+  - **Raycast/block placement/hit detection**: improved in some ways (AABB/ray bounds, terrain pick clipping) but diverges from upstream; can change edge-case gameplay.
+  - **Rendering path**: split across legacy/GLES/core with default shader/batching/postprocess/shadows; more complex than upstream and easier to regress.
+  - **Build/runtime flags**: `-Ofast` globally can alter FP behavior relative to upstream expectations.
+
+Conclusion on parity: **core architecture is recognizably ButterSpades/BetterSpades, but behavior is materially forked.** It may "function closely enough" for normal play, but parity is not provable from code inspection alone; the high-diff gameplay/network files mean regressions are plausible.
+
+---
+
+## 5) File-by-file quick index (coverage confirmation)
+
+Every requested source file (src .c/.h): `aabb.c/.h`, `aimtrainer.c/.h`, `block_placement.h`, `bloodmarks.c/.h`, `camera.c/.h`, `cameracontroller.c/.h`, `channel.c/.h`, `charset.c/.h`, `chathistory.c/.h`, `chatlog.c/.h`, `chunk.c/.h`, `client_key.c/.h`, `color_correction.h`, `common.h`, `config.c/.h`, `damagefx.c/.h`, `damagenumbers.c/.h`, `daytime_weather.c/.h`, `demo.c/.h`, `discord_ipc.c/.h`, `dr_wav.c`, `entitysystem.c/.h`, `file.c/.h`, `flashlight_ext.c/.h`, `font.c/.h`, `gles_immediate_stubs.h`, `glowing_blocks.c/.h`, `glx.c/.h`, `gmi.c/.h`, `grenade.c/.h`, `hashtable.c/.h`, `http.c/.h`, `httpclient.c/.h`, `hud.c/.h`, `ini.c/.h`, `killfeed.c/.h`, `legacy_mod_skin.h`, `lighting.c/.h`, `list.c/.h`, `localserver.c/.h`, `lodepng/lodepng.c/.h`, `log.c/.h`, `main.c/.h`, `map.c/.h`, `mapsearch.c/.h`, `matrix.c/.h`, `microui.c/.h`, `minheap.c/.h`, `model.c/.h`, `model_normals.h`, `network.c/.h`, `parson.c/.h`, `particle.c/.h`, `pie_menu.c/.h`, `pie_menu_ext.c/.h`, `ping.c/.h`, `player.c/.h`, `postprocess.c/.h`, `profiler.c/.h`, `recorder.c/.h`, `rpc.c/.h`, `scoreboard.h`, `shadow.c/.h`, `skins.c/.h`, `sky.c/.h`, `smoke_ext.c/.h`, `smoke_ext_boss.c`, `smoke_ext_intro.c/.h`, `smoke_ext_outfits.c/.h`, `smoke_ext_render.c`, `smoke_ext_store.c/.h`, `smoke_ext_turrets.c`, `sound.c/.h`, `stb_truetype.c/.h`, `td_horde.c/.h`, `td_physics.c/.h`, `td_server.c/.h`, `teamplay.c/.h`, `teamplay_draw.c/.h`, `tesselator.c/.h`, `texture.c/.h`, `tracer.c/.h`, `updater.c/.h`, `utils.c/.h`, `vr_presence_ext.c/.h`, `water.c/.h`, `weapon.c/.h`, `weapon_skin_scale.h`, `window.c/.h`, `zip.c/.h`.  
+Non-src project code files also audited at surface level: `deps/libvxl/libvxl.c/.h`, `deps/libdeflate.h`, `tests/*.c` (4 files), `tools/bench/bench.c`, `tools/bench/stubs/bench_stubs.c` (+ stub headers present under `tools/bench/stubs`).
+
+---
+
+## 6) Priority fixes (practical, highest value)
+
+1. **Fix `httpclient.c` embedded CA PEM corruption** (remove stray space in the broken base64 line; re-validate all 5 certs parse with mbedTLS). Add a small startup/unit check that parses the bundle.
+2. **Reconsider `-Ofast` globally** (or at least compile AABB/raycast/physics-sensitive units without fast-math). It conflicts with NaN/inf/precision-sensitive code paths.
+3. **Harden alloc/error paths**: check `minheap_create/clear`, `entitysystem_create`, `gmi_mode_detect_message` malloc, mapsearch publish/refresh races, and any realloc-assign patterns (`realloc` into same pointer).
+4. **Audit/fix ping thread safety**: protect `ping_result` and socket send/recv usage; or confine socket ops to worker thread.
+5. **Reduce per-frame GL/CPU overhead**: avoid per-quad VBO orphan/upload in `texture_draw_*`/`tesselator_draw` hot paths where batching is possible; cache uniform/state more aggressively; avoid GL gets in frame path.
+6. **Replace risky `strcpy/sprintf/strcat` in user/network/file-derived paths** with bounded `snprintf`/explicit length checks (hud/server list/chatlog/config/network name handling first).
+7. **Validate packet lengths rigorously in every `read_Packet*` handler** (network.c is the biggest risk due to size/divergence).
+8. **Add focused tests** for AABB ray edge cases, block placement coordinate mapping, CP437/UTF8 chat handling, httpclient URL/redirect/header parsing, and demo packet parsing.
+
+This audit is code-inspection based (no runtime build/profile executed in this turn). Findings above are grounded in the actual source read/diffs/scans listed at top.

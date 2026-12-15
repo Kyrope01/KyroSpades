@@ -53,6 +53,7 @@
 #include "grenade.h"
 #include "player.h"
 #include "hud.h"
+#include "td_server.h"
 #include "teamplay_draw.h"
 #include "teamplay.h"
 #include "chathistory.h"
@@ -219,6 +220,7 @@ unsigned int chat_history_pos;
 char         session_log_raw[SESSION_LOG_MAX][256];
 unsigned int session_log_color[SESSION_LOG_MAX];
 int          session_log_count = 0;
+unsigned int session_log_version = 0;
 
 static void chat_push_one(int channel, unsigned int color, const char* msg) {
         memmove(chat[channel][2], chat[channel][1], sizeof(chat[channel][0]) * (sizeof(chat[channel]) / sizeof(chat[channel][0]) - 2));
@@ -261,6 +263,7 @@ void chat_add(int channel, unsigned int color, const char* msg) {
                                 session_log_raw[session_log_count][sizeof(session_log_raw[0]) - 1] = 0;
                                 session_log_color[session_log_count] = color;
                                 session_log_count++;
+                                session_log_version++;
                         }
                         if(i == total_len) {
                                 reached_end = 1;
@@ -296,6 +299,7 @@ void chat_add(int channel, unsigned int color, const char* msg) {
                         session_log_raw[session_log_count][sizeof(session_log_raw[0]) - 1] = 0;
                         session_log_color[session_log_count] = color;
                         session_log_count++;
+                        session_log_version++;
                 }
         }
 }
@@ -304,8 +308,10 @@ void chat_clear(int channel) {
         memset(chat[channel][1], 0, sizeof(chat[channel][0]) * 127);
         memset(&chat_color[channel][1], 0, sizeof(chat_color[channel][0]) * 127);
         memset(&chat_timer[channel][1], 0, sizeof(chat_timer[channel][0]) * 127);
-        if(channel == 0)
+        if(channel == 0) {
                 session_log_count = 0;
+                session_log_version++;
+        }
 }
 
 char chat_popup[256] = {};
@@ -2092,10 +2098,13 @@ void keys(struct window_instance* window, int key, int scancode, int action, int
                 char save_name[128];
                 sprintf(save_name, "vxl/%ld.vxl", (long)save_time);
 
-                map_save_file(save_name);
-
-                sprintf(save_name, "Saved map as vxl/%ld.vxl", (long)save_time);
-                chat_add(0, 0x00FFFF, save_name);
+                if(map_save_file(save_name)) {
+                        sprintf(save_name, "Saved map as vxl/%ld.vxl", (long)save_time);
+                        chat_add(0, 0x00FFFF, save_name);
+                } else {
+                        sprintf(save_name, "Could not save map as vxl/%ld.vxl", (long)save_time);
+                        chat_add(0, 0xFF4040, save_name);
+                }
         } else if(key == WINDOW_KEY_RECORDING && action == WINDOW_PRESS) {
                 recorder_toggle_recording();
         }
@@ -2259,6 +2268,10 @@ void deinit() {
            context alive through all texture, display-list and shader cleanup. */
         if(network_connected)
                 network_disconnect();
+        /* The tower defense host runs its own thread and calls back into
+           the HUD roster when a map advances. Stop it before the HUD and
+           the map storage go away, so the thread cannot touch them. */
+        td_server_stop();
         /* The collapse worker may enqueue chunk work; stop it before joining
            chunk workers, and keep map/water/lighting storage alive until both. */
         map_stop_worker();

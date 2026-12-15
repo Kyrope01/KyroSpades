@@ -33,8 +33,8 @@ for name, end, expected_sites in (
     ("naive", "static void emit_textured_face", 1),
     ("textured", "void chunk_update_all", 1),
 ):
-    body = chunk_src.split(f"void chunk_generate_{name}(", 1)[1].split(end, 1)[0]
-    assert "bool separate_water_surface = water_surface_enabled();" in body
+    body = chunk_src[chunk_src.rindex(f"static void chunk_generate_{name}_snap("):].split(end, 1)[0]
+    assert "bool separate_water_surface = snap->separate_water;" in body
     assert body.count(hide_call) == expected_sites, (
         f"{name} must apply the submerged-block filter in every face pass"
     )
@@ -50,8 +50,8 @@ assert "solid_array_isair(blocks, x, (int)WATER_LEVEL, z)" in hide_helper
 
 # Damage overlays use the same exposed-water test as the terrain meshers.
 map_src = (root / "src/map.c").read_text()
-damage_body = map_src.split("static bool damaged_voxel_update(", 1)[1].split(
-    "void map_damaged_voxels_render(", 1
+damage_body = map_src.split("void map_damaged_voxels_render(", 1)[1].split(
+    "struct map_work_packet", 1
 )[0]
 assert "water_surface_enabled()" in damage_body
 assert "map_isair(x, (int)WATER_LEVEL, z)" in damage_body

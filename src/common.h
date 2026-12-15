@@ -186,6 +186,10 @@ const char* reason_disconnect(int code);
 extern char         session_log_raw[SESSION_LOG_MAX][256];
 extern unsigned int session_log_color[SESSION_LOG_MAX];
 extern int          session_log_count;
+/* Moves whenever the session log's contents change. A reader that
+   caches what it built watches this instead of walking the whole log
+   again to notice. */
+extern unsigned int session_log_version;
 
 #define SCREEN_NONE 0
 #define SCREEN_TEAM_SELECT 1

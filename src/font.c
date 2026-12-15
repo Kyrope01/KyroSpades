@@ -51,12 +51,20 @@ static const struct { int first; int count; } font_ranges[] = {
 };
 #define FONT_RANGE_COUNT ((int)(sizeof(font_ranges) / sizeof(font_ranges[0])))
 
+/* The glyph geometry of a string is uploaded to the GPU on every frame.
+   One glyph takes 12 floats in each array: six vertices of two floats
+   each, for the positions and for the texture coordinates. */
+#define FONT_BUFFER_FLOATS (2048 * 8)
 static float* font_vertex_buffer;
 /* Normalised [0,1] texture coordinates. They used to be fixed point shorts
    scaled by 8192 with a matching GL_TEXTURE matrix; that matrix is per-context
    global state, so leaving it installed silently divided the texture
    coordinates of every other textured draw in the frame. */
 static float* font_coords_buffer;
+/* One buffer holds the vertices and the coordinates of a string back to
+   back, so the whole string reaches the GPU in a single glBufferData
+   call instead of a buffer store plus two buffer updates. */
+static float* font_upload_buffer;
 static enum font_type font_current_type = FONT_FIXEDSYS;
 
 static void* font_data_fixedsys;
@@ -71,6 +79,7 @@ struct __attribute__((packed)) font_backed_id {
 };
 
 struct font_backed_data {
+	struct font_backed_id id;
 	stbtt_packedchar* cdata;
 	int range_offset[FONT_RANGE_COUNT];
 	int total_chars;
@@ -78,11 +87,21 @@ struct font_backed_data {
 	int w, h;
 };
 
+/* The atlas cache is bounded. The HUD asks for a handful of sizes, but
+   nothing stops a caller from asking for a new one every frame, and
+   every atlas costs a texture and a packed glyph table. The least
+   recently used atlas is dropped once the cache is full. */
+#define FONT_CACHE_MAX 32
+static struct font_backed_data* font_cache_order[FONT_CACHE_MAX];
+static int font_cache_count;
+
 void font_init() {
-	font_vertex_buffer = malloc(2048 * 8 * sizeof(float));
+	font_vertex_buffer = malloc(FONT_BUFFER_FLOATS * sizeof(float));
 	CHECK_ALLOCATION_ERROR(font_vertex_buffer)
-	font_coords_buffer = malloc(2048 * 8 * sizeof(float));
+	font_coords_buffer = malloc(FONT_BUFFER_FLOATS * sizeof(float));
 	CHECK_ALLOCATION_ERROR(font_coords_buffer)
+	font_upload_buffer = malloc(FONT_BUFFER_FLOATS * 2 * sizeof(float));
+	CHECK_ALLOCATION_ERROR(font_upload_buffer)
 
 	font_data_fixedsys = file_load("fonts/Fixedsys.ttf");
 	CHECK_ALLOCATION_ERROR(font_data_fixedsys)
@@ -91,6 +110,7 @@ void font_init() {
 	font_data_fantasy  = file_load("fonts/ft88.ttf");
 	CHECK_ALLOCATION_ERROR(font_data_fantasy)
 
+	font_cache_count = 0;
 	ht_setup(&fonts_backed, sizeof(struct font_backed_id), sizeof(struct font_backed_data), 8);
 }
 
@@ -129,14 +149,57 @@ static int font_glyph_index(struct font_backed_data* f, unsigned cp) {
 	return -1;
 }
 
+/* Move an atlas to the end of the recency list. */
+static void font_cache_touch(struct font_backed_data* f) {
+	for(int i = 0; i < font_cache_count; i++) {
+		if(font_cache_order[i] != f)
+			continue;
+		for(int j = i; j + 1 < font_cache_count; j++)
+			font_cache_order[j] = font_cache_order[j + 1];
+		font_cache_order[font_cache_count - 1] = f;
+		return;
+	}
+}
+
+static void font_cache_forget(struct font_backed_data* f) {
+	for(int i = 0; i < font_cache_count; i++) {
+		if(font_cache_order[i] != f)
+			continue;
+		for(int j = i; j + 1 < font_cache_count; j++)
+			font_cache_order[j] = font_cache_order[j + 1];
+		font_cache_count--;
+		return;
+	}
+}
+
+/* Drop the least recently used atlas. The copy of the entry is taken
+   before the table is touched: erasing the node frees the value that
+   the pointer refers to. */
+static void font_cache_evict_oldest(void) {
+	if(font_cache_count <= 0)
+		return;
+	struct font_backed_data* oldest = font_cache_order[0];
+	if(!oldest)
+		return;
+	struct font_backed_id old_id = oldest->id;
+	GLuint old_tex = oldest->texture_id;
+	stbtt_packedchar* old_cdata = oldest->cdata;
+	font_cache_forget(oldest);
+	ht_erase(&fonts_backed, &old_id);
+	glDeleteTextures(1, &old_tex);
+	free(old_cdata);
+}
+
 static struct font_backed_data* font_find(float h) {
 	if(font_current_type == FONT_SMALLFNT)
 		h *= 1.5F;
 
 	struct font_backed_id id = (struct font_backed_id) { .type = font_current_type, .size = h };
 	struct font_backed_data* f_cached = ht_lookup(&fonts_backed, &id);
-	if(f_cached)
+	if(f_cached) {
+		font_cache_touch(f_cached);
 		return f_cached;
+	}
 
 	void* file;
 	switch(font_current_type) {
@@ -150,6 +213,7 @@ static struct font_backed_data* font_find(float h) {
 	for(int i = 0; i < FONT_RANGE_COUNT; i++) total += font_ranges[i].count;
 
 	struct font_backed_data f;
+	f.id = id;
 	f.total_chars = total;
 	f.cdata = malloc(total * sizeof(stbtt_packedchar));
 	CHECK_ALLOCATION_ERROR(f.cdata)
@@ -166,23 +230,53 @@ static struct font_backed_data* font_find(float h) {
 		off += font_ranges[i].count;
 	}
 
+	/* The atlas has to fit into a texture the driver accepts. A texture
+	   above the limit is not created at all, so the growth is capped at
+	   the reported maximum and a font that does not fit is refused
+	   instead of uploaded as a broken atlas. */
 	int max_size = 0;
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_size);
+	if(max_size < 256)
+		max_size = 256;
 
 	f.w = 256;
 	f.h = 256;
+	if(f.w > max_size) f.w = max_size;
+	if(f.h > max_size) f.h = max_size;
 	void* temp_bitmap = NULL;
+	int packed = 0;
 	while(1) {
-		temp_bitmap = realloc(temp_bitmap, f.w * f.h);
-		CHECK_ALLOCATION_ERROR(temp_bitmap)
+		void* grown = realloc(temp_bitmap, (size_t)f.w * (size_t)f.h);
+		if(!grown) {
+			free(temp_bitmap);
+			free(f.cdata);
+			return NULL;
+		}
+		temp_bitmap = grown;
 		stbtt_pack_context spc;
 		if(!stbtt_PackBegin(&spc, temp_bitmap, f.w, f.h, 0, 1, NULL)) {
 			free(temp_bitmap); free(f.cdata); return NULL;
 		}
 		int ok = stbtt_PackFontRanges(&spc, file, 0, ranges, FONT_RANGE_COUNT);
 		stbtt_PackEnd(&spc);
-		if(ok || (f.w >= max_size && f.h >= max_size)) break;
-		if(f.h > f.w) f.w *= 2; else f.h *= 2;
+		if(ok) {
+			packed = 1;
+			break;
+		}
+		/* Grow the shorter side, never past the maximum texture size. */
+		if(f.h > f.w) {
+			if(f.w >= max_size) break;
+			f.w = (f.w * 2 > max_size) ? max_size : f.w * 2;
+		} else {
+			if(f.h >= max_size) break;
+			f.h = (f.h * 2 > max_size) ? max_size : f.h * 2;
+		}
+	}
+	if(!packed) {
+		log_error("font: the atlas of size %f does not fit into a %dx%d texture", h, max_size, max_size);
+		free(temp_bitmap);
+		free(f.cdata);
+		return NULL;
 	}
 
 	log_info("font texsize: %i:%ipx [size %f] type: %i", f.w, f.h, h, font_current_type);
@@ -216,8 +310,25 @@ static struct font_backed_data* font_find(float h) {
 
 	free(temp_bitmap);
 
-	ht_insert(&fonts_backed, &id, &f);
-	return ht_lookup(&fonts_backed, &id);
+	/* Make room before the new atlas goes in, so the cache never grows
+	   past its bound. */
+	while(font_cache_count >= FONT_CACHE_MAX)
+		font_cache_evict_oldest();
+
+	if(ht_insert(&fonts_backed, &id, &f) != HT_INSERTED) {
+		glDeleteTextures(1, &f.texture_id);
+		free(f.cdata);
+		return NULL;
+	}
+	struct font_backed_data* stored = ht_lookup(&fonts_backed, &id);
+	if(!stored) {
+		ht_erase(&fonts_backed, &id);
+		glDeleteTextures(1, &f.texture_id);
+		free(f.cdata);
+		return NULL;
+	}
+	font_cache_order[font_cache_count++] = stored;
+	return stored;
 }
 
 float font_length(float h, char* text) {
@@ -245,73 +356,20 @@ bool font_remove_callback(void* key, void* value, void* user) {
 	struct font_backed_data* f = (struct font_backed_data*)value;
 	glDeleteTextures(1, &f->texture_id);
 	free(f->cdata);
+	f->cdata = NULL;
 	return true;
 }
 
 void font_reset() {
 	ht_iterate_remove(&fonts_backed, NULL, font_remove_callback);
+	/* The entries the callback freed are gone: the recency list must not
+	   keep pointers to them. */
+	font_cache_count = 0;
 }
 
-void font_render(float x, float y, float h, char* text) {
-	struct font_backed_data* font = font_find(h);
-	if(!font) return;
-	/* Text is textured: submit any batched solid quads first so the HUD keeps
-	   its painter's-order semantics. */
-	glx_client_state_invalidate();
-	glx_batch2d_flush();
-
-	size_t k = 0;
-	float x2 = x;
-	float y2 = h * 0.75F;
-	const char* s = text;
-	for(;;) {
-		unsigned cp = font_utf8_next(&s);
-		if(cp == 0) break;
-		if(cp == '\n') { x2 = x; y2 += h; continue; }
-
-		/* The vertex/coord buffers hold 2048*8 components and we write 12 per glyph.
-		   Without this guard, a long string (more likely on a wide landscape
-		   surface where text wraps less) overruns the buffer and segfaults the
-		   render thread (SEGV_ACCERR). Stop emitting glyphs before that happens. */
-		if(k + 12 > 2048 * 8) break;
-
-		int idx = font_glyph_index(font, cp);
-		if(idx < 0) idx = font_glyph_index(font, '?');
-		if(idx < 0) continue;
-
-		stbtt_aligned_quad q;
-		stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x2, &y2, &q, 0);
-
-		font_coords_buffer[k + 0] = q.s0;
-		font_coords_buffer[k + 1] = q.t1;
-		font_coords_buffer[k + 2] = q.s1;
-		font_coords_buffer[k + 3] = q.t1;
-		font_coords_buffer[k + 4] = q.s1;
-		font_coords_buffer[k + 5] = q.t0;
-
-		font_coords_buffer[k + 6] = q.s0;
-		font_coords_buffer[k + 7] = q.t1;
-		font_coords_buffer[k + 8] = q.s1;
-		font_coords_buffer[k + 9] = q.t0;
-		font_coords_buffer[k + 10] = q.s0;
-		font_coords_buffer[k + 11] = q.t0;
-
-		font_vertex_buffer[k + 0] = q.x0;
-		font_vertex_buffer[k + 1] = -q.y1 + y;
-		font_vertex_buffer[k + 2] = q.x1;
-		font_vertex_buffer[k + 3] = -q.y1 + y;
-		font_vertex_buffer[k + 4] = q.x1;
-		font_vertex_buffer[k + 5] = -q.y0 + y;
-
-		font_vertex_buffer[k + 6] = q.x0;
-		font_vertex_buffer[k + 7] = -q.y1 + y;
-		font_vertex_buffer[k + 8] = q.x1;
-		font_vertex_buffer[k + 9] = -q.y0 + y;
-		font_vertex_buffer[k + 10] = q.x0;
-		font_vertex_buffer[k + 11] = -q.y0 + y;
-		k += 12;
-	}
-
+/* Draw a finished run of glyphs: the buffers hold `k` floats of
+   vertices and the same number of coordinates. */
+static void font_draw_glyphs(struct font_backed_data* font, int k) {
 	if(k == 0)
 		return;
 
@@ -339,9 +397,12 @@ void font_render(float x, float y, float h, char* text) {
 		glBindBuffer(GL_ARRAY_BUFFER, font_stream_vbo);
 		size_t vertex_bytes = (size_t)k * sizeof(float);
 		size_t coord_bytes = (size_t)k * sizeof(float);
-		glBufferData(GL_ARRAY_BUFFER, vertex_bytes + coord_bytes, NULL, GL_STREAM_DRAW);
-		glBufferSubData(GL_ARRAY_BUFFER, 0, vertex_bytes, font_vertex_buffer);
-		glBufferSubData(GL_ARRAY_BUFFER, vertex_bytes, coord_bytes, font_coords_buffer);
+		/* The vertices and the coordinates are copied back to back into
+		   one staging buffer, so the whole string is uploaded with a
+		   single call instead of a buffer store plus two updates. */
+		memcpy(font_upload_buffer, font_vertex_buffer, vertex_bytes);
+		memcpy(font_upload_buffer + k, font_coords_buffer, coord_bytes);
+		glBufferData(GL_ARRAY_BUFFER, vertex_bytes + coord_bytes, font_upload_buffer, GL_STREAM_DRAW);
 		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void*)0);
 		glEnableVertexAttribArray(0);
 		glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, (void*)vertex_bytes);
@@ -382,6 +443,114 @@ void font_render(float x, float y, float h, char* text) {
 	glBindTexture(GL_TEXTURE_2D, 0);
 	glDisable(GL_TEXTURE_2D);
 #endif
+}
+
+/* The glyphs of a string, written into the shared buffers. Each glyph
+   is written once per offset, so an outline can be drawn from the same
+   geometry the text itself is drawn from: the glyph is looked up and
+   placed once, and the copies are the same quads moved by a pixel.
+   The buffers hold FONT_BUFFER_FLOATS components and we write 12 per
+   glyph; a run that outgrows them is drawn in as many pieces as it
+   needs, so a long string is never cut short. */
+static void font_render_offsets(struct font_backed_data* font, float x, float y, float h,
+                                char* text, const float* offsets, int offset_count) {
+	size_t k = 0;
+	float x2 = x;
+	float y2 = h * 0.75F;
+	const char* s = text;
+	for(;;) {
+		unsigned cp = font_utf8_next(&s);
+		if(cp == 0) break;
+		if(cp == '\n') { x2 = x; y2 += h; continue; }
+
+		int idx = font_glyph_index(font, cp);
+		if(idx < 0) idx = font_glyph_index(font, '?');
+		if(idx < 0) continue;
+
+		stbtt_aligned_quad q;
+		stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x2, &y2, &q, 0);
+
+		for(int o = 0; o < offset_count; ++o) {
+			/* The vertex/coord buffers hold FONT_BUFFER_FLOATS components and we write 12 per glyph.
+			   Without this guard, a long string (more likely on a wide landscape
+			   surface where text wraps less) overruns the buffer and segfaults the
+			   render thread (SEGV_ACCERR). What does fit is drawn, and the rest
+			   of the string follows in the next piece. */
+			if(k + 12 > FONT_BUFFER_FLOATS) {
+				font_draw_glyphs(font, (int)k);
+				k = 0;
+			}
+			const float ox = offsets[o * 2];
+			const float oy = offsets[o * 2 + 1];
+
+			font_coords_buffer[k + 0] = q.s0;
+			font_coords_buffer[k + 1] = q.t1;
+			font_coords_buffer[k + 2] = q.s1;
+			font_coords_buffer[k + 3] = q.t1;
+			font_coords_buffer[k + 4] = q.s1;
+			font_coords_buffer[k + 5] = q.t0;
+
+			font_coords_buffer[k + 6] = q.s0;
+			font_coords_buffer[k + 7] = q.t1;
+			font_coords_buffer[k + 8] = q.s1;
+			font_coords_buffer[k + 9] = q.t0;
+			font_coords_buffer[k + 10] = q.s0;
+			font_coords_buffer[k + 11] = q.t0;
+
+			font_vertex_buffer[k + 0] = q.x0 + ox;
+			font_vertex_buffer[k + 1] = -q.y1 + y + oy;
+			font_vertex_buffer[k + 2] = q.x1 + ox;
+			font_vertex_buffer[k + 3] = -q.y1 + y + oy;
+			font_vertex_buffer[k + 4] = q.x1 + ox;
+			font_vertex_buffer[k + 5] = -q.y0 + y + oy;
+
+			font_vertex_buffer[k + 6] = q.x0 + ox;
+			font_vertex_buffer[k + 7] = -q.y1 + y + oy;
+			font_vertex_buffer[k + 8] = q.x1 + ox;
+			font_vertex_buffer[k + 9] = -q.y0 + y + oy;
+			font_vertex_buffer[k + 10] = q.x0 + ox;
+			font_vertex_buffer[k + 11] = -q.y0 + y + oy;
+			k += 12;
+		}
+	}
+
+	font_draw_glyphs(font, (int)k);
+}
+
+void font_render(float x, float y, float h, char* text) {
+	struct font_backed_data* font = font_find(h);
+	if(!font) return;
+	/* Text is textured: submit any batched solid quads first so the HUD keeps
+	   its painter's-order semantics. */
+	glx_client_state_invalidate();
+	glx_batch2d_flush();
+
+	static const float here[2] = {0.F, 0.F};
+	font_render_offsets(font, x, y, h, text, here, 1);
+}
+
+void font_render_outlined(float x, float y, float h, char* text, float a) {
+	struct font_backed_data* font = font_find(h);
+	if(!font) return;
+	/* Text is textured: submit any batched solid quads first so the HUD keeps
+	   its painter's-order semantics. */
+	glx_client_state_invalidate();
+	glx_batch2d_flush();
+
+	float color[4];
+	glx_get_current_color(color);
+
+	/* The outline: the same glyph four times, once each way. The glyphs are
+	   placed once and the copies are the same quads moved by a pixel, so an
+	   outlined string costs two draws instead of five. */
+	static const float outline[8] = {-1.F, 0.F, 1.F, 0.F, 0.F, -1.F, 0.F, 1.F};
+	glColor4f(0.F, 0.F, 0.F, a);
+	font_render_offsets(font, x, y, h, text, outline, 4);
+
+	/* The text itself, in its own colour. */
+	glColor4f(color[0], color[1], color[2], color[3]);
+	static const float here[2] = {0.F, 0.F};
+	font_render_offsets(font, x, y, h, text, here, 1);
 }
 
 void font_render_shadow(float x, float y, float h, char* text, float a) {

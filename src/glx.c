@@ -1607,6 +1607,12 @@ void glx_draw_ring_segment_2d(float cx, float cy, float inner_radius, float oute
            || inner_radius < 0.0F || outer_radius <= 0.0F
            || outer_radius <= inner_radius || end_angle <= start_angle || steps < 1)
                 return;
+        /* The samples are written into a fixed buffer, so their count is
+           capped: a caller that asks for more than the buffer holds gets
+           the most it can take, and the ring is drawn a little coarser
+           rather than overrunning the buffer. */
+        if(steps > 1024)
+                steps = 1024;
         /* A bounded static buffer is portable and cannot exhaust the stack.
            The render context is single-threaded (main thread only), so a
            static buffer is safe here. It is only read by the streaming paths

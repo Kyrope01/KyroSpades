@@ -1110,9 +1110,15 @@ int mu_textbox_raw(mu_Context *ctx, char *buf, int bufsz, mu_Id id, mu_Rect r,
   int opt)
 {
   int res = 0;
-  size_t len_raw = strlen(buf);
-  int len = (int)len_raw;
-  if (len < 0 || len > bufsz) len = bufsz; /* guard against size_t->int overflow */
+  size_t len_raw;
+  int len;
+  if (bufsz <= 0) { return 0; }
+  len_raw = strlen(buf);
+  len = (int)len_raw;
+  if (len < 0 || len >= bufsz) {
+    len = bufsz - 1;
+    buf[len] = '\0';
+  }
   mu_Font font = ctx->style->font;
   mu_update_control(ctx, id, r, opt | MU_OPT_HOLDFOCUS);
 

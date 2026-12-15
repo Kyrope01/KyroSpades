@@ -1,0 +1,285 @@
+# KyroSpades repository-wide C/header audit
+
+**Date:** 2026-12-14  
+**Scope:** 479 tracked `.c`/`.h` files, 317,431 lines  
+(`src/` 168/102,006 · `deps/` 302/214,275 · `tests/` 4/242 · `tools/` 5/908)  
+**Branch:** `arena/105d727d-kyrospades` @ `77b834bf`  
+**Method:** direct source review, GCC 12.2 flag proofs, cppcheck 2.24-dev (82 `src` units), Lizard CCN over 2,718 functions, headless bench, dependency byte-diff, test suite run.
+
+Severity legend: **Critical** = remote crash/corruption or universal build-flag defect · **High** = remotely triggerable memory-safety or state-corruption · **Medium** = race, local DoS, or wrong gameplay state · **Low** = hygiene, portability, or incomplete hardening · **Lead** = profiling/observation candidate, not a proven defect.
+
+---
+
+## 1. Confirmed defects
+
+### 1.1 [Critical] Universal `-Ofast` compiles away every `isfinite()` network guard
+
+| | |
+|---|---|
+| **Where** | `CMakeLists.txt:57-70` (all GNU/Clang configs); sole exemption `src/CMakeLists.txt:250` (`water.c` → `-fno-fast-math`) |
+| **Proven by** | `/tmp/ks-boundary-proof/proof.c` under GCC 12.2, A/B `-O2` vs `-Ofast` |
+| **Impact** | Hostile-server NaN/Inf injection past every finite-value defense |
+
+Side-by-side (`gcc -O2` vs `gcc -Ofast`, same source):
+
+| Check | `-O2` | `-Ofast` (project Release) |
+|---|---|---|
+| `isfinite(NaN)` rejects | YES | **NO — returns 1** |
+| Grenade-style guard rejects NaN pos | YES | **NO — accepts** |
+| Grenade-style guard rejects Inf vel | YES | YES (magnitude check still fires) |
+| Orientation guard rejects NaN | YES | **NO — accepts** |
+| Orientation guard rejects 1e30 (lenv→Inf) | YES | YES (`lenv > 2.0F` catches Inf) |
+| `63.0F - NaN` stays non-finite under `isfinite` | correctly non-finite | **treated as finite** |
+
+Under `-Ofast` (`-ffast-math`), `isfinite(NaN)` folds to true, so `!isfinite(x)` never triggers; every subsequent comparison with NaN is false, so magnitude clamps also pass. Inf still dies on `fabsf(...) > threshold`, but NaN sails through.
+
+Guards that are therefore dead in Release builds:
+
+- `src/network.c:1193-1197` — `read_PacketGrenade` (fuse/pos/vel)
+- `src/network.c:976` — `read_PacketOrientationData` (`lenv`)
+- Any future `isfinite` added under the same flag set
+
+**Fix (pick one, preferably both):**
+1. Replace `-Ofast` with `-O2 -ffp-contract=fast` (keep fast contract, drop unsafe math assumptions). Keep `-Ofast` only where a profile proves it is needed, file-by-file.
+2. At trust boundaries, validate with bit-level checks that survive fast-math, e.g. mask the exponent: `(bits & 0x7F800000u) != 0x7F800000u` for finite, or compile only `src/network.c` (and any other boundary TU) with `-fno-fast-math` the way `water.c` already is.
+
+---
+
+### 1.2 [High] Server floats accepted with no finite check at all
+
+Even if 1.1 is fixed, these handlers forward raw wire floats with **zero** validation. All are reachable from an untrusted server (or a MITM on non-TLS game traffic):
+
+| Handler | Location | Sink |
+|---|---|---|
+| `read_PacketPositionData` | `src/network.c:950-959` | `player_local_correct(p->x, 63.0F - p->z, p->y)` |
+| `read_PacketMoveObject` | `src/network.c:1320-1335+` | CTF base/flag `gamestate` positions |
+| `read_PacketCreatePlayer` | `src/network.c:713-715` | `players[].pos` |
+| `read_PacketSetHP` | `src/network.c:1265-1267` | `local_player_last_damage_{x,y,z}` |
+| `read_PacketWorldUpdate` 0.75/0.76 | `src/network.c:917-945` | `player_net_correct`, `player_set_orientation` |
+
+NaN positions propagate into camera, physics, ESP, damage markers, and CTF intel logic. Infinite/NaN orientation produces `acosf`/`atan2f` NaNs that poison the view matrix.
+
+**Fix:** one shared helper, e.g. `static bool net_finite_f32(float v)` using bit-masks (immune to fast-math), called at the top of every handler that touches a float; reject the packet on failure. Add a unit test per handler with NaN/Inf payloads.
+
+---
+
+### 1.3 [High] Map transfer can allocate ~2 GiB (and `exit(1)` on OOM)
+
+| | |
+|---|---|
+| **Where** | `src/network.c:580-598` (decompress loop), `src/network.c:~556-597` (`read_PacketMapChunk` grow path) |
+| **Caps** | decompressed: grows 1 MiB at a time until `INT_MAX` (~2 GiB); compressed: same `INT_MAX` bound |
+| **OOM path** | `CHECK_ALLOCATION_ERROR` (`src/common.h:200-204`) → `log_fatal` + **`exit(1)`** |
+
+A malicious server sends `MapStart` with a huge `map_size`, streams crafted zlib that expands without bound, and forces the client either to hold ~2 GiB resident or to terminate. Both are remote DoS.
+
+**Fix:** hard-cap both buffers at a realistic VXL ceiling (worst-case 512×512×64 span encoding is far below 64 MiB; even pathological maps stay tens of MiB). On cap hit, drop the transfer, show a popup, and disconnect — never `exit()`. Distinguish “allocation failed” from “protocol exceeded limit”.
+
+---
+
+### 1.4 [High] Malformed map cache accepted; server then skips real transfer
+
+| | |
+|---|---|
+| **Where** | `src/network.c:832-848` (MapStart 0.76 cache path) |
+| **Root** | `map_vxl_load` is `void` (`src/map.c:885-887`); `map_replace_vxl` returns `bool` but callers ignore it |
+
+Sequence:
+1. Cache file exists and reads → `network_map_cached = 1` (`network.c:836`) **before** load is proven.
+2. `map_vxl_load` → `map_replace_vxl` → `libvxl_create` fails on corrupt data → **old map kept** (`map.c:873`).
+3. Client sends `PACKET_MAPCACHED` with `cached=1` (`network.c:846-848`).
+4. Server therefore **does not send** real map data.
+5. `chunk_rebuild_all()` runs on the stale map; the session proceeds with the wrong world while believing the cache was good.
+
+Same void-return blind spot on the success path: `network.c:604` and `demo.c:632`, `hud.c:6197` call `map_vxl_load` then unconditionally `chunk_rebuild_all()`.
+
+**Fix:** change `map_vxl_load` to `bool`; set `network_map_cached` only after success; on failure fall back to requesting a full transfer (send `cached=0`), keep the previous map, and do not rebuild. Cover with a corrupted-cache fixture test.
+
+---
+
+### 1.5 [Medium] `map_total_blocks()` data race + LLP64 undercount
+
+| | |
+|---|---|
+| **Where** | `src/map.c:911-926` |
+
+Two independent bugs in one function:
+
+1. **Race:** cache read at `912-913` is outside `map_lock`; store at `924` is **after** `pthread_rwlock_unlock` (922). A concurrent `map_set` (`map.c:727` sets `total_blocks_cache = -1` under the write lock) can be overwritten with a stale total computed from a pre-edit snapshot. Torn/`-1` interleavings are UB on plain `int`.
+2. **Portability:** `__builtin_popcountl(map.geometry[i])` where `map.geometry` is `size_t*`. On Windows LLP64, `unsigned long` is 32-bit and `size_t` is 64-bit, so each word is silently truncated — every block whose geometry bit sits in the upper 32 bits of a word is not counted. Linux LP64 is accidentally correct.
+
+**Fix:** compute under the read lock and publish the cache before unlock (or use an atomic with a generation counter); count with `__builtin_popcountll` on an explicit `uint64_t`, or two `popcount`s of the low/high halves. Add a Windows CI job that asserts a known map’s block count.
+
+---
+
+### 1.6 [Medium] Chunk-worker packet snapshot is incomplete
+
+| | |
+|---|---|
+| **Where** | `src/chunk.c:76-91` (packet), worker read sites in mesher |
+
+The packet copies only `textured_blocks`, `greedy_meshing`, `ambient_occlusion`. Meshers still read mutable globals: lighting tables, shadow state, water flags, texture selection, and the rest of `RENDER_OPTIONS` (which `hud.c` replaces wholesale via one `memcpy`). A settings commit mid-mesh can tear fields between `tesselator_create()` and dispatch — the exact hazard the comment at `chunk.c:76-81` describes for the three fields it *does* snapshot.
+
+**Fix:** snapshot every input the worker reads (full `RENDER_OPTIONS` plus lighting/shadow/water/texture pointers or copies) into the packet at enqueue time; workers must not touch globals.
+
+---
+
+### 1.7 [Medium] Deferred chunk upload bypasses the next frame’s budget
+
+| | |
+|---|---|
+| **Where** | `src/chunk.c:1403-1428` |
+
+`chunk_update_all` starts each frame with `ms_per_quad = 0.0F` (`1405`). The budget estimate at `1421` runs only `if(ms_per_quad > 0.0F)`. A result stashed by `chunk_result_deferred` (`1425-1426`) is re-entered at the **top** of the next frame (`1410-1412`) while `ms_per_quad` is still zero — so the very chunk that was too expensive to upload is uploaded **unbudgeted** as the first upload of the new frame. The comment at `1419-1420` claims the estimate covers the stash; the code does not.
+
+**Fix:** persist `ms_per_quad` across frames (static / EWMA), and always charge the stash against the budget using either the carried estimate or a conservative default (e.g. `budget` as the cost of any single deferred upload).
+
+---
+
+### 1.8 [Medium] Legacy `src/http.h` has no safety rails
+
+| | |
+|---|---|
+| **Where** | `src/http.h` (cppcheck: 24× `nullPointerOutOfMemory` on the alloc cluster at `368-388`, `551`) |
+| **Callers** | `src/http.c`, `src/hud.c` only (modern path is `httpclient.c`) |
+
+Confirmed by review: unterminated string searches, unchecked `malloc`, unbounded buffer growth, partial-`send` treated as success, no connect/read deadlines. Contrast `src/httpclient.c:65-76`, which already has header/body caps, timeouts, and abort slices.
+
+**Fix:** migrate the remaining `http.h` callers (HUD news/patch fetches) onto `httpclient.c`, or port the same caps/timeouts into `http.h`. Delete the legacy header once callers are gone.
+
+---
+
+### 1.9 [Medium] `recorder.c` NULL deref in audio/video mux loop (cppcheck error)
+
+| | |
+|---|---|
+| **Where** | `src/recorder.c:1510-1512` (and `1486-1488` for `save_aenc`) |
+| **cppcheck** | `error: nullPointer: Null pointer dereference: as` ×2 |
+
+`AVStream* as` and `AVCodecContext* save_aenc` are created only under `a_count > 0 && save_aenc` (`recorder.c:1428+`, `715-720`). The interleave loop (`1478`) keys off `mux_a_count`, not `as != NULL`. If stream creation fails (`avformat_new_stream` NULL) or `save_aenc` was freed on `avcodec_open2` failure (`1345`) while `mux_a_count > 0`, the audio branch dereferences NULL.
+
+**Fix:** treat “audio stream unavailable” as `mux_a_count = 0`, or `assert`/`break` when `as == NULL || save_aenc == NULL` before the loop. Add a fault-injection test that forces `avformat_new_stream` failure.
+
+---
+
+### 1.10 [Medium] libvxl encode path: empty column → uninitialized read + unbounded write
+
+| | |
+|---|---|
+| **Where** | `deps/libvxl/libvxl.c:349-354` (`libvxl_column_encode`), alloc at `202` |
+| **Callers** | `map_save_file` → `libvxl_writefile` → `libvxl_stream_read` (`map.c:899-903`) |
+
+`libvxl_create` allocates `chunk->blocks` with `malloc` (not zeroed). `libvxl_column_encode` unconditionally reads `chunk->blocks[chunk_offsets[...]].position` even when `chunk->index == 0` (fully air column after repeated `map_setair`). That is an uninitialized read whose `key_getz` can be any `uint32`, driving span lengths far past the caller’s buffer (`libvxl_write` has **no size parameter** at all; the stream buffer is only `chunk_size * 2`).
+
+Reaching an empty column is realistic: `ACTION_DESTROY`/`ACTION_SPADE` can remove every block in a column.
+
+**Fix:** in `libvxl_column_encode`, if `chunk->index == 0`, emit a single air span and return. Give `libvxl_write` a `size_t cap` (or always use the streaming API with a proven cap). Zero `blocks` on allocation as defense in depth. Add a save-after-clearing-a-column regression test.
+
+---
+
+### 1.11 [Low] `ht_clear` redundant-check pattern
+
+| | |
+|---|---|
+| **Where** | `src/hashtable.c:249-254` (cppcheck `nullPointerRedundantCheck`) |
+
+`assert(table != NULL)` / `assert(table->nodes != NULL)` run *before* the runtime NULL checks. In `NDEBUG` builds the asserts vanish and the checks are correct; in debug builds a NULL `table` aborts in `assert` instead of returning `HT_ERROR`. Not a memory-safety bug, but the two idioms fight each other.
+
+**Fix:** drop the asserts or the redundant ifs — one convention only.
+
+---
+
+### 1.12 [Low] cppcheck `uninitvar` sites triaged as false positives
+
+| Site | Verdict |
+|---|---|
+| `src/hud.c:8223` `widths` | FP — `cols` clamped to `[1, 16]` at `8212-8216` before fill |
+| `src/smoke_ext_intro.c:130` `line_len` | FP — `flush_block` is only meaningful for `line_ptr[0..block_lines)`; count is 0 when nothing was stored |
+| `src/stb_truetype.h` (vendored) | FP / upstream style; do not patch vendored STB |
+
+No action required; recorded so they are not re-triaged.
+
+---
+
+## 2. Profiling leads (not proven defects)
+
+These are evidence-backed *candidates*. None is an established bottleneck without a real GPU/driver profile.
+
+| Lead | Evidence | Why not proven |
+|---|---|---|
+| Default post-processing state-query block | `color_correction=1`, exposure 3, saturation 1 by default; GL scan `/tmp/gl-sync-sites.txt` shows 134 query/readback sites; the post-process path does per-frame `glGet*` state save/restore | Headless bench has no GPU; driver may batch/hide the cost |
+| Water vertex-wave mesh path | Headless non-Core fallback: tile mode **0.612 ms/frame**, default vertex mode **2.178 ms/frame**, all-water vertex **4.845 ms/frame** (`/tmp/ks-bench*-results.txt`); `-Ofast` vertex 1.895 ms | Non-Core fallback ≠ Core OpenGL (Core caches a GPU-displaced mesh); no real GPU |
+| Shadow-refresh query block | Conditional `glGet*` around periodic shadow refresh in the GL scan | Same — needs GPU timing |
+| Chunk bench under-represents production | Bench forces `has_normal=0`; production dynamic-light path adds normals | Deliberate harness limitation, not a ship bug |
+
+Headless numbers are useful for relative regressions (tile vs vertex, `-O2` vs `-Ofast`) only.
+
+---
+
+## 3. Dependency provenance
+
+| Dependency | Result |
+|---|---|
+| **mbedTLS** (297 C/H files under `deps/`) | **Clean** — byte-identical to official 3.6.8 |
+| **libvxl** (vendored) | Differs from current official `master` by **381 changed C lines + 41 header lines** (`/tmp/libvxl.diff`). Includes a local fortified-`bsearch` workaround and allocation-failure returns. Historical upstream revision **unresolved** because ButterSpades fetches floating `origin/master` — cannot pin which commit was vendored. |
+| **ButterSpades** (`/tmp/butterspades-audit` @ `afe0c458`) | 81 shared / 87 fork-only source files; used for attribution only |
+| Other vendored (libdeflate, enet, stb, cglm, …) | Not byte-audited this pass; treat as third-party, do not patch in place |
+
+**Actions:** pin libvxl to a tagged commit in the vendor script; record the vendored SHA in `deps/libvxl/VENDORED.md`. Keep local libvxl fixes as a rebasable patch series against that tag.
+
+---
+
+## 4. Tests & build behavior
+
+### Tests
+- 122 Python tests executed: **112 passed**, **10 dependency-blocked** (need network/GL/ffmpeg not present in sandbox), **0 assertion failures**.
+- Coverage gaps vs findings above: no test for `map_total_blocks` (race/LLP64), no NaN/Inf packet fixtures, no map-transfer size-cap test, no corrupted-cache fixture, no chunk-budget deferral test, no empty-column save test.
+
+### Build
+- **`-Ofast` is universal** for GNU/Clang in every configuration (`CMakeLists.txt:62`, `:67`, `:69` — including non-Release, which also adds `-g -march=native`). Only `water.c` opts out.
+- `tools/bench` **link still fails** on exactly three symbols: `glowing_blocks_collect`, `glowing_blocks_light_color`, `ht_iterate_remove` (`make -C tools/bench all` → `ld` Error 1). `stubs/bench_stubs.c` exists but does not provide them. `make -C tools/bench check` (compile-only) passes.
+- CMake unavailable in this sandbox; all flag proofs used direct `gcc` invocations (GCC 12.2.0 Debian).
+
+### Static analysis
+- cppcheck 2.24-dev, all 82 `src` C units: 2 `nullPointer`, 24 `nullPointerOutOfMemory`, 3 `uninitvar`, 1 `nullPointerRedundantCheck`, 750 style. Error-level items: `recorder.c:1510/1512` (see 1.9).
+- Lizard: highest non-vendor CCN — `hud_ingame_render` 329, `display` 192, `td_boss_tick` 171, `chunk_generate_greedy` 170, `player_render` 163. Refactor candidates, not defects.
+
+---
+
+## 5. Fix priority
+
+| Prio | Item | Effort |
+|---|---|---|
+| P0 | 1.1 drop/replace universal `-Ofast` (or `-fno-fast-math` on boundary TUs + bit-level validators) | Small — one CMake branch + helper |
+| P0 | 1.2 finite checks on all six unvalidated packet handlers | Small — one helper + six call sites + fixtures |
+| P0 | 1.3 map-transfer hard cap; never `exit()` on OOM | Small |
+| P1 | 1.4 `map_vxl_load` → `bool`; cache flag only on success | Small |
+| P1 | 1.10 libvxl empty-column guard + sized write | Small (vendored — keep as patch) |
+| P1 | 1.7 carry `ms_per_quad` across frames | Trivial |
+| P1 | 1.9 recorder NULL guards | Trivial |
+| P2 | 1.5 `map_total_blocks` lock + `popcountll` | Small |
+| P2 | 1.6 full worker input snapshot | Medium |
+| P2 | 1.8 retire `http.h` onto `httpclient.c` | Medium |
+| P3 | 1.11 hashtable assert cleanup; 1.12 leave FP triage notes | Trivial |
+| P3 | Pin libvxl provenance; fix bench link (add 3 stubs); add missing regression tests | Medium |
+
+---
+
+## 6. Artifacts
+
+| Path | Contents |
+|---|---|
+| `/tmp/ks-boundary-proof/proof.c` | `-O2`/`-Ofast` A/B guard proof (reproducible) |
+| `/tmp/cppcheck-src.log` | 780 cppcheck diagnostics, 82 units |
+| `/tmp/cppcheck-deps.log` | dependency cppcheck (coverage caveats — do not trust RC) |
+| `/tmp/ks-warnings.log`, `/tmp/an-core.log`, `/tmp/an-render.log` | compiler/analyzer outputs |
+| `/tmp/lizard.txt`, `/tmp/lizard.csv` | CCN over 2,718 functions |
+| `/tmp/gl-sync-sites.txt` | 134 GL query/readback sites |
+| `/tmp/ks-bench*-results.txt` | headless tile/vertex/all-water/`-Ofast` timings |
+| `/tmp/libvxl.diff` | official master vs vendored libvxl |
+| `/tmp/butterspades-audit` | ButterSpades @ `afe0c458` |
+| `/tmp/libvxl-audit` | official libvxl @ `2d482be6` |
+
+---
+
+*End of audit. Findings 1.1–1.10 are confirmed by direct code evidence or compiler proof; Section 2 items remain profiling leads until a real GPU profile is available.*

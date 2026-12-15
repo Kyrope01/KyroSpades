@@ -684,6 +684,7 @@ with tempfile.TemporaryDirectory() as d:
         'int map_object_visible(float x, float y, float z);\n'
         'bool map_isair(int x, int y, int z);\n'
         'void map_set(int x, int y, int z, unsigned int color);\n'
+        'unsigned map_generation(void);\n'
         '#endif\n')
     (stub / 'matrix.h').write_text(
         '#ifndef MATRIX_H\n#define MATRIX_H\n'
@@ -864,6 +865,10 @@ void map_set(int x, int y, int z, unsigned int color) {
     map_color[map_set_calls] = color;
     map_set_calls++;
 }
+
+/* The map's generation: a new map carries no pillar of ours. */
+static unsigned map_gen = 1;
+unsigned map_generation(void) { return map_gen; }
 
 int main(void) {
     uint8_t pkt[1024];
@@ -3033,8 +3038,8 @@ assert 'pthread_detach(serverlist_news_thread)' in hud_c12
 assert 'opts.user_agent = "KyroSpades";' in hud_c12
 assert 'opts.connect_timeout_ms = 5000;' in hud_c12
 assert 'opts.io_timeout_ms = 10000;' in hud_c12
-assert 'serverlist_news_fresh = 1;' in hud_c12
-assert 'if(serverlist_news_fresh) {' in hud_c12
+assert '__atomic_store_n(&serverlist_news_fresh, 1, __ATOMIC_RELEASE)' in hud_c12
+assert '__atomic_exchange_n(&serverlist_news_fresh, 0, __ATOMIC_ACQ_REL)' in hud_c12
 assert 'hud_serverlist_news_fetch_pictures(base, &opts);' in hud_c12
 assert "strchr(image, '/')" in hud_c12
 assert 'if(!serverlist_news_fetch_started) {' in hud_c12
@@ -3069,9 +3074,9 @@ assert 'static void hud_serverlist_news_fetch_pictures(const char* base, const h
 assert 'snprintf(url, sizeof(url), "%s/%s", base, image);' in hud_c13
 assert 'httpclient_download(url, path, opts, &res, err, sizeof(err)) == 0' in hud_c13
 assert 'file_load_sized(path, &probe)' not in hud_c13
-assert hud_c13.count('serverlist_news_fresh = 1;') >= 2
-assert hud_c13.count('if(serverlist_news_fresh) {') == 1
-assert hud_c13.count('serverlist_news_fresh = 0;') == 2
+assert hud_c13.count('__atomic_store_n(&serverlist_news_fresh, 1, __ATOMIC_RELEASE)') >= 2
+assert hud_c13.count('__atomic_exchange_n(&serverlist_news_fresh, 0, __ATOMIC_ACQ_REL)') == 1
+assert hud_c13.count('serverlist_news_fresh = 0;') == 1  # only the declaration
 banner_json3 = (root / 'resources' / 'Banner' / 'news.json').read_text()
 assert '"source"' in banner_json3
 assert '"source": "https://raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Banner"' in banner_json3
@@ -3146,7 +3151,7 @@ assert 'TD_ZOMBIE_MAX 250' in td_c16
 assert 'TD_CORE_RESEND_SECONDS 5' in td_c16
 assert 'libvxl_size(&side, &depth' in td_c16
 assert 'libvxl_create(&td_world, side, side, depth' in td_c16
-assert 'libvxl_write(&td_world, written, &written_size);' in td_c16
+assert 'libvxl_write(&td_world, written, write_bound, &written_size)' in td_c16
 assert 'libvxl_map_gettop(&td_world' in td_c16
 assert td_c16.count('libvxl_map_set(&td_world, td_core_x, td_core_y, ground - k, 0x7F3080FFu);') == 2
 assert 'libvxl_map_setair(&td_world' in td_c16
@@ -3171,7 +3176,11 @@ assert '(float)td_core_top_z + 1.0F' in td_c16
 # the echo still stands outside the zone, and the live world keeps it
 assert td_c16.count('td_send_raw(data, len);') == 4
 assert 'memcpy(&x, data + 3, 4);' in td_c16
-assert 'memcpy(&sx, data + 2, 4);' in td_c16
+# the line tool's span is read in a wide hand: two cells a whole map apart
+# would overflow an int's own subtraction
+assert 'memcpy(&ix, data + 2, 4);' in td_c16
+assert 'sx = ix; sy = iy; sz = iz;' in td_c16
+assert 'lx = ex - sx;' in td_c16
 
 # td_c17: the maps travel with the exe. A runtime install (the CI zips)
 # flattens resources/ beside client.exe - cmake's copy_directory pours the
@@ -3590,7 +3599,7 @@ assert 'gun->slow' in td_c27
 assert ('if(td_reload_reply_at >= 0.0 && now >= td_reload_reply_at) {') in td_c27
 assert ('td_player.weapon == td_reload_reply_gun && td_player.alive'
         in td_c27)
-assert td_c27.count('td_reload_reply_at = -1.0;') == 3  # the stand, the old hand's answer and the class swap's
+assert td_c27.count('td_reload_reply_at = -1.0;') == 5  # the stand, the old hand's answer, the class swap's, the world's teardown and the world's rise
 
 # http_c1: the news strip's fetch verifies against the roots it actually
 # needs - raw.githubusercontent.com chains through DigiCert's 2020
@@ -3668,8 +3677,10 @@ assert 'td_seat_zc[s] += bonus;' in td_c29
 # the guest's own words answered on its seat
 assert '"%d Zedcreds in hand.",' in td_c29
 assert "The sentries answer the host's hand only for now." in td_c29
-# the host's cards still drive the host's body alone
-assert 'if(!seat && !td_store_apply(index))' in td_c29
+# the host's cards drive the host's body alone, and a guest's cards drive
+# that guest's own body: the buy is carried out on the buyer's own hand
+assert 'td_store_apply_seat(seat, index)' in td_c29
+assert ': td_store_apply(index);' in td_c29
 assert 'const unsigned char* owned = seat ? td_seat_store_level[seat] : td_store_level;' in td_c29
 assert 'int* purse = seat ? &td_seat_zc[seat] : &td_zc;' in td_c29
 # the old host-wide sent state is gone
@@ -3703,12 +3714,16 @@ assert 'static void td_seat_bite(int seat, td_zombie* z)' in td_c30
 assert 'td_seat_hp[seat] -= 34;' in td_c30
 assert 'td_seat_bite(seat, p);' in td_c30
 assert 'kill[1] = (unsigned char)seat;' in td_c30
-assert td_c30.count('td_seat_hp[seat] = 100;') == 1  # the fall starts whole, once
+# the rise starts whole, once: the seat's own ceiling of tough skin
+# stands over it, and its own pouch and blocks come with it
+assert td_c30.count('td_seat_hp[seat] = 100 + td_seat_max_hp_bonus[seat];') == 1
+assert 'td_seat_grenades[seat] = 3;' in td_c30
+assert 'td_seat_blocks[seat] = 50;' in td_c30
 # the seed sits in td_spawn_guest, not the host's own spawn: the
 # guest's colour line names the seat, the host's names zero, and the
 # CI broke the day the seed landed on the wrong one
-assert 'td_seat_hp[seat] = 100;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
-assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 7  # the host's, the seat's, the crush's, the acid's, the blast's, the burst's and the boomer's
+assert 'td_seat_hp[seat] = 100 + td_seat_max_hp_bonus[seat];\n\tif(td_seat_hp[seat] > 255)\n\t\ttd_seat_hp[seat] = 255;\n\ttd_seat_grenades[seat] = 3;\n\ttd_seat_blocks[seat] = 50;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
+assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 8  # the host's, the seat's, the guest's own, the crush's, the acid's, the blast's, the burst's and the boomer's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept
 assert 'static unsigned char buf[1 + 24 * (TD_ZOMBIE_ID_FIRST + TD_ZOMBIE_MAX)];' in td_c30
@@ -3729,8 +3744,12 @@ assert 'memset(td_seat_pos, 0, sizeof(td_seat_pos));' in td_c30
 td_c31 = (root / 'src/td_server.c').read_text()
 assert td_c31.count('static void td_defender_spawn(float* ox, float* oy, float* oz) {') == 1
 assert td_c31.count('static void td_random_location(int x1, int y1, int x2, int y2, int* ox, int* oy) {') == 1
-# a land column is one whose layer 62 stands solid, the source's own test
-assert td_c31.count('libvxl_map_issolid(&td_world, i, j, 62)') == 2
+# a land column is one whose layer 62 stands solid, the source's own test.
+# The land of the ring is read from the world's own layer 62 through the
+# index, and the roll picks its column out of that index.
+assert '#define TD_LAND_Z 62' in td_c31
+assert 'libvxl_map_fill_solid_columns(&td_world, TD_LAND_Z, td_land_bits,' in td_c31
+assert 'libvxl_map_issolid(&td_world, i, j, TD_LAND_Z)' in td_c31
 # the source's own numbers: thirty off a standing zombie, fifty out from
 # the core, sixteen rolls, twenty-five a ring, six hundred the ceiling
 assert 'const float keep = 30.0F;' in td_c31
@@ -3746,7 +3765,8 @@ assert 'td_rng() % 6' not in td_c31
 assert 'td_core_top_z - 1.0F' not in td_c31
 # the calls sit in their own functions, the CI's own lesson about anchors
 assert 'if(!bench && td_core_valid)\n\t\ttd_defender_spawn(&x, &y, &z);' in td_c31
-assert '\tif(td_core_valid)\n\t\ttd_defender_spawn(&x, &y, &z);' in td_c31
+# a guest on the bench does not rise on the defender's ground
+assert 'if(td_core_valid && td_seat_team[seat] != TD_TEAM_SPECTATOR)\n\t\ttd_defender_spawn(&x, &y, &z);' in td_c31
 # the helpers stand before the spawns that call them
 assert td_c31.index('static void td_defender_spawn') < td_c31.index('static void td_spawn_player(void) {')
 
@@ -4371,7 +4391,10 @@ assert 'td_seat_ext_teamplay[seat] = 1;' in td_c33
 assert 'td_seat_ext_outfit[seat] = 1;' in td_c33
 assert 'td_ext_pie = 1;' in td_c33
 assert 'td_ext_teamplay = 1;' in td_c33
-assert td_c33.count('td_ext_outfit = 1;') == 2  # the host's claim and the latecomer's catch-up
+# the host's own claim alone speaks for the host: a guest's claim never
+# sets the host's own flag
+assert td_c33.count('td_ext_outfit = 1;') == 1  # the host's claim
+assert 'if(td_seat_ext_outfit[seat] && !outfit_had) {' in td_c33
 assert 'td_send_teamplay_config(0);' in td_c33
 assert 'td_send_teamplay_config(seat);' in td_c33
 assert 'td_send_pie_menu(0);' in td_c33
@@ -4554,7 +4577,9 @@ assert td_c37.count('td_acid_spit_book(at_pos, td_world_time + (double)rode);') 
 # wear it, the melt leaving by the same hand
 assert 'static void td_acid_colour_said(unsigned colour) {' in td_c37
 assert td_c37.count('buf[1] = TD_ACID_PAINTER;') == 3
-assert 'libvxl_map_set(&td_world, x, y, z, 0x7F000000u | TD_ACID_COLOUR);' in td_c37
+assert 'libvxl_map_set(&td_world, x, y, z, 0x7F000000u | colour);' in td_c37
+assert 'td_acid_cell_painted(pool_x[k], pool_y[k], pool_z[k], TD_ACID_COLOUR);' in td_c37
+assert 'td_acid_cell_painted(r->x, r->y, r->z, r->colour);' in td_c37
 # the burst: the pool's own guards (the core's column and zone held),
 # the two beds of vapour on the round-robin hand, the landing's hurt
 assert 'static void td_acid_explode(const float* pos) {' in td_c37
@@ -4675,10 +4700,15 @@ assert td_c38.count('td_seat_next_shot[seat] = 0.0;') == 2
 assert td_c38.count('td_seat_next_shot[seat] = td_world_time;') == 1
 assert td_c38.count('td_seat_tool[seat] = data[2];') == 1
 assert 'static void td_boss_shot_seat(int seat) {' in td_c38
+# the eye's ray is walked once, to the nearest ball it meets: a ball
+# behind a wall is never paid for
+assert 'static int td_boss_ray_hit(const float* eye, const float* dir, float* out_at) {' in td_c38
+assert 'int k = td_boss_ray_hit(eye, dir, at);' in td_c38
 assert ('dmg = td_guns[td_seat_weapon[seat] % 3]\n'
-        '\t\t       [td_seat_gun_tier(seat)].damage[0];') in td_c38
-assert 'td_boss_hurt(b, dmg, at, seat);' in td_c38
-assert 'td_boss_damage_send(seat, b, dmg, at);' in td_c38
+        '\t       [td_seat_gun_tier(seat)].damage[0]\n'
+        '\t      + td_seat_gun_damage_bonus[seat][td_seat_weapon[seat] % 3];') in td_c38
+assert 'td_boss_hurt(&td_bosses[k], dmg, at, seat);' in td_c38
+assert 'td_boss_damage_send(seat, &td_bosses[k], dmg, at);' in td_c38
 assert td_c38.count('td_boss_shot_seat(seat);') == 1
 assert td_c38.count('|| now < td_seat_next_shot[seat])') == 1
 assert 'static int td_ball_wave_count(int wave) {' in td_c38
@@ -4741,7 +4771,9 @@ assert td_c40.count('static void td_nade_simulate(') == 1
 assert td_c40.count('left -= TD_BOSS_NADE_TICK;') == 1
 assert td_c40.count('static void td_nade_explode(const td_thrown_nade* g) {') == 1
 assert td_c40.count('td_set_player_hp(td_player.hp - dmg, TD_KILL_GRENADE,') == 2  # the thrower's burst and the boomer's
-assert td_c40.count('td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE);') == 1
+# the thrower's own burst pays the walk it reaches, and the fall belongs
+# to the hand that threw it
+assert td_c40.count('td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE, g->seat);') == 1
 assert td_c40.count('td_boss_hurt(b, dmg, pos, g->seat);') == 1
 assert td_c40.count('td_boss_damage_send(g->seat, b, dmg, pos);') == 1
 assert td_c40.count('if(nz >= 62) /* the bedrock never travels on the wire */') == 1
@@ -4917,7 +4949,10 @@ assert td_c44.count('z->outfit = st ? st->outfit : 0;') == 1
 assert td_c44.count('z->bounty = st ? st->bounty : 0;') == 1
 assert td_c44.count('if(!z->off_ledger)') == 1
 assert td_c44.count('td_horde_on_zombie_killed();') >= 1
-assert td_c44.count('TD_STORE_PER_KILL + z->bounty;') == 1
+# the bounty pays the hand that felled it: the host's own purse for the
+# host's hand, the guest's own purse for a guest's
+assert td_c44.count('TD_STORE_PER_KILL + z->bounty;') == 2
+assert 'td_seat_zc[killer_id] += TD_STORE_PER_KILL + z->bounty;' in td_c44
 # a latecomer sees the true faces of the wave in progress
 assert td_c44.count('td_zombies[k].outfit') == 2
 # the tread a brute stands for: the healer alone waits a heel
@@ -5071,7 +5106,9 @@ assert td_c46.count('static void td_boom_blast(td_zombie* z) {') == 1
 assert td_c46.index('static void td_boom_blast(td_zombie* z);') < td_c46.index('td_boom_blast(z);')
 assert td_c46.count('for(dx = -2; dx <= 2; ++dx)') == 1
 assert td_c46.count('for(dz = -3; dz <= 0; ++dz)') == 1
-assert td_c46.count('td_hurt_zombie(q, td_zombie_hp(q) - dmg, TD_KILL_GRENADE);') == 1
+# the boomer's own burst: no hand of a defender's did this, so the fall
+# pays nobody
+assert td_c46.count('td_hurt_zombie(q, td_zombie_hp(q) - dmg, TD_KILL_GRENADE, -1);') == 1
 assert td_c46.count('td_horde_on_core_damaged(TD_BOOMER_CORE_HURT);') == 1
 assert td_c46.count('td_boss_smoke(0, SMOKE_STYLE_BLAST, at, 4,') == 1
 # a boomer always bursts in the end: the shot as much as the wick
@@ -5097,7 +5134,7 @@ assert td_c47.count('* (double)td_specials[TD_SPECIAL_TANK].keeps / 100.0;') == 
 assert td_c47.count('const int whole = (int)owed;') == 1
 assert td_c47.count('z->hide_dust = owed - (double)whole;') == 1
 assert td_c47.count('hp_value = z->hp - whole;') == 1
-assert td_c47.index('if(z->special == TD_SPECIAL_TANK && hp_value < z->hp) {') < td_c47.index('td_kill_zombie(z, 0, kill_type);')
+assert td_c47.index('if(z->special == TD_SPECIAL_TANK && hp_value < z->hp) {') < td_c47.index('td_kill_zombie(z, killer, kill_type);')
 # the tank stands with the waves: the plan grows it from its third,
 # one more a wave, held at the twenty its keeps cap rides
 assert td_c47.count('{"Tank", 69, 10, 3, 0, 0, 0, 0, 0, 3, 1, 0, 20},') == 1
@@ -5374,7 +5411,8 @@ assert ('const td_gun_spec* gun =\n'
         '\t\t&td_guns[td_player.weapon % 3][td_gun_tier()];') in td_c52
 assert td_c52.count('td_guns[td_player.weapon % 3][td_gun_tier()].damage') == 1  # the ball alone - the walkers ride the client's own Hit word now
 assert ('dmg = td_guns[td_seat_weapon[seat] % 3]\n'
-        '\t\t       [td_seat_gun_tier(seat)].damage[0];') in td_c52
+        '\t       [td_seat_gun_tier(seat)].damage[0]\n'
+        '\t      + td_seat_gun_damage_bonus[seat][td_seat_weapon[seat] % 3];') in td_c52
 # the cadence the server holds is the rung's
 assert td_c52.count('[td_gun_tier()];') >= 3  # the bands, the restock and the clock
 # the spade's swing rides the client's own word too: the reach and
@@ -5382,16 +5420,20 @@ assert td_c52.count('[td_gun_tier()];') >= 3  # the bands, the restock and the c
 assert '&td_spades[td_spade_tier()];' in td_c52
 assert 'reach = 3.0F * spade->range;' in td_c52
 assert 'dmg = spade->melee_damage;' in td_c52
-assert 'td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type);' in td_c52
+assert 'td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type, seat);' in td_c52
 # the reload's answer waits out the rung's own clock, a shell a step
 assert 'gun->slow' in td_c52
 assert 'gun->reload_time * (spent > 0 ? spent : 0)' in td_c52
 # a rung bought mid-fight hands the held gun its new magazine at once
-assert ('if(!seat && td_gun_tier() != rung_before)\n'
-        '\t\t\ttd_restock_player();') in td_c52
+assert ('if(seat) {\n'
+        '\t\t\tif(td_seat_gun_tier(seat) != rung_before)\n'
+        '\t\t\t\ttd_restock_seat(seat);\n'
+        '\t\t} else if(td_gun_tier() != rung_before) {\n'
+        '\t\t\ttd_restock_player();\n'
+        '\t\t}') in td_c52
 # the defs lend before the server borrows
 assert td_c52.index('static int td_gun_tier(void) {') < td_c52.index('td_gun_tier()];')
-assert td_c52.index('static int td_seat_gun_tier(int seat) {') < td_c52.index('[td_seat_gun_tier(seat)].damage[0];')
+assert td_c52.index('static int td_seat_gun_tier(int seat) {') < td_c52.index('[td_seat_gun_tier(seat)].damage[0]')
 assert td_c52.index('static int td_store_skin_tier(int index) {') < td_c52.index('static int td_store_tier(')
 # the client: the cadence and the kick climb the same ladder
 td_c52_w = (root / 'src/weapon.c').read_text()
@@ -5473,7 +5515,11 @@ assert td_c53_s.count('unsigned char* bytes;') == 2  # the catalogue's read and 
 assert 'static char dress_scale_text[4096];' in td_c53_s
 assert 'char text[4096];' in td_c53_s
 assert 'text[512]' not in td_c53_s
-assert '(void)sscanf(q, "%f", &all);' in td_c53_s
+# a bare number fits every dress, but only a number it could actually
+# read and that is a real, positive size: a number it cannot read leaves
+# the fit it had
+assert 'if(sscanf(q, "%f", &read) == 1 && isfinite(read) && read > 0.0F)' in td_c53_s
+assert 'float all = dress_scale_all;' in td_c53_s
 assert 'strcmp(store_dresses[k].folder, word) == 0' in td_c53_s
 assert 'if(dress_tried[k])\n            dress_reload(k);' in td_c53_s
 assert 'dress_scale_poll();' in td_c53_s
@@ -5669,13 +5715,15 @@ for _ref in ('static td_zombie* td_zombie_by_id', 'static int td_seat_gun_tier',
              'static int td_spade_tier', 'static void td_hurt_zombie',
              'static int td_store_tier'):
     assert td_c57.index(_ref) < td_c57.index('static void td_hit_word('), _ref
-# the band's number reads the rung's own table, the paid band on top
+# the band's number reads the rung's own table, the paid band on top:
+# the guest's own paid band is the guest's own
 assert 'dmg = gun->damage[value]' in td_c57
-assert '(seat ? 0 : td_gun_damage_bonus[td_player.weapon % 3]);' in td_c57
+assert '(seat ? td_seat_gun_damage_bonus[seat][td_seat_weapon[seat] % 3]' in td_c57
+assert ': td_gun_damage_bonus[td_player.weapon % 3]);' in td_c57
 assert 'value == HITTYPE_HEAD ? TD_KILL_HEADSHOT' in td_c57
 assert 'if(value > HITTYPE_SPADE)' in td_c57
 assert 'z = td_zombie_by_id(data[1]);' in td_c57
-assert 'td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type);' in td_c57
+assert 'td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type, seat);' in td_c57
 # the swing reads the row the attacker's own rung carries, host and seat
 assert 'if(tool != TD_TOOL_SPADE && tool != TD_TOOL_WEAPON)' in td_c57
 assert '&td_spades[td_store_tier(td_seat_store_level[seat], 3)]' in td_c57

@@ -850,160 +850,113 @@ void config_reload() {
         else
                 list_clear(&config_macros);
 
-#ifdef USE_SDL
-        config_register_key(WINDOW_KEY_UP, SDLK_w, "move_forward", 0, "Forward", "Movement");
-        config_register_key(WINDOW_KEY_DOWN, SDLK_s, "move_backward", 0, "Backward", "Movement");
-        config_register_key(WINDOW_KEY_LEFT, SDLK_a, "move_left", 0, "Left", "Movement");
-        config_register_key(WINDOW_KEY_RIGHT, SDLK_d, "move_right", 0, "Right", "Movement");
-        config_register_key(WINDOW_KEY_SPACE, SDLK_SPACE, "jump", 0, "Jump", "Movement");
-        config_register_key(WINDOW_KEY_SPRINT, SDLK_LSHIFT, "sprint", 0, "Sprint", "Movement");
-        config_register_key(WINDOW_KEY_SHIFT, SDLK_LSHIFT, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_CURSOR_UP, SDLK_UP, "cube_color_up", 0, "Color up", "Block");
-        config_register_key(WINDOW_KEY_CURSOR_DOWN, SDLK_DOWN, "cube_color_down", 0, "Color down", "Block");
-        config_register_key(WINDOW_KEY_CURSOR_LEFT, SDLK_LEFT, "cube_color_left", 0, "Color left", "Block");
-        config_register_key(WINDOW_KEY_CURSOR_RIGHT, SDLK_RIGHT, "cube_color_right", 0, "Color right", "Block");
-        config_register_key(WINDOW_KEY_BACKSPACE, SDLK_BACKSPACE, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_HOME, SDLK_HOME, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_END, SDLK_END, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_DELETE, SDLK_DELETE, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_A, SDLK_a, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_X, SDLK_x, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_TOOL1, SDLK_1, "tool_spade", 0, "Select spade", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TOOL2, SDLK_2, "tool_block", 0, "Select block", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TOOL3, SDLK_3, "tool_gun", 0, "Select gun", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TOOL4, SDLK_4, "tool_grenade", 0, "Select grenade", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TAB, SDLK_TAB, "view_score", 0, "Score", "Information");
-        config_register_key(WINDOW_KEY_ESCAPE, SDLK_ESCAPE, "quit_game", 0, "Quit", "Game");
+/* The bindings themselves: one table for both backends.  A key wears the
+   backend's own name for it - SDL's keysym or GLFW's key code - and the
+   two name them differently, so every row carries both and the macro
+   below picks the one this build speaks.  The tables used to stand side
+   by side, one for each backend, and had to be edited in step by hand: a
+   binding added to one and forgotten in the other was simply missing from
+   that build.  They had already drifted - the screenshot sat under
+   "Information" in the SDL copy and under "Game" in the GLFW one.  It is
+   settled under "Game", beside the other things one does to the session
+   (recording, replay save), which is where the desktop build had it.  One
+   table cannot drift from itself.
+
+   Format: BINDING(action, SDL key, GLFW key, ini name, toggle, label,
+   category). */
+#define CONFIG_BINDING_ROWS(B)                                                                                          \
+        B(WINDOW_KEY_UP, SDLK_w, GLFW_KEY_W, "move_forward", 0, "Forward", "Movement")                                  \
+        B(WINDOW_KEY_DOWN, SDLK_s, GLFW_KEY_S, "move_backward", 0, "Backward", "Movement")                              \
+        B(WINDOW_KEY_LEFT, SDLK_a, GLFW_KEY_A, "move_left", 0, "Left", "Movement")                                      \
+        B(WINDOW_KEY_RIGHT, SDLK_d, GLFW_KEY_D, "move_right", 0, "Right", "Movement")                                   \
+        B(WINDOW_KEY_SPACE, SDLK_SPACE, GLFW_KEY_SPACE, "jump", 0, "Jump", "Movement")                                  \
+        B(WINDOW_KEY_SPRINT, SDLK_LSHIFT, GLFW_KEY_LEFT_SHIFT, "sprint", 0, "Sprint", "Movement")                       \
+        B(WINDOW_KEY_SHIFT, SDLK_LSHIFT, GLFW_KEY_LEFT_SHIFT, NULL, 0, NULL, NULL)                                      \
+        B(WINDOW_KEY_CURSOR_UP, SDLK_UP, GLFW_KEY_UP, "cube_color_up", 0, "Color up", "Block")                          \
+        B(WINDOW_KEY_CURSOR_DOWN, SDLK_DOWN, GLFW_KEY_DOWN, "cube_color_down", 0, "Color down", "Block")                \
+        B(WINDOW_KEY_CURSOR_LEFT, SDLK_LEFT, GLFW_KEY_LEFT, "cube_color_left", 0, "Color left", "Block")                \
+        B(WINDOW_KEY_CURSOR_RIGHT, SDLK_RIGHT, GLFW_KEY_RIGHT, "cube_color_right", 0, "Color right", "Block")           \
+        B(WINDOW_KEY_BACKSPACE, SDLK_BACKSPACE, GLFW_KEY_BACKSPACE, NULL, 0, NULL, NULL)                                \
+        B(WINDOW_KEY_HOME, SDLK_HOME, GLFW_KEY_HOME, NULL, 0, NULL, NULL)                                               \
+        B(WINDOW_KEY_END, SDLK_END, GLFW_KEY_END, NULL, 0, NULL, NULL)                                                  \
+        B(WINDOW_KEY_DELETE, SDLK_DELETE, GLFW_KEY_DELETE, NULL, 0, NULL, NULL)                                         \
+        B(WINDOW_KEY_A, SDLK_a, GLFW_KEY_A, NULL, 0, NULL, NULL)                                                        \
+        B(WINDOW_KEY_X, SDLK_x, GLFW_KEY_X, NULL, 0, NULL, NULL)                                                        \
+        B(WINDOW_KEY_TOOL1, SDLK_1, GLFW_KEY_1, "tool_spade", 0, "Select spade", "Tools & Weapons")                     \
+        B(WINDOW_KEY_TOOL2, SDLK_2, GLFW_KEY_2, "tool_block", 0, "Select block", "Tools & Weapons")                     \
+        B(WINDOW_KEY_TOOL3, SDLK_3, GLFW_KEY_3, "tool_gun", 0, "Select gun", "Tools & Weapons")                         \
+        B(WINDOW_KEY_TOOL4, SDLK_4, GLFW_KEY_4, "tool_grenade", 0, "Select grenade", "Tools & Weapons")                 \
+        B(WINDOW_KEY_TAB, SDLK_TAB, GLFW_KEY_TAB, "view_score", 0, "Score", "Information")                              \
+        B(WINDOW_KEY_ESCAPE, SDLK_ESCAPE, GLFW_KEY_ESCAPE, "quit_game", 0, "Quit", "Game")                              \
+        CONFIG_BINDING_ANDROID_BACK()                                                                                   \
+        B(WINDOW_KEY_MAP, SDLK_b, GLFW_KEY_B, "view_map", 1, "Map", "Information")                                      \
+        B(WINDOW_KEY_MAP, SDLK_m, GLFW_KEY_M, NULL, 0, NULL, NULL)                                                      \
+        B(WINDOW_KEY_MAP_ZOOM, SDLK_x, GLFW_KEY_X, "map_zoom", 0, "Map zoom", "Information")                            \
+        B(WINDOW_KEY_CROUCH, SDLK_LCTRL, GLFW_KEY_LEFT_CONTROL, "crouch", 0, "Crouch", "Movement")                      \
+        B(WINDOW_KEY_SNEAK, SDLK_v, GLFW_KEY_V, "sneak", 0, "Sneak", "Movement")                                        \
+        B(WINDOW_KEY_ENTER, SDLK_RETURN, GLFW_KEY_ENTER, NULL, 0, NULL, NULL)                                           \
+        B(WINDOW_KEY_F1, SDLK_F1, GLFW_KEY_F1, NULL, 0, NULL, NULL)                                                     \
+        B(WINDOW_KEY_F2, SDLK_F2, GLFW_KEY_F2, NULL, 0, NULL, NULL)                                                     \
+        B(WINDOW_KEY_F3, SDLK_F3, GLFW_KEY_F3, NULL, 0, NULL, NULL)                                                     \
+        B(WINDOW_KEY_F4, SDLK_F4, GLFW_KEY_F4, NULL, 0, NULL, NULL)                                                     \
+        B(WINDOW_KEY_YES, SDLK_y, GLFW_KEY_Y, NULL, 0, NULL, NULL)                                                      \
+        B(WINDOW_KEY_YES, SDLK_z, GLFW_KEY_Z, NULL, 0, NULL, NULL)                                                      \
+        B(WINDOW_KEY_NO, SDLK_n, GLFW_KEY_N, NULL, 0, NULL, NULL)                                                       \
+        B(WINDOW_KEY_VOLUME_UP, SDLK_KP_PLUS, GLFW_KEY_KP_ADD, "volume_up", 0, "Volume up", "Game")                     \
+        B(WINDOW_KEY_VOLUME_DOWN, SDLK_KP_MINUS, GLFW_KEY_KP_SUBTRACT, "volume_down", 0, "Volume down", "Game")         \
+        B(WINDOW_KEY_V, SDLK_v, GLFW_KEY_V, NULL, 0, NULL, NULL)                                                        \
+        B(WINDOW_KEY_C, SDLK_c, GLFW_KEY_C, NULL, 0, NULL, NULL)                                                        \
+        B(WINDOW_KEY_RELOAD, SDLK_r, GLFW_KEY_R, "reload", 0, "Reload", "Tools & Weapons")                              \
+        B(WINDOW_KEY_FLASHLIGHT, SDLK_f, GLFW_KEY_F, "flashlight", 0, "Flashlight", "Game")                             \
+        B(WINDOW_KEY_CHAT, SDLK_t, GLFW_KEY_T, "chat_global", 0, "Chat", "Game")                                        \
+        B(WINDOW_KEY_FULLSCREEN, SDLK_F11, GLFW_KEY_F11, "fullscreen", 0, "Fullscreen", "Game")                         \
+        B(WINDOW_KEY_SCREENSHOT, SDLK_F5, GLFW_KEY_F5, "screenshot", 0, "Screenshot", "Game")                           \
+        B(WINDOW_KEY_CHANGETEAM, SDLK_COMMA, GLFW_KEY_COMMA, "change_team", 0, "Team select", "Game")                   \
+        B(WINDOW_KEY_CHANGEWEAPON, SDLK_PERIOD, GLFW_KEY_PERIOD, "change_weapon", 0, "Gun select", "Tools & Weapons")   \
+        B(WINDOW_KEY_PICKCOLOR, SDLK_e, GLFW_KEY_E, "cube_color_sample", 0, "Pick color", "Block")                      \
+        B(WINDOW_KEY_COLORPICKER, SDLK_c, GLFW_KEY_C, "color_picker", 0, "Color selector", "Block")                     \
+        B(WINDOW_KEY_COMMAND, SDLK_SLASH, GLFW_KEY_SLASH, "chat_command", 0, "Command", "Game")                         \
+        B(WINDOW_KEY_HIDEHUD, SDLK_F6, GLFW_KEY_F6, "hide_hud", 1, "Hide HUD", "Game")                                  \
+        B(WINDOW_KEY_PIE_MENU, SDLK_g, GLFW_KEY_G, "pie_menu", 0, "Pie menu / next page", "Game")                       \
+        B(WINDOW_KEY_TEAM_OVERLAY, SDLK_j, GLFW_KEY_J, "team_overlay", 0, "Show teammates (hold)", "Game")              \
+        B(WINDOW_KEY_LASTTOOL, SDLK_h, GLFW_KEY_H, "last_tool", 0, "Last tool", "Tools & Weapons")                      \
+        B(WINDOW_KEY_NETWORKSTATS, SDLK_F12, GLFW_KEY_F12, "network_stats", 1, "Network stats", "Information")          \
+        B(WINDOW_KEY_SAVE_MAP, SDLK_F9, GLFW_KEY_F9, "save_map", 0, "Save map", "Game")                                 \
+        B(WINDOW_KEY_SELECT1, SDLK_1, GLFW_KEY_1, NULL, 0, NULL, NULL)                                                  \
+        B(WINDOW_KEY_SELECT2, SDLK_2, GLFW_KEY_2, NULL, 0, NULL, NULL)                                                  \
+        B(WINDOW_KEY_SELECT3, SDLK_3, GLFW_KEY_3, NULL, 0, NULL, NULL)                                                  \
+        B(WINDOW_KEY_SELECT4, SDLK_4, GLFW_KEY_4, NULL, 0, NULL, NULL)                                                  \
+        B(WINDOW_KEY_HISTORY_PREVIOUS, SDLK_UP, GLFW_KEY_UP, "history_previous", 0, "Previous message", "Chat history") \
+        B(WINDOW_KEY_HISTORY_NEXT, SDLK_DOWN, GLFW_KEY_DOWN, "history_next", 0, "Next message", "Chat history")         \
+        B(WINDOW_KEY_SWITCH_CAMERA, SDLK_v, GLFW_KEY_V, "switch_camera", 0, "Toggle 1st/3rd person view", "Spectator")  \
+        B(WINDOW_KEY_NEXT_PLAYER, SDLK_p, GLFW_KEY_P, "next_player", 0, "Next alive player", "Spectator")               \
+        B(WINDOW_KEY_ROLL_CW, SDLK_e, GLFW_KEY_E, "roll_cw", 0, "Roll clockwise", "Spectator")                          \
+        B(WINDOW_KEY_DEMO_PAUSE, SDLK_r, GLFW_KEY_R, "demo_pause",      0, "Play / pause",            "Watch Demo")     \
+        B(WINDOW_KEY_DEMO_SEEK_BACK, SDLK_LEFT, GLFW_KEY_LEFT, "demo_seek_back",  0, "Skip back 10 seconds",    "Watch Demo")\
+        B(WINDOW_KEY_DEMO_SEEK_FWD, SDLK_RIGHT, GLFW_KEY_RIGHT, "demo_seek_fwd",   0, "Skip forward 10 seconds", "Watch Demo")\
+        B(WINDOW_KEY_DEMO_SPEED_DOWN, SDLK_MINUS, GLFW_KEY_MINUS, "demo_speed_down", 0, "Half playback speed",     "Watch Demo")\
+        B(WINDOW_KEY_DEMO_SPEED_UP, SDLK_EQUALS, GLFW_KEY_EQUAL, "demo_speed_up",   0, "Double playback speed",   "Watch Demo")\
+        B(WINDOW_KEY_ROLL_CCW, SDLK_q, GLFW_KEY_Q, "roll_ccw", 0, "Roll counter-clockwise", "Spectator")                \
+        B(WINDOW_KEY_RECORDING, SDLK_F7, GLFW_KEY_F7, "recording", 0, "Start/Stop recording", "Game")                   \
+        B(WINDOW_KEY_REPLAY_SAVE, SDLK_F8, GLFW_KEY_F8, "replay_save", 0, "Save Replay", "Game")
+
+#if defined(USE_SDL)
+/* Android's own back button, which has no GLFW counterpart: it is the
+   way out of the game on a phone. */
+#define CONFIG_BINDING_ANDROID_BACK() \
         config_register_key(WINDOW_KEY_ESCAPE, SDLK_AC_BACK, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_MAP, SDLK_b, "view_map", 1, "Map", "Information");
-        config_register_key(WINDOW_KEY_MAP, SDLK_m, NULL, 0, NULL, NULL); /* classic M still works */
-        config_register_key(WINDOW_KEY_MAP_ZOOM, SDLK_x, "map_zoom", 0, "Map zoom", "Information");
-        config_register_key(WINDOW_KEY_CROUCH, SDLK_LCTRL, "crouch", 0, "Crouch", "Movement");
-        config_register_key(WINDOW_KEY_SNEAK, SDLK_v, "sneak", 0, "Sneak", "Movement");
-        config_register_key(WINDOW_KEY_ENTER, SDLK_RETURN, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F1, SDLK_F1, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F2, SDLK_F2, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F3, SDLK_F3, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F4, SDLK_F4, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_YES, SDLK_y, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_YES, SDLK_z, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_NO, SDLK_n, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_VOLUME_UP, SDLK_KP_PLUS, "volume_up", 0, "Volume up", "Game");
-        config_register_key(WINDOW_KEY_VOLUME_DOWN, SDLK_KP_MINUS, "volume_down", 0, "Volume down", "Game");
-        config_register_key(WINDOW_KEY_V, SDLK_v, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_C, SDLK_c, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_RELOAD, SDLK_r, "reload", 0, "Reload", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_FLASHLIGHT, SDLK_f, "flashlight", 0, "Flashlight", "Game");
-        config_register_key(WINDOW_KEY_CHAT, SDLK_t, "chat_global", 0, "Chat", "Game");
-        config_register_key(WINDOW_KEY_FULLSCREEN, SDLK_F11, "fullscreen", 0, "Fullscreen", "Game");
-        config_register_key(WINDOW_KEY_SCREENSHOT, SDLK_F5, "screenshot", 0, "Screenshot", "Information");
-        config_register_key(WINDOW_KEY_CHANGETEAM, SDLK_COMMA, "change_team", 0, "Team select", "Game");
-        config_register_key(WINDOW_KEY_CHANGEWEAPON, SDLK_PERIOD, "change_weapon", 0, "Gun select", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_PICKCOLOR, SDLK_e, "cube_color_sample", 0, "Pick color", "Block");
-        config_register_key(WINDOW_KEY_COLORPICKER, SDLK_c, "color_picker", 0, "Color selector", "Block");
-        config_register_key(WINDOW_KEY_COMMAND, SDLK_SLASH, "chat_command", 0, "Command", "Game");
-        config_register_key(WINDOW_KEY_HIDEHUD, SDLK_F6, "hide_hud", 1, "Hide HUD", "Game");
-        config_register_key(WINDOW_KEY_PIE_MENU, SDLK_g, "pie_menu", 0, "Pie menu / next page", "Game");
-        config_register_key(WINDOW_KEY_TEAM_OVERLAY, SDLK_j, "team_overlay", 0, "Show teammates (hold)", "Game");
-        config_register_key(WINDOW_KEY_LASTTOOL, SDLK_h, "last_tool", 0, "Last tool", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_NETWORKSTATS, SDLK_F12, "network_stats", 1, "Network stats", "Information");
-         config_register_key(WINDOW_KEY_SAVE_MAP, SDLK_F9, "save_map", 0, "Save map", "Game");
-        config_register_key(WINDOW_KEY_SELECT1, SDLK_1, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_SELECT2, SDLK_2, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_SELECT3, SDLK_3, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_SELECT4, SDLK_4, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_HISTORY_PREVIOUS, SDLK_UP, "history_previous", 0, "Previous message", "Chat history");
-        config_register_key(WINDOW_KEY_HISTORY_NEXT, SDLK_DOWN, "history_next", 0, "Next message", "Chat history");
-        config_register_key(WINDOW_KEY_SWITCH_CAMERA, SDLK_v, "switch_camera", 0, "Toggle 1st/3rd person view", "Spectator");
-        config_register_key(WINDOW_KEY_NEXT_PLAYER, SDLK_p, "next_player", 0, "Next alive player", "Spectator");
-        config_register_key(WINDOW_KEY_ROLL_CW, SDLK_e, "roll_cw", 0, "Roll clockwise", "Spectator");
-        config_register_key(WINDOW_KEY_DEMO_PAUSE,      SDLK_r,      "demo_pause",      0, "Play / pause",            "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SEEK_BACK,  SDLK_LEFT,   "demo_seek_back",  0, "Skip back 10 seconds",    "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SEEK_FWD,   SDLK_RIGHT,  "demo_seek_fwd",   0, "Skip forward 10 seconds", "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SPEED_DOWN, SDLK_MINUS,  "demo_speed_down", 0, "Half playback speed",     "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SPEED_UP,   SDLK_EQUALS, "demo_speed_up",   0, "Double playback speed",   "Watch Demo");
-        config_register_key(WINDOW_KEY_ROLL_CCW, SDLK_q, "roll_ccw", 0, "Roll counter-clockwise", "Spectator");
-                                 config_register_key(WINDOW_KEY_RECORDING, SDLK_F7, "recording", 0, "Start/Stop recording", "Game");
-                                 config_register_key(WINDOW_KEY_REPLAY_SAVE, SDLK_F8, "replay_save", 0, "Save Replay", "Game");
-
+#define CONFIG_BINDING_ROW(action, s, g, ini, toggle, label, cat) \
+        config_register_key(action, s, ini, toggle, label, cat);
+#elif defined(USE_GLFW)
+#define CONFIG_BINDING_ANDROID_BACK()
+#define CONFIG_BINDING_ROW(action, s, g, ini, toggle, label, cat) \
+        config_register_key(action, g, ini, toggle, label, cat);
+#else
+#define CONFIG_BINDING_ANDROID_BACK()
+#define CONFIG_BINDING_ROW(action, s, g, ini, toggle, label, cat)
 #endif
 
-#ifdef USE_GLFW
-        config_register_key(WINDOW_KEY_UP, GLFW_KEY_W, "move_forward", 0, "Forward", "Movement");
-        config_register_key(WINDOW_KEY_DOWN, GLFW_KEY_S, "move_backward", 0, "Backward", "Movement");
-        config_register_key(WINDOW_KEY_LEFT, GLFW_KEY_A, "move_left", 0, "Left", "Movement");
-        config_register_key(WINDOW_KEY_RIGHT, GLFW_KEY_D, "move_right", 0, "Right", "Movement");
-        config_register_key(WINDOW_KEY_SPACE, GLFW_KEY_SPACE, "jump", 0, "Jump", "Movement");
-        config_register_key(WINDOW_KEY_SPRINT, GLFW_KEY_LEFT_SHIFT, "sprint", 0, "Sprint", "Movement");
-        config_register_key(WINDOW_KEY_SHIFT, GLFW_KEY_LEFT_SHIFT, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_CURSOR_UP, GLFW_KEY_UP, "cube_color_up", 0, "Color up", "Block");
-        config_register_key(WINDOW_KEY_CURSOR_DOWN, GLFW_KEY_DOWN, "cube_color_down", 0, "Color down", "Block");
-        config_register_key(WINDOW_KEY_CURSOR_LEFT, GLFW_KEY_LEFT, "cube_color_left", 0, "Color left", "Block");
-        config_register_key(WINDOW_KEY_CURSOR_RIGHT, GLFW_KEY_RIGHT, "cube_color_right", 0, "Color right", "Block");
-        config_register_key(WINDOW_KEY_BACKSPACE, GLFW_KEY_BACKSPACE, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_HOME, GLFW_KEY_HOME, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_END, GLFW_KEY_END, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_DELETE, GLFW_KEY_DELETE, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_A, GLFW_KEY_A, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_X, GLFW_KEY_X, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_TOOL1, GLFW_KEY_1, "tool_spade", 0, "Select spade", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TOOL2, GLFW_KEY_2, "tool_block", 0, "Select block", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TOOL3, GLFW_KEY_3, "tool_gun", 0, "Select gun", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TOOL4, GLFW_KEY_4, "tool_grenade", 0, "Select grenade", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_TAB, GLFW_KEY_TAB, "view_score", 0, "Score", "Information");
-        config_register_key(WINDOW_KEY_ESCAPE, GLFW_KEY_ESCAPE, "quit_game", 0, "Quit", "Game");
-        config_register_key(WINDOW_KEY_MAP, GLFW_KEY_B, "view_map", 1, "Map", "Information");
-        config_register_key(WINDOW_KEY_MAP, GLFW_KEY_M, NULL, 0, NULL, NULL); /* classic M still works */
-        config_register_key(WINDOW_KEY_MAP_ZOOM, GLFW_KEY_X, "map_zoom", 0, "Map zoom", "Information");
-        config_register_key(WINDOW_KEY_CROUCH, GLFW_KEY_LEFT_CONTROL, "crouch", 0, "Crouch", "Movement");
-        config_register_key(WINDOW_KEY_SNEAK, GLFW_KEY_V, "sneak", 0, "Sneak", "Movement");
-        config_register_key(WINDOW_KEY_ENTER, GLFW_KEY_ENTER, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F1, GLFW_KEY_F1, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F2, GLFW_KEY_F2, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F3, GLFW_KEY_F3, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_F4, GLFW_KEY_F4, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_YES, GLFW_KEY_Y, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_YES, GLFW_KEY_Z, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_NO, GLFW_KEY_N, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_VOLUME_UP, GLFW_KEY_KP_ADD, "volume_up", 0, "Volume up", "Game");
-        config_register_key(WINDOW_KEY_VOLUME_DOWN, GLFW_KEY_KP_SUBTRACT, "volume_down", 0, "Volume down", "Game");
-        config_register_key(WINDOW_KEY_V, GLFW_KEY_V, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_C, GLFW_KEY_C, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_RELOAD, GLFW_KEY_R, "reload", 0, "Reload", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_FLASHLIGHT, GLFW_KEY_F, "flashlight", 0, "Flashlight", "Game");
-        config_register_key(WINDOW_KEY_CHAT, GLFW_KEY_T, "chat_global", 0, "Chat", "Game");
-        config_register_key(WINDOW_KEY_FULLSCREEN, GLFW_KEY_F11, "fullscreen", 0, "Fullscreen", "Game");
-        config_register_key(WINDOW_KEY_SCREENSHOT, GLFW_KEY_F5, "screenshot", 0, "Screenshot", "Game");
-        config_register_key(WINDOW_KEY_CHANGETEAM, GLFW_KEY_COMMA, "change_team", 0, "Team select", "Game");
-        config_register_key(WINDOW_KEY_CHANGEWEAPON, GLFW_KEY_PERIOD, "change_weapon", 0, "Gun select", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_PICKCOLOR, GLFW_KEY_E, "cube_color_sample", 0, "Pick color", "Block");
-        config_register_key(WINDOW_KEY_COLORPICKER, GLFW_KEY_C, "color_picker", 0, "Color selector", "Block");
-        config_register_key(WINDOW_KEY_COMMAND, GLFW_KEY_SLASH, "chat_command", 0, "Command", "Game");
-        config_register_key(WINDOW_KEY_HIDEHUD, GLFW_KEY_F6, "hide_hud", 1, "Hide HUD", "Game");
-        config_register_key(WINDOW_KEY_PIE_MENU, GLFW_KEY_G, "pie_menu", 0, "Pie menu / next page", "Game");
-        config_register_key(WINDOW_KEY_TEAM_OVERLAY, GLFW_KEY_J, "team_overlay", 0, "Show teammates (hold)", "Game");
-        config_register_key(WINDOW_KEY_LASTTOOL, GLFW_KEY_H, "last_tool", 0, "Last tool", "Tools & Weapons");
-        config_register_key(WINDOW_KEY_NETWORKSTATS, GLFW_KEY_F12, "network_stats", 1, "Network stats", "Information");
-         config_register_key(WINDOW_KEY_SAVE_MAP, GLFW_KEY_F9, "save_map", 0, "Save map", "Game");
-        config_register_key(WINDOW_KEY_SELECT1, GLFW_KEY_1, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_SELECT2, GLFW_KEY_2, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_SELECT3, GLFW_KEY_3, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_SELECT4, GLFW_KEY_4, NULL, 0, NULL, NULL);
-        config_register_key(WINDOW_KEY_HISTORY_PREVIOUS, GLFW_KEY_UP, "history_previous", 0, "Previous message", "Chat history");
-        config_register_key(WINDOW_KEY_HISTORY_NEXT, GLFW_KEY_DOWN, "history_next", 0, "Next message", "Chat history");
-        config_register_key(WINDOW_KEY_SWITCH_CAMERA, GLFW_KEY_V, "switch_camera", 0, "Toggle 1st/3rd person view", "Spectator");
-        config_register_key(WINDOW_KEY_NEXT_PLAYER, GLFW_KEY_P, "next_player", 0, "Next alive player", "Spectator");
-        config_register_key(WINDOW_KEY_ROLL_CW, GLFW_KEY_E, "roll_cw", 0, "Roll clockwise", "Spectator");
-        config_register_key(WINDOW_KEY_DEMO_PAUSE,      GLFW_KEY_R,     "demo_pause",      0, "Play / pause",            "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SEEK_BACK,  GLFW_KEY_LEFT,  "demo_seek_back",  0, "Skip back 10 seconds",    "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SEEK_FWD,   GLFW_KEY_RIGHT, "demo_seek_fwd",   0, "Skip forward 10 seconds", "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SPEED_DOWN, GLFW_KEY_MINUS, "demo_speed_down", 0, "Half playback speed",     "Watch Demo");
-        config_register_key(WINDOW_KEY_DEMO_SPEED_UP,   GLFW_KEY_EQUAL, "demo_speed_up",   0, "Double playback speed",   "Watch Demo");
-        config_register_key(WINDOW_KEY_ROLL_CCW, GLFW_KEY_Q, "roll_ccw", 0, "Roll counter-clockwise", "Spectator");
-                                 config_register_key(WINDOW_KEY_RECORDING, GLFW_KEY_F7, "recording", 0, "Start/Stop recording", "Game");
-                                 config_register_key(WINDOW_KEY_REPLAY_SAVE, GLFW_KEY_F8, "replay_save", 0, "Save Replay", "Game");
-
-#endif
+        CONFIG_BINDING_ROWS(CONFIG_BINDING_ROW)
 
         list_sort(&config_keys, config_key_cmp);
 
@@ -1718,7 +1671,6 @@ void config_reload() {
                                  .help = "Spacing between messages in chat",
                                  .name = "Chat spacing",
                                  .category = "Chat Settings",
-                                 .subcategory = "Chat",
                                  .subcategory = "Chat",
                          });
         list_add(&config_settings,

@@ -1,0 +1,698 @@
+# KyroSpades audit — 2026-12-14
+
+## Scope and limits
+
+This is a **partial, evidence-led audit**, not a completed block-by-block review of every C file. The checkout is commit `77b834bf17376b9004ba91546f5b2a903bafc2a1`.
+
+An inventory found 479 `.c`/`.h` files:
+
+- 168 under `src`
+- 302 under `deps`
+- 4 under `tests`
+- 5 under `tools`
+
+`src` and the C tests total approximately 102,248 lines, including vendored code. Many files, most gameplay paths, and most platform-specific paths still need detailed review. No complete security, functional-parity, or correctness guarantee is possible from this pass.
+
+Upstream was cloned directly from `https://github.com/utf-4096/butterspades`, default-branch HEAD `afe0c45871b0dcabb377c5b8746aebf6006b9b73` from 2023-12-30. This is a comparison reference, not proof that it is the exact historical fork point. Comparisons below are limited to inspected paths; a behavioral compatibility verdict requires live testing.
+
+No project source was changed in this audit. Findings distinguish demonstrated defects, code-supported risks, and unmeasured performance candidates. Severity reflects plausible impact, not a claim of a demonstrated exploit.
+
+The later “Expanded repository-wide automated pass” section supersedes the initial test counts and tool-availability notes where they differ.
+
+---
+
+# Findings
+
+## 1. High: compiler flags invalidate non-finite checks
+
+**Evidence:** `CMakeLists.txt:57–70` applies `-Ofast` to GCC/Clang-family builds, including Release and non-Release. `-Ofast` enables assumptions inconsistent with code that relies on `isfinite`, `isnan`, and NaN comparison semantics. These checks occur throughout the project, including network-facing packet handlers.
+
+### Reproduction
+
+I compiled a `noinline` function that returns `isfinite(x)` with GCC and passed it a float containing IEEE-754 quiet NaN, `0x7fc00000`, obtained using `memcpy`.
+
+- At `-O2`, the function returned `0`.
+- At `-Ofast`, it returned `1`.
+
+This establishes the compiler interaction in the tested environment. It does not establish that every target compiler emits the same code, nor does it demonstrate an end-to-end attack.
+
+### Concrete exposure examples
+
+- `src/network.c:962–985`: orientation validation calculates `lenv`, then rejects `!isfinite(lenv) || lenv < 0.5 || lenv > 2`. With fast-math, NaN validation and comparisons are not reliable; a malformed server-supplied orientation may propagate into camera angles.
+- `src/network.c:1183–1210`: grenade packets rely on `isfinite` plus magnitude checks. Magnitude comparisons alone are not an adequate NaN rejection under ordinary IEEE semantics, and fast-math further changes assumptions. Non-finite coordinates and velocities can reach simulation, which the source itself says casts positions to integers.
+- `src/td_server.c:2413–2437,7607–7619`: position, orientation, and grenade validation similarly depend on non-finite checks. The server is an additional feature, not a ButterSpades parity path.
+- Other examples include `src/model.c:327`, `src/demo.c:438`, `src/player.c:810`, and `src/camera.c:439`. These deserve review in the context of each input’s trust boundary.
+
+`src/teamplay.c:38` already recognizes the issue and uses an alternative check; that does not protect other translation units.
+
+The upstream CMake file also contains an `-Ofast` block, but its condition and effective flags must be checked when comparing actual builds. Do not assume the same issue has the same practical reach in upstream.
+
+### Recommendation
+
+Prefer `-O2` or `-O3` without `-ffast-math` for the application, especially parsing and simulation.
+
+If selected rendering routines demonstrably benefit from relaxed math, isolate them by translation unit and benchmark them. Add release-flags tests that feed NaN and infinities through actual public packet, model, and demo boundaries, not just a test compiled at `-O1`.
+
+Test on all supported compiler families. Changing optimization flags may affect performance, so measure rather than assume.
+
+---
+
+## 2. Medium: signed-shift undefined behavior in map-collapse coordinates
+
+**Evidence:** `src/minheap.h:24` defines `pos_key(x,y,z)` using signed left shifts. `src/map.c:354–366` constructs the packed neighbor coordinate **before** checking that the coordinate is nonnegative and in bounds.
+
+A flood fill touching `x=0` or `z=0` can calculate a neighbor of `-1` and shift it. Large positive signed left shifts can also be undefined if the result is not representable.
+
+### Reproduction
+
+A standalone harness using the actual `pos_key` macro with:
+
+```text
+x = -1
+y = 5
+z = 1
+```
+
+compiled with:
+
+```sh
+gcc -fsanitize=undefined -fno-sanitize-recover=all
+```
+
+reports:
+
+```text
+left shift of negative value -1
+```
+
+The harness demonstrates the operation, not an observed in-game failure. This code is reached by the falling-block physics worker, `map_update_physics_sub`.
+
+The same macro and ordering are present upstream:
+
+- Upstream `src/minheap.h:23`
+- Upstream `src/map.c:269–275`
+
+This is therefore an inherited issue rather than evidence of fork divergence.
+
+### Recommendation
+
+Bounds-check neighbor coordinates before packing. Implement packing with explicitly sized unsigned integers and validate representable ranges before conversion.
+
+Audit every other `pos_key` call, including face-neighbor lookups, so boundary and signed-overflow cases are consistently handled. Run UBSan against edge-of-map collapse scenarios.
+
+---
+
+## 3. High/medium: compressed-map accumulation permits very large allocations from a server
+
+**Evidence:** `src/network.c:166–196` appends received map data with geometrically increasing capacity. It rejects an allocation exceeding `INT_MAX`, but no smaller protocol-appropriate compressed-map size cap is evident in this handler.
+
+A connected server can keep sending map chunks, causing allocations up to a very large limit. Allocation failure calls `CHECK_ALLOCATION_ERROR`, which logs and exits at `src/common.h:200–205`.
+
+The default initial allocation is 1 MiB at `src/network.c:785–809`.
+
+This is a code-supported resource-exhaustion risk, not a reproduced remote exploit or a claim that an ordinary server sends oversized maps. The integer-overflow guard is useful but is not a practical memory budget. Geometric allocation means a threshold is crossed before actual content reaches the resulting capacity.
+
+### Recommendation
+
+Establish a documented compressed-transfer limit based on maximum supported map dimensions and realistic worst-case files.
+
+Reject or disconnect and clean up when the limit is exceeded or allocation fails, rather than terminating the process. Apply both byte and time limits.
+
+Test:
+
+- Oversized transfers
+- Truncated transfers
+- Repeated map starts
+- Disconnects during transfer
+- Legitimate large supported maps
+
+---
+
+## 4. Medium: ping-worker callback race and lifecycle hazards
+
+**Evidence:** `src/ping.c:141,178` reads and calls the global `ping_result` on the ping thread. `ping_start` writes it at `src/ping.c:205–209`; there is no synchronization around that pointer.
+
+If called concurrently, this is a C data race. The expression:
+
+```c
+if(ping_result) ping_result(...)
+```
+
+also reads the pointer twice.
+
+`ping_stop` at lines 211–213 only clears the queue. It does not cancel already outstanding entries in the worker’s local `pings` hashtable or drain callbacks. The caller must therefore not assume that stop synchronously prevents further results.
+
+Exact observable consequences depend on caller lifetime and timing and have not been reproduced here.
+
+`ping_init` at lines 43–54 also ignores `channel_create` failure, then starts the worker. Failed queue, mutex, or condition-variable initialization may lead to invalid operations. Socket setup return values are likewise unchecked.
+
+These failure paths are not evidence of a normal-startup defect.
+
+### Recommendation
+
+Deliver results through a main-thread result queue. Use a generation or cancellation token for refreshes and shutdown.
+
+Check initialization and unwind partial state. Add:
+
+- ThreadSanitizer tests that repeatedly start, stop, and refresh while replies arrive.
+- Fault-injection tests for initialization failures.
+
+---
+
+## 5. Medium/low: hashtable and heap error paths can corrupt state
+
+**Evidence:** `src/hashtable.c:343–370` allocates a node, key, and value, but leaks earlier allocations on intermediate failure.
+
+More importantly, `_ht_push_front` assigns its allocation result directly to `table->nodes[index]`. If node creation fails, the previous collision chain becomes unreachable.
+
+Some call sites do not check setup or insertion results, including:
+
+- The map flood fill at `src/map.c:340–370`
+- The ping worker at `src/ping.c:105–119`
+
+`src/minheap.c:36–47,124–130` also does not handle `malloc` or `realloc` failure safely.
+
+These are low-memory or fault-injection defects, not proof of normal gameplay corruption.
+
+### Latent hashtable swap bug
+
+`src/hashtable.c:81–95` swaps node pointers and sizes but does not swap `capacity` or `threshold`. Swapping tables of differing capacities makes metadata inconsistent and may cause out-of-bounds access.
+
+A repository search found no current `ht_swap` callers outside its definition. This is therefore a latent API bug, not an established gameplay bug.
+
+The corresponding upstream code contains the same implementation.
+
+### Recommendation
+
+- Make insertion transactional.
+- Free partial allocations.
+- Propagate failures through callers.
+- Swap whole structs or all relevant fields.
+- Make heap growth use a temporary pointer and an explicit failure return.
+- Add allocation-failure injection and table-swap tests.
+- Decide whether unused APIs should instead be removed after checking downstream users.
+
+---
+
+## 6. Medium: headless benchmark currently does not link
+
+`make -C tools/bench check` completed successfully, checking the listed translation units against stubs. This is not a full application build or a runtime test.
+
+`make -C tools/bench run` failed during link on this checkout with undefined references to:
+
+```text
+glowing_blocks_light_color
+glowing_blocks_collect
+ht_iterate_remove
+```
+
+All were referenced from `chunk.o`.
+
+The historical numbers in:
+
+- `tools/bench/README.md`
+- `docs/performance-audit-plan.md`
+
+were therefore **not reproduced** in this pass.
+
+The benchmark drift makes the recommended regression measurement unavailable until its linkage or stubs are updated. Its `check` target alone does not catch that.
+
+### Recommendation
+
+Repair the benchmark by linking the appropriate production objects or well-defined stubs. Document which behavior is stubbed, and run both the build and a short benchmark smoke test in CI.
+
+Do not use old numbers as evidence of current runtime speed without rerunning them.
+
+---
+
+## 7. Current performance comparison: observations and hypotheses, not measured rankings
+
+### Water
+
+`src/water.c:486–501` returns the original static-water path when **both** enhanced water and waves are disabled.
+
+`src/main.c:2408–2409` disables both in `--perf-preset=bs`. This corrects the blanket claim in the older performance audit that the plain path is never reached.
+
+When the enhanced surface is active, `src/water.c:1308–1378` rebuilds the mesh on every call in non-`OPENGL_CORE` builds, including when waves are off but the water shader is on.
+
+That path traverses view-dependent tiles and rebuilds tessellation.
+
+In Core mode, a cached mesh is used in some configurations. Tiled CPU waves still cause rebuilds.
+
+The shipped `resources/config.ini:28–29` enables both water shader and waves. Upstream has no matching `water.c` surface module.
+
+This is a credible extra CPU or driver cost versus upstream, but the cost and importance relative to other stages have not been measured here.
+
+Any static-water caching must preserve:
+
+- Visible color animation
+- Map edits
+- Camera and frustum updates
+- Thread safety
+
+### Postprocessing and defaults
+
+`src/main.c:615–621` enables the offscreen postprocessing path when exposure or saturation exceeds `0.5` in magnitude, among other conditions.
+
+The shipped `resources/config.ini:31–32` sets:
+
+```text
+exposure = 3
+saturation = 1
+```
+
+On a supported renderer, the shipped configuration alone can therefore activate that path, even with outlines off.
+
+Other defaults include:
+
+- `resources/config.ini:12`: MSAA set to 2
+- `resources/config.ini:36`: dynamic lights enabled
+
+Existing user configs and command-line choices may differ.
+
+The older audit’s stated exposure/saturation values of `20/-15` are stale for this checkout. MSAA is a separate setting and must not be described as necessarily forcing postprocessing by itself.
+
+The diagnostic `--perf-preset=bs`, implemented around `src/main.c:2372–2420`, disables several expensive features, including enhanced water, postprocessing controls, dynamic lights, and MSAA.
+
+It is a useful experiment, not a guarantee of equivalent rendering, identical implementation, or functional parity.
+
+For a fair comparison, match:
+
+- Resolution
+- Map
+- Viewpoint
+- VSync and frame-cap state
+- FOV
+- Render distance
+- Hardware
+
+### Terrain, overlays, and GPU work
+
+The following remain plausible performance costs:
+
+- Chunk generation and upload
+- Optional ambient occlusion and textured blocks
+- Lighting
+- Shadow maps
+- 2D drawing
+- GL state changes
+
+Existing `docs/performance-audit-plan.md` describes earlier investigations, but its line numbers, defaults, and proposed optimizations must be revalidated against current sources before acting.
+
+`--perf-2d-batch` exists as an opt-in at `src/main.c:2674–2678`. Do not infer that enabling it helps all hardware or preserves every rendering order without tests.
+
+### Measurement plan
+
+1. Restore the headless benchmark, add a current reproducible baseline, and build it in CI.
+2. Build upstream and KyroSpades in comparable release configurations. Record exact commits, compiler, flags, and graphics backend.
+3. Run identical maps, scenes, resolution, display mode, render distance, FOV, VSync/frame cap, and camera path. Compare:
+   - Upstream
+   - KyroSpades with `--perf-preset=bs`
+   - KyroSpades defaults
+4. Repeat on:
+   - A dry scene
+   - A water-heavy scene
+   - A static scene
+   - Heavy block edits
+   - Populated multiplayer, if possible
+5. Capture frame-time median, p95/p99, and 1% lows—not just FPS.
+6. Use `--prof-log`, where available, for KyroSpades CPU stages. Separately use GPU timing tools.
+7. Account for profiler overhead and warmup.
+8. Record map-load and block-edit stalls separately from steady-state.
+9. Toggle one feature at a time, checking visual correctness.
+10. Re-test on desktop legacy/Core and relevant mobile devices before ranking optimizations.
+
+**No numerical speedup is claimed here.**
+
+---
+
+# Expanded repository-wide automated pass
+
+This section records work performed after the initial partial audit. It supplements, and where it gives newer counts supersedes, the initial test and tool-availability statements.
+
+It does **not** convert this report into a complete manual audit.
+
+## Coverage and reproducibility
+
+### File inventory
+
+Created a file-level inventory of all **479 Git-tracked C and header files**, including line counts and whether Cppcheck reported a direct translation-unit pass:
+
+[File inventory](docs/audit-artifacts/c-file-inventory-2026-12-14.csv)
+
+The uninitialized `deps/ngspades-server` Git submodule is represented by a gitlink. Its code was not scanned. Other dependencies fetched by CMake are not in the tracked-file count.
+
+### Cppcheck
+
+Built Cppcheck 2.18.3 from its upstream source and ran it against all **208 tracked `.c` translation units** in `src`, `tests`, `tools`, and `deps`.
+
+No tracked `.c` file was omitted from the direct scan.
+
+The 271 headers were inputs only where included in configurations the analyzer explored. They were **not** individually proven analyzed in full.
+
+[Raw Cppcheck output](docs/audit-artifacts/cppcheck-2026-12-14.txt)
+
+Commands:
+
+```sh
+cppcheck --enable=warning,performance,portability --inconclusive --max-configs=8 -j4 \
+  -Isrc -Ideps -Ideps/libvxl -Ideps/mbedtls/include \
+  --template='{file}:{line}:{severity}:{id}:{message}' src tests tools
+
+cppcheck --enable=warning,performance,portability --max-configs=4 -j4 \
+  -Ideps/mbedtls/include -Ideps/mbedtls/library -Ideps/libvxl \
+  --template='{file}:{line}:{severity}:{id}:{message}' deps
+```
+
+These were directory-based scans, **not** compile-database scans of real target flags.
+
+Coverage is limited by:
+
+- Missing system headers
+- Preprocessor configuration selection
+- Analyzer branch limits, reported as `normalCheckLevelMaxBranches`
+- Parser and preprocessor errors
+
+A diagnostic labeled `error` is not automatically a confirmed source defect.
+
+This scan cannot establish memory safety, race freedom, gameplay parity, or absence of defects. The raw report intentionally preserves false positives and untriaged diagnostics.
+
+### Complexity scan
+
+Ran Lizard over `src` with:
+
+```text
+-C 50 -L 300
+```
+
+It reported:
+
+- 2,718 functions
+- 38 functions over the selected warning thresholds
+- 73,931 non-comment code lines in its own accounting
+
+Complexity is a maintenance signal, **not** proof of a defect or measured performance cost.
+
+Particularly large reported functions include:
+
+| Function | Location | Reported CCN |
+|---|---|---:|
+| `hud_ingame_render` | `src/hud.c:2578–4092` | 329 |
+| `display` | `src/main.c:594–1703` | 192 |
+| `td_handle_packet` | `src/td_server.c:10371–10814` | 152 |
+| `player_render` | `src/player.c:2028–2561` | 163 |
+
+Values depend on the parser and preprocessor branches.
+
+### Shell scripts
+
+Shell syntax was checked using Bash for Bash-shebang scripts and `sh` otherwise. No syntax error was reported.
+
+An earlier blanket `sh -n` run produced expected false errors on Bash scripts and is not evidence of a bug.
+
+### Vendored mbedTLS
+
+Built the vendored mbedTLS 3.6.8 sources independently with CMake. This succeeded.
+
+This is a build check, not a cryptographic or vulnerability audit.
+
+The bundled version declaration is in:
+
+```text
+deps/mbedtls/include/mbedtls/build_info.h
+```
+
+The repository describes its trimming in:
+
+```text
+deps/mbedtls/README.KyroSpades.md
+```
+
+No claim is made that this version is free from known vulnerabilities.
+
+---
+
+## 8. Map save can crash instead of reporting an I/O error
+
+`src/main.c:2089–2098` requests `map_save_file`, whose implementation at `src/map.c:899–902` calls `libvxl_writefile` and does not receive a success indication.
+
+`deps/libvxl/libvxl.c:501–515` calls:
+
+```c
+fopen(name, "wb")
+```
+
+and uses the result in `fwrite` and `fclose` without checking for `NULL`.
+
+A failed open, such as a missing directory or denied permission, therefore reaches invalid stdio calls. Errors from `fwrite` and `fclose` are also ignored.
+
+The UI then unconditionally says the map was saved.
+
+### Reproduction
+
+I compiled the actual `deps/libvxl/libvxl.c` with `-fsanitize=undefined`, created an empty 16×16×64 map using `libvxl_create`, and called `libvxl_writefile` for:
+
+```text
+/no-such-kyro-dir/map.vxl
+```
+
+UBSan reported a null fourth argument to `fwrite` at line 510, and the process segfaulted with exit status 139.
+
+This isolates the function; a full game reproduction was not performed. `src/main.c` is the actual save-key caller.
+
+Upstream also delegates map saving to `libvxl_writefile` at `upstream/src/map.c:711`, but the particular bundled library implementation/version in upstream was not compared. This is therefore not attributed as an inherited implementation defect.
+
+### Fix approach
+
+- Return and propagate a real success or error result.
+- Test open, write, flush, and close failures.
+- Free the stream on every path.
+- Report failure to the player.
+- Consider writing to a temporary file followed by rename to avoid leaving incomplete saves.
+
+The stream-allocation code at `deps/libvxl/libvxl.c:427–440` also assumes its allocations succeed. Handle those failures separately.
+
+---
+
+## 9. Full developer test mode does not fail the command when tests fail
+
+`dev.sh:76–85` accumulates failed test names and prints them, but does not exit nonzero.
+
+It continues into:
+
+```sh
+cmake --build
+```
+
+and can ultimately print `done` with exit status zero if the build succeeds.
+
+`set -e` does not help because failures are explicitly handled inside:
+
+```sh
+if python3 ...
+```
+
+This is a code-level control-flow finding, not a claim that a particular CI run falsely passed.
+
+`dev.sh:10–12` also performs:
+
+```sh
+git pull --ff-only --autostash
+```
+
+before running tests, and lines 21–57 remove or move asset paths. It is therefore not a read-only test command; those side effects should be documented and isolated.
+
+### Fix approach
+
+- Run tests without mutating the checkout.
+- Preserve the full failure summary.
+- Return nonzero if any mandatory test failed.
+- Clearly distinguish skipped, unavailable, and passed tests.
+- Test the runner itself using a deliberate failing test.
+
+---
+
+## 10. Deep-audit workflow may report a successful analysis without a successful build
+
+`.github/workflows/deep-audit.yml:46–65` writes `ok` when `compile_commands.json` exists regardless of the recorded build return code.
+
+CMake can produce a compilation database at configure time even when compilation later fails.
+
+The warning pass at lines 70–85 then swallows its own failure using `|| true` and does not aggregate or check individual compiler return codes.
+
+It also tokenizes `command` using `.split()`, which is not shell-aware, and retains the separate argument after `-o`, potentially turning the output object path into a spurious input.
+
+The actual consequences depend on the generated database. No workflow run was observed in this environment.
+
+A green or `ok` artifact from this mechanism should not be interpreted as proof that every compilation unit was successfully analyzed.
+
+### Fix approach
+
+- Fail the build gate on configuration or build failure.
+- Parse `arguments` directly or use `shlex.split` for `command`.
+- Remove output flags **and their arguments**.
+- Preserve the correct compiler and working directory.
+- Record per-unit exit status.
+- Fail or explicitly mark analysis incomplete for failures.
+- Avoid treating missing tools and skipped security jobs as successful checks.
+
+---
+
+## 11. Unused Base64 helper has signed-shift undefined behavior
+
+`src/utils.c:40–58` shifts a signed `int` accumulator without discarding old high bits.
+
+Running the actual helper with eight `/` characters under UBSan reports at line 49 that:
+
+```text
+shifting 1073741823 by 6 cannot be represented in int
+```
+
+Repository search found no application call to `base64_decode`, only its declaration and definition. This is therefore **latent**; no player-facing path was established.
+
+It is also present in the upstream helper.
+
+### Recommendation
+
+If kept, use a well-tested unsigned decoder with input validation and explicit padding/error semantics.
+
+Otherwise, consider removal after checking external consumers.
+
+---
+
+## 12. Capacity-less map serialization is an unproven but important boundary risk
+
+`src/td_server.c:11150–11164` allocates:
+
+```c
+vxl_size * 4 + 1048576
+```
+
+bytes and passes the buffer to `libvxl_write`.
+
+The API at `deps/libvxl/libvxl.h:163–167` does not accept the available capacity, and `libvxl_write` writes encoded columns directly.
+
+Neither an arithmetic-overflow guard for the allocation expression nor a proven bound relating re-encoded edited output to the original file size is visible at this call site.
+
+A buffer overwrite would require an input and edit pattern exceeding the allocated bound. **No such input was constructed, and no overflow is claimed as reproduced.**
+
+This is a high-priority design and verification candidate because failure would occur before `written_size` is checked.
+
+### Fix approach
+
+Provide a capacity-aware writer with checked arithmetic and an explicit error return, or use a checked streaming/growing sink.
+
+Test under ASan with:
+
+- Worst-case valid maps
+- Map edits
+- Tiny input
+- Truncated input
+- Malformed input
+- Size limits
+
+Validate whether the existing `4× + 1 MiB` heuristic is in fact a mathematical bound before making any stronger claim.
+
+---
+
+# Static-analysis triage notes
+
+The raw analyzer output includes findings that have not all been established as real defects.
+
+- `src/camera.c:707` and `src/hud.c:1591,1593,2141–2143` were reported as using uninitialized arrays. The visible code initializes them through matrix helper calls or copies into saved matrices before use at `src/hud.c:2104–2110`. These reports are **not confirmed bugs**; Cppcheck does not necessarily model the helpers.
+- The HUD widths array at `src/hud.c:8212–8223` initializes the first `cols` elements after clamping `cols`. The reported warning needs the called function’s contract considered and is not confirmed here.
+- The `src/smoke_ext_intro.c:130` line-length warning was inspected. Each line pointer and length is written together before `block_lines` increases, and `flush_block` returns when count is zero. No uninitialized read was established on this path.
+- Several `incompleteArrayFill` reports concern `bool` arrays being cleared or copied with byte counts. Their validity depends on element type, exact size, and target. Treat these as untriaged portability warnings until a full per-site check, not confirmed defects.
+- `src/td_server.c:6230,6245,6301` checks source characters before checking `c < 15`. Current `td_specials` names are fixed, short NUL-terminated string literals at `src/td_server.c:152–159`, so no present out-of-bounds read was established. Reordering the bound check is sensible defensive maintenance.
+- `src/main.c:2650` and `src/hud.c:6421` parse errors occur at build-supplied macros in this directory-based analysis. `src/parson.c:1655` and `src/lodepng/lodepng.h:251` also need correct preprocessor/language context.
+- Several mbedTLS `#error` and include-macro diagnostics reflect arbitrarily explored configurations, not verified build failures. They remain in the raw output for transparency.
+- `src/http.h` allocation-failure diagnostics and `deps/libvxl/libvxl.c` allocation failures are real-looking error-path candidates. Only the map open/write failure above was reproduced.
+- The analyzer’s mbedTLS findings have not been independently reviewed as security defects.
+
+---
+
+# Updated test results and constraints
+
+Installed CMake, PyYAML, and Lizard in a temporary environment; built vendored mbedTLS; supplied the declared cglm version locally; and provided a local link to the system’s existing libdeflate runtime.
+
+Reran all 122 `tests/*_test.py` files independently:
+
+- **118 exited zero**
+- **4 exited nonzero**
+
+The four nonzero runs were blocked by missing graphics or OpenAL development headers:
+
+```text
+smoke_ext_test.py
+sound_distance_curve_test.py
+sound_voice_steal_test.py
+textured_blocks_fog_test.py
+```
+
+The zero-exit runs include skips:
+
+- Missing GLES2 headers: `mobile_gles_compile_test.py`
+- Missing ENet headers: `orientation_smoothing_test.py`
+- No FFmpeg timing environment
+- Live updater test skipped after HTTP 404
+
+Therefore, **118 is a process-exit count, not the number of fully exercised tests**.
+
+These tests could now execute and pass their respective local checks:
+
+```text
+httpclient_test.py
+updater_test.py
+zip_test.py
+player_model_glitch_test.py
+release_workflow_test.py
+```
+
+They do not establish complete integration correctness.
+
+The project CMake configure was retried using the local cglm source, but stopped at missing GLFW development files.
+
+The following were not available:
+
+- Full application build
+- Real GL-driver run
+- Actual multiplayer interoperability test
+- Android or iOS build
+- Upstream A/B runtime comparison
+
+The headless benchmark still fails to link as described above. These missing checks and the uninitialized server submodule remain material limitations.
+
+---
+
+# Cross-subsystem status and remaining audit work
+
+| Area | What this pass establishes | Still required |
+|---|---|---|
+| C source and headers | Inventory includes all tracked files; Cppcheck directly visited every tracked C translation unit with bounded configurations | Triage all raw diagnostics; compile each supported real configuration; review headers and control/data flow beyond selected findings |
+| Network and protocol | Selected map, grenade, and orientation paths reviewed; automated source scan and existing harnesses run | Test full server-client sessions, malformed packet matrix, extension negotiation, timing/order, real 0.75/0.76 parity, and disconnect/reconnect |
+| Map, physics, and terrain | Signed packing UB and save-open crash reproduced; selected worker paths inspected | ASan/UBSan/fuzz valid and malformed maps, collapse/concurrency, serializer capacity, edge coordinates, and real map loading |
+| Rendering and performance | Selected water/default/postprocess code and headless syntax checks inspected | Repair benchmark; profile CPU/GPU, frame times, and visual parity on real targets; inspect all GL state and resource-lifetime paths |
+| Tower Defense, gameplay, UI, audio, demos | Whole-C-source automated pass and available tests; selected paths manually inspected | Full gameplay and multiplayer tests, float trust boundaries, per-mode lifecycle, and real sound/recorder devices |
+| HTTP, updater, ZIP | Local HTTP/updater/ZIP tests pass with supplied libraries; selected TLS and bounds code inspected | Production TLS/release infrastructure, cross-platform filesystem behavior, failure injection, and independent security review |
+| Bundled dependencies | 120 tracked dependency C translation units submitted to Cppcheck; mbedTLS builds standalone | Provenance and vulnerability/SBOM audit; analyze real linked versions/configurations and uninitialized submodule separately |
+| Scripts, workflows, packaging | Shell parse pass; selected CI and developer-runner findings | Build and package on each target; inspect permissions, updater trust chain, and all workflow actions/configurations |
+
+---
+
+# Recommended priority order
+
+1. **Fix or isolate fast-math** before relying on network-facing floating-point validation. Reproduce with real release compilation and add end-to-end malformed-float tests.
+2. **Set bounded network-transfer budgets** with clean failure handling. Review all untrusted packet and file parsers and decompression limits.
+3. **Fix signed coordinate packing**, then test map boundaries and block collapse under sanitizers.
+4. **Fix map-save failure handling** so an unwritable destination does not crash the client or produce a false success message.
+5. **Repair the benchmark** and obtain actual upstream/KyroSpades A/B CPU and GPU measurements. Prioritize measured bottlenecks.
+6. **Address thread callback ownership and initialization/failure paths**; test under ThreadSanitizer and allocation fault injection.
+7. **Fix developer and CI test reporting** so failed or incomplete checks cannot appear successful.
+8. **Investigate the capacity-less Tower Defense map writer** and replace the heuristic with a checked interface if its safety cannot be proven.
+9. **Complete the requested detailed review**: pair first-party `.c` and `.h` files by subsystem, track functions and preprocessor branches, review contracts, tests, and cross-thread state, compare equivalent upstream behavior, then inventory bundled-library versions and security advisories separately. Include Windows, Linux, macOS, Android, and iOS build variants.
+
+A repository-wide automated pass is complete **only in the limited sense described above**. A comprehensive audit and a confidence-backed ButterSpades parity assessment are **not complete**. Claiming otherwise would conceal missing runtime and platform testing, incomplete manual triage, analyzer branch limits, and the absent server-submodule source.
+
+The audit concluded that the automated scan covered all 208 tracked C translation units, but the review is **not complete**: runtime and platform testing, full diagnostic triage, and a reliable ButterSpades parity comparison remain outstanding. The recommended next priorities are to address fast-math validation, bound network map transfers, fix signed coordinate packing and map-save error handling, then repair test reporting and the benchmark.
+
+The full report is in my previous message; its supporting files are `docs/audit-artifacts/c-file-inventory-2026-12-14.csv` and `docs/audit-artifacts/cppcheck-2026-12-14.txt`.

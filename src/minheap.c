@@ -37,16 +37,28 @@ void minheap_create(struct minheap* h) {
 	h->index = 0;
 	h->length = 256;
 	h->nodes = malloc(sizeof(struct minheap_block) * h->length);
+	if(!h->nodes)
+		h->length = 0;
 }
 
 void minheap_clear(struct minheap* h) {
 	h->index = 0;
-	h->length = 256;
-	h->nodes = realloc(h->nodes, sizeof(struct minheap_block) * h->length);
+	if(!h->nodes) {
+		h->length = 0;
+		return;
+	}
+	struct minheap_block* nodes = realloc(h->nodes, sizeof(struct minheap_block) * 256);
+	if(nodes) {
+		h->nodes = nodes;
+		h->length = 256;
+	}
 }
 
 void minheap_destroy(struct minheap* h) {
 	free(h->nodes);
+	h->nodes = NULL;
+	h->index = 0;
+	h->length = 0;
 }
 
 int minheap_isempty(struct minheap* h) {
@@ -54,6 +66,8 @@ int minheap_isempty(struct minheap* h) {
 }
 
 struct minheap_block minheap_extract(struct minheap* h) {
+	if(!h || h->index <= 0)
+		return (struct minheap_block) {0};
 	struct minheap_block min = h->nodes[0];
 
 	h->nodes[0] = h->nodes[--h->index];
@@ -122,9 +136,17 @@ void minheap_set(struct minheap* h, struct minheap_block* b, int value) {
 }
 
 struct minheap_block* minheap_put(struct minheap* h, struct minheap_block* b) {
+	if(!h || !b)
+		return NULL;
 	if(h->index >= h->length) { // grow buffer
-		h->length *= 2;
-		h->nodes = realloc(h->nodes, sizeof(struct minheap_block) * h->length);
+		int grown = h->length > 0 ? h->length * 2 : 256;
+		if(grown <= h->length)
+			return NULL;
+		struct minheap_block* nodes = realloc(h->nodes, sizeof(struct minheap_block) * (size_t)grown);
+		if(!nodes)
+			return NULL;
+		h->nodes = nodes;
+		h->length = grown;
 	}
 
 	h->nodes[h->index++] = *b; // place new node at end of heap

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 root = Path(__file__).resolve().parents[1]
 trainer = (root / 'src/aimtrainer.c').read_text().split('static bool active;', 1)[1]
 map_source = (root / 'src/map.c').read_text()
-layout = map_source[map_source.index('bool map_load_aimtrainer(void) {'):map_source.index('void map_save_file')]
+layout = map_source[map_source.index('bool map_load_aimtrainer(void) {'):map_source.index('bool map_save_file')]
 
 stubs = r'''
 #include <assert.h>

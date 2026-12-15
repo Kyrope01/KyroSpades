@@ -1,0 +1,614 @@
+ Repository-wide C source/header audit — 2026-12-14
+
+## Scope and how to read this report
+
+This is a repository-wide audit record for the checkout at `77b834b` (`arena/9ff9a8ba-kyrospades`), not a claim that the game was run or that every possible input and platform has been proven correct. I inventoried every tracked/worktree `.c` and `.h` file under `src/`, `deps/`, `tests/`, and `tools/` (479 files, approximately 317,451 source lines; the `deps/ngspades-server` submodule is not initialized and contains no checked-out C/H files). The complete path/line-count index is in Appendix A.
+
+The source inventory includes 82 `src/*.c` files (81 are in the CMake client source list; `gmi.c` is dormant). Cppcheck's warning/performance/portability pass processed 78 non-vendored `src` C files, including dormant `gmi.c`; the four vendored implementation files `dr_wav.c`, `stb_truetype.c`, `lodepng.c`, and `parson.c` were excluded from that application scan. The manual deep dives concentrated on control flow, ownership, lock/lifetime boundaries, external input, and renderer/game-loop costs, using current tests and module audit notes as corroborating evidence. This is not a literal line-by-line manual review of every line in the 317k-line source inventory, nor a separate full configuration build for every header under every target macro. A separate Cppcheck pass covered the 302 files under `deps/`; vendored/generated headers produce expected standalone-preprocessor diagnostics, which are separated below from findings in code the game actively calls. Existing module audit notes and tests were read as supporting evidence, not treated as proof by themselves.
+
+This report distinguishes (1) a concrete bug visible in current code, (2) a static-analysis suspicion that was manually triaged, and (3) an unverified runtime/performance question. **No FPS or live-game compatibility guarantee follows from static analysis.**
+
+## Executive outcome
+
+- The checkout has substantial hardening and regression coverage compared with stock ButterSpades: map/network input validation, bounded parsing, queue growth checks, worker lifecycle handling, culling/mesh caching, and extension negotiation have targeted tests. This is not a superficial copy of upstream: most common files have changed materially, and the new modules are a large share of the client.
+- I found actionable robustness gaps at the two serialization/HTTP boundaries (details below). Both are failure-path / hostile-input risks, rather than a confirmed ordinary-match frame-rate regression.
+- I also found the headless renderer benchmark target did not link at all: the real chunk renderer references glow-registry functions and `ht_iterate_remove`, but the benchmark stubs supplied neither. I repaired those two deliberately-unused benchmark interfaces with no-op stubs (the benchmark fixture contains no glow records and never drains queued block edits). `make -C tools/bench clean run` now completes.
+- The production CMake client was **not** built or launched. The sandbox lacks desktop GL/GLEW, OpenAL and ENet development headers/libraries, and there was no real GPU/game-server environment. I did build vendored mbedTLS and libdeflate in ignored/local build locations to enable more tests; these are not repository source changes.
+- The repository's 122 Python regression scripts were invoked individually: **118 passed; 4 could not compile because this environment has no GL/GLEW/OpenAL development headers**. Some successful scripts explicitly skipped optional checks (ENet, GLES, FFmpeg, or a live updater API); these are not equivalent to those tests actually running.
+
+## Findings (ordered by impact)
+
+### F1 — HTTP response buffering has no upper bound and allocation failures are dereferenced
+
+**Severity: P2 (reliability / remotely triggerable resource exhaustion).**
+
+`src/http.c` compiles the single-header implementation in `src/http.h`. The server browser calls `http_get()` for plain-HTTP server lists (`src/hud.c:5969–5977`), and Tower Defense has another request path. In `src/http.h`, `http_internal_create()` dereferences the structure allocation at lines 366–388 without checking it; it also stores the initial response-buffer allocation without checking. Both callers (`http_get`, `http_post`, lines 411 and 450) immediately dereference the returned pointer. The request-header allocation is also used by `sprintf()` without checking (GET lines 423–427; POST lines 462 onward). During response reads, `http_process()` doubles `data_capacity`, allocates a replacement, and immediately copies into it at lines 545–555 without checking allocation or overflow. There is no response-size ceiling before accumulating bytes.
+
+**Impact:** a large or never-ending response can consume memory until the process is killed; allocator failure can turn a recoverable server-list/network error into a null dereference. The server list uses HTTP rather than HTTPS, so it is also subject to network-path alteration. `getaddrinfo()` is synchronous in `http_internal_connect()`, so entering/refreshing the server list can block on DNS even though the TCP socket itself is nonblocking. The request path treats any nonnegative `send()` as a complete header/body write and marks the request sent; nonblocking sockets can legally make partial positive writes, which can truncate a request (especially a POST body). The URL parser also only supports `http://`; this is an old, actively-used integration rather than an unused helper.
+
+**Recommendation:** give this client checked allocation/overflow paths and a documented response cap, propagate failures as `HTTP_STATUS_FAILED`, and either move DNS resolution off the UI thread or use the newer asynchronous client. Add allocator-failure, over-cap response, EOF/truncated-header, and partial-send tests. Consider migration of sensitive/control endpoints to the HTTPS-capable `httpclient` rather than silently changing the legacy parser.
+
+### F2 — VXL writing assumes allocations and filesystem operations always succeed
+
+**Severity: P2 for the save path; lower-frequency memory-failure issue for serialization.**
+
+In `deps/libvxl/libvxl.c`, `libvxl_stream()` (`426–440`) increments `map->streamed` and allocates the stream buffer and chunk offsets without checking either pointer; the next `memset`/read can dereference NULL. `libvxl_write()` likewise dereferences `chunk_offsets` immediately after `malloc` (`487–488`). `libvxl_writefile()` does not check `fopen()` (`507`), `fwrite()` (`510`), or `fclose()` results, then returns a byte count as if it were successful. The live client calls this from `map_save_file()` (`src/map.c:899–901`) when the save-map key is pressed (`src/main.c:2095`); `map_save_file()` discards the byte count, while the input handler always reports “Saved map as …”. Thus a missing directory, permission error, full disk, or failed write can be reported to the player as success; allocation failure can crash the save path. The Tower Defense server also calls the in-memory `libvxl_write()` path (`src/td_server.c:11164`).
+
+**Recommendation:** make stream setup report success/failure and unwind `map->streamed` consistently; check write/close results and expose a status to `map_save_file()` so the HUD reports failure. Add disk-error and allocation-failure tests. Do not change the on-disk VXL format while fixing this.
+
+### F3 — Server-list numeric fields are trusted before float-to-int conversion and sort arithmetic
+
+**Severity: P2/P3 input robustness; needs a focused behavior test before choosing clamp policy.**
+
+The server-list JSON parser assigns `json_object_get_number()` directly to `int` fields for `players_current` and `players_max` (`src/hud.c:6952–6953`), and later sums current-player values into `player_count` (`src/hud.c:6967`). The sort comparator subtracts those `int` values and calls `abs()` on the difference (`src/hud.c:6034–6041`); ping comparators also subtract values. A malformed or hostile response containing an out-of-range JSON number (or an exponent the parser converts to a non-finite `double`) can invoke undefined behavior when converted to `int`; extreme/negative values can overflow the comparator subtraction and violate `qsort()`'s comparator requirements. The JSON parser correctly validates the array/count and copies string fields boundedly, but those safeguards do not validate these numeric fields.
+
+**Recommendation:** validate each number as finite and within a sensible nonnegative bound before conversion; use relational comparator branches rather than subtracting `int`s; saturate/check the aggregate player count. Add test JSON for fractional, negative, huge, and exponent-overflow values.
+
+### F4 — Ping worker startup ignores channel/socket creation failures
+
+**Severity: P3 (startup failure / allocation failure).**
+
+`src/ping.c:43–54` ignores `channel_create()` and both `enet_socket_create()` results, then starts the worker regardless. On channel allocation or synchronization initialization failure the worker calls `channel_size()`/`channel_await()` against an invalid queue. Socket failures degrade ping behavior and may pass invalid sockets to later ENet calls. The worker-creation result is checked, but channel and socket setup is not. Normal operation tests do not exercise OOM or ENet socket exhaustion.
+
+**Recommendation:** make `ping_init()` return status or disable ping gracefully unless the queue and required sockets initialize; only destroy resources that were initialized; add injected failure coverage. This is not a routine FPS-path issue.
+
+### F5 — Dormant `gmi.c` contains an unchecked allocation and unsafe `tolower` input
+
+**Severity: P3 / dormant.**
+
+`src/gmi.c` is not in `src/CMakeLists.txt` and has no active callers in the current checkout. If it is re-enabled, `gmi_mode_detect_message()` allocates `strlen(message)+1` without checking, then indexes it; it also passes plain `char` bytes to `tolower()`, which is undefined for negative signed-char values (for example UTF-8 bytes). The current game does not compile this code, so this is not a presently reachable gameplay defect. The current `src/README.md` correctly describes `gmi` as dormant.
+
+**Recommendation:** keep it excluded unless the API is deliberately revived; if revived, validate `message`, check allocation, cast input bytes through `unsigned char`, and define a UTF-8/case-folding policy.
+
+### F6 — Benchmark link was broken; repaired in this audit
+
+Before the change, `make -C tools/bench run` failed with undefined references to `glowing_blocks_collect`, `glowing_blocks_light_color`, and `ht_iterate_remove`. The benchmark intentionally never processes glowing-block data or drains its pending block-edit registry. I added explicit no-op implementations for these unused interfaces to `tools/bench/stubs/bench_stubs.c`; the full client sources were not added to the benchmark, preserving the documented headless/stub boundary.
+
+**Verification:** `make -C tools/bench clean run` now succeeds, and a second `make -C tools/bench run` also passes. The first / second run reported, respectively: water waves/tiles with lake 0.626 / 0.617 ms/frame, dry map 0.150 / 0.151 ms/frame, disabled fast path 0.000 / 0.000 ms/frame; chunk naive+AO 0.083 / 0.086 ms/chunk, naive without AO 0.064 / 0.046, greedy 0.672 / 0.678, textured 0.046 / 0.046, textured+baked shadows 0.103 / 0.094. These are synthetic two-run readings, not a baseline comparison and not a user-facing FPS estimate. The unexpectedly high greedy figure merits repeated apples-to-apples profiling before drawing conclusions; no code was changed based on it.
+
+## Cppcheck triage
+
+### Application scan
+
+Command class: Cppcheck 2.24-dev, `warning,performance,portability`, Unix64/C11, one configuration. It covered all 81 CMake-listed client C translation units plus dormant `gmi.c`, excluding the four named upstream third-party implementation files (78 files total). It produced 33 diagnostics.
+
+- **Actionable:** the `src/http.h` unchecked allocations / unbounded response handling described in F1; `src/gmi.c` findings described in F5.
+- **Manual false positives / safe after context review:** `src/camera.c:707` and `src/hud.c:1591,1593,2104–2143` use matrices after explicit `matrix_load`/`matrix_identity`/`memcpy` initialization (Cppcheck does not model the cglm array-writing helper); `hud.c:8223` fills exactly `widths[0..cols-1]` after clamping `cols` to `[1, MU_SKINS_PREVIEW_COLS_MAX]`; `smoke_ext_intro.c:130` calls `flush_block(..., block_lines)` with initial `block_lines=0`, and `flush_block()` returns before dereferencing the arrays for count <= 0; `hashtable.c:251` has an assertion plus a defensive runtime null check, the latter remains useful with `NDEBUG`.
+- `dr_wav.c` diagnostics from the first, broader run were vendored decoder casts and macro-dependent checks and were not treated as Kyro-authored defects.
+
+### Dependency scan
+
+The dependency scan produced 21 diagnostics. Most are expected when standalone-checking Mbed TLS's generated configuration headers (`config_adjust_*.h` explicitly reject manual inclusion) or compiling platform-specific sources under one forced Unix64 configuration. Two warnings in `deps/libvxl/libvxl.c` correspond to F2 and are relevant because this project calls these serializer functions. Mbed TLS/Everest diagnostics are in vendored library internals and were not independently proven to be defects in this use/configuration; no dependency source was changed.
+
+## Upstream ButterSpades comparison
+
+Reference used: `utf-4096/butterspades` HEAD `afe0c45871b0dcabb377c5b8746aebf6009b73` as fetched on the audit date (commit dated 2023-12-30, “fix(hud): only check for updates once”). This is a source comparison against that snapshot, not a live multiplayer equivalence test.
+
+- Upstream has 81 C/H paths under `src/`; this fork has 168. The 87 same-directory additions account for the bulk of extra functionality (rendering/lighting/shadows/water, recording, chat history/log, gameplay extensions, local hosting, weather, and supporting systems).
+- All 81 same-path files are byte-different, but line endings/comments/license/header changes inflate raw diffs. After removing whitespace, 12 common files are text-identical (including `dr_wav`, `lodepng`, `parson`, `stb_truetype`/header, `ini`, and a few small utility headers); 69 remain textually different. Some of those remaining differences may still be comments or license/header changes, so this count is not a count of semantic code changes. The largest changes are `hud.c`, `main.c`, `network.c`, `config.c`, `glx.c`, `chunk.c`, `player.c`, `map.c`, `texture.c`, and `sound.c`.
+- The unchanged/near-identical foundational formats and the preservation of normal packet paths help retain ButterSpades behavior. The network extension system and targeted protocol tests cover backward-compatible/unknown extension handling, ordinary CTF/Babel/TDM/TC packet handling, and new opt-in capabilities. But the proportion of changed core control/UI/network/render code is large enough that I cannot honestly certify “functions closely enough” from code inspection alone. Full coverage needs the actual client against an upstream-compatible server: join/leave/reconnect, map start/cache, every stock game mode, demo playback/seek, server browser/ping, block placement, and Windows/macOS/Linux plus Android/iOS graphics backends.
+- The upstream project’s last fetched commit is about three years before this audit. It is a useful behavioral baseline, not proof that newer upstream fixes are represented.
+
+## Performance and runtime conclusions
+
+The existing render-world and chunk audit notes describe useful engineering choices: persistent chunk draw scratch, cached sort distances, generation-tagged background work, bounded per-frame chunk result processing, shared water mesh/cache paths, and opt-in renderer features. The current bench path is now runnable and can give CPU-only comparative signals. These are code-level conclusions only.
+
+I cannot claim this game is “running the best” or quantify any FPS change because this environment has no GPU/client launch, no full production build, and no matched ButterSpades binary/settings/hardware for comparison. The headless benchmark does not time driver calls, presentation/vsync, shader compilation, the actual frame loop, or worker contention under play. A proper performance decision still needs a repeated benchmark on the user's target GPU/CPU with identical map, render distance, resolution, vsync, backend, and settings; record frametime percentiles and GPU time, not just average FPS. Keep features disabled/enabled comparisons separate, and benchmark release settings as actually shipped.
+
+Potential complexity hotspots worth measuring before refactoring: the large HUD (`src/hud.c`, 9,248 lines), world renderer (`glx.c`, `chunk.c`, `lighting.c`, `water.c`, `shadow.c`), map collapse and chunk-worker synchronization, sound occlusion probes, and repeated UI/layout work. The mere size of a translation unit is a maintenance risk, not proof it is slow. Do not “optimize” algorithms by inspection where existing regression tests assert geometry/protocol order.
+
+## Test/build record
+
+1. `make -C tools/bench check` passed before and after the stub repair: all listed GL-facing TUs type-checked, and `glx.c` passed legacy, programmable, and OpenGL Core variants.
+2. `make -C tools/bench clean run` passed after the stub repair; a subsequent `make -C tools/bench run` passed again and produced the synthetic numbers above.
+3. Ran all 122 `tests/*_test.py` scripts individually (they are standalone scripts, not collectable pytest test functions). 118 exited successfully. The 4 remaining scripts could not compile because development SDK pieces are missing:
+   - `smoke_ext_test.py`: `GL/glew.h` absent.
+   - `sound_distance_curve_test.py` and `sound_voice_steal_test.py`: `AL/al.h` absent.
+   - `textured_blocks_fog_test.py`: `GL/gl.h` and `-lGL` absent.
+4. Some scripts report success after an explicit skip: mobile GLES check (no GLES2 headers), orientation smoothing (no ENet headers), FFmpeg timing (not configured), and live updater/GitHub API check (not reachable in this environment). These do not validate those integrations.
+5. mbedTLS and libdeflate were built locally to unblock the updater/HTTP-client/ZIP harnesses; cglm headers were fetched into ignored `build/_deps`. Consequently `httpclient_test.py`, updater scripts, ZIP tests and player-model regression checks passed on rerun.
+6. No full CMake client configure/build, no sanitizer run of the complete client, no real OpenGL/OpenAL session, no game launch, no live-server test, and no mobile device test were performed. A clean CI matrix on the supported toolchains remains necessary before release.
+
+## Documentation and cleanup notes
+
+- `src/README.md` mentions `damagenum.c` / `damagenum.h` as dormant alternatives, but neither file exists in this checkout. Only `damagenumbers.c/.h` is present and compiled. Update that note so it does not describe deleted files as current.
+- `docs/performance-audit-plan.md` records older source/test counts and prior Cppcheck results. The test suite now contains 122 Python scripts and `src/` contains 168 C/H files; that older document should be treated as historical, not as the current whole-repository audit.
+- `src/gmi.c` remains present but not in the CMake source list. This is an intentional dormant path per `src/README.md`; avoid accidentally adding it as part of a wildcard source build.
+- Vendored dependency internals are indexed and statically scanned, but their upstream security/cryptographic correctness was not re-audited line-by-line. The `ngspades-server` submodule was not checked out and was not included.
+
+## Recommended order of follow-up work
+
+1. Fix/replace the legacy server-list HTTP client boundary (response cap, allocation and arithmetic guards, nonblocking/full-send handling, asynchronous DNS; add deterministic tests).
+2. Make VXL map-save/export failures observable and safe (stream allocations, `fopen`/`fwrite`/`fclose`, return-status propagation; fault-injection tests).
+3. Validate server-list numeric values and use overflow-safe comparators.
+4. Harden ping initialization failure paths.
+5. Decide whether the dormant GMI detector is deleted or made safe before any future integration.
+6. Run a full platform build and a matched upstream gameplay/performance matrix; use the repaired headless benchmark only as one CPU-side instrument.
+7. Refresh stale audit docs and retain this report as the current full inventory snapshot.
+
+## Appendix A — complete C/H inventory
+
+The table below is generated from the current worktree and covers every `.c` and `.h` path found under `src`, `deps`, `tests`, and `tools`. “Cppcheck app” means included in the production translation-unit scan except the named third-party implementation bodies; “dependency scan” means included in the Cppcheck pass over `deps`; the test and tooling files are covered by their named harnesses/compile checks as applicable. Line counts are inventory measures, not complexity scores.
+| Path | Lines | Coverage classification |
+|---|---:|---|
+| `deps/libdeflate.h` | 368 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/libvxl/libvxl.c` | 844 | Active VXL dependency; Cppcheck and client call sites reviewed |
+| `deps/libvxl/libvxl.h` | 270 | Active VXL dependency; Cppcheck and client call sites reviewed |
+| `deps/mbedtls/3rdparty/everest/include/everest/Hacl_Curve25519.h` | 21 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/everest.h` | 234 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlib/FStar_UInt128.h` | 124 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlib/FStar_UInt64_FStar_UInt32_FStar_UInt16_FStar_UInt8.h` | 280 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlib.h` | 29 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/c_endianness.h` | 206 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/internal/builtin.h` | 16 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/internal/callconv.h` | 48 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/internal/compat.h` | 34 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/internal/debug.h` | 57 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/internal/target.h` | 102 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/internal/types.h` | 61 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/kremlin/internal/wasmsupport.h` | 5 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/vs2013/Hacl_Curve25519.h` | 21 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/include/everest/x25519.h` | 190 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/library/Hacl_Curve25519.c` | 760 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/library/Hacl_Curve25519_joined.c` | 50 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/library/everest.c` | 102 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/library/kremlib/FStar_UInt128_extracted.c` | 413 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/library/kremlib/FStar_UInt64_FStar_UInt32_FStar_UInt16_FStar_UInt8.c` | 100 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/library/legacy/Hacl_Curve25519.c` | 805 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/everest/library/x25519.c` | 190 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/p256-m/p256-m/p256-m.c` | 1619 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/p256-m/p256-m/p256-m.h` | 135 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/p256-m/p256-m_driver_entrypoints.c` | 312 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/3rdparty/p256-m/p256-m_driver_entrypoints.h` | 219 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/aes.h` | 631 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/aria.h` | 343 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/asn1.h` | 642 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/asn1write.h` | 390 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/base64.h` | 82 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/bignum.h` | 1088 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/block_cipher.h` | 76 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/build_info.h` | 194 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/camellia.h` | 305 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ccm.h` | 526 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/chacha20.h` | 209 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/chachapoly.h` | 351 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/check_config.h` | 1149 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/cipher.h` | 1250 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/cmac.h` | 246 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/compat-2.x.h` | 46 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/config_adjust_legacy_crypto.h` | 578 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/config_adjust_legacy_from_psa.h` | 873 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/config_adjust_psa_from_legacy.h` | 359 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/config_adjust_psa_superset_legacy.h` | 145 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/config_adjust_ssl.h` | 91 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/config_adjust_x509.h` | 35 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/config_psa.h` | 61 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/constant_time.h` | 44 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ctr_drbg.h` | 596 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/debug.h` | 156 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/des.h` | 385 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/dhm.h` | 972 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ecdh.h` | 455 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ecdsa.h` | 674 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ecjpake.h` | 298 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ecp.h` | 1517 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/entropy.h` | 274 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/error.h` | 201 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/gcm.h` | 387 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/hkdf.h` | 124 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/hmac_drbg.h` | 434 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/lms.h` | 440 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/mbedtls_config.h` | 4471 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/md.h` | 526 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/md5.h` | 190 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/memory_buffer_alloc.h` | 142 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/net_sockets.h` | 299 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/nist_kw.h` | 166 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/oid.h` | 727 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/pem.h` | 184 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/pk.h` | 1303 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/pkcs12.h` | 186 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/pkcs5.h` | 207 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/pkcs7.h` | 252 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/platform.h` | 516 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/platform_time.h` | 79 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/platform_util.h` | 247 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/poly1305.h` | 168 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/private_access.h` | 20 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/psa_util.h` | 207 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ripemd160.h` | 136 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/rsa.h` | 1170 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/sha1.h` | 219 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/sha256.h` | 200 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/sha3.h` | 172 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/sha512.h` | 208 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ssl.h` | 6114 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ssl_cache.h` | 187 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ssl_ciphersuites.h` | 482 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ssl_cookie.h` | 106 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/ssl_ticket.h` | 199 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/threading.h` | 167 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/timing.h` | 94 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/version.h` | 78 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/x509.h` | 506 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/x509_crl.h` | 196 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/x509_crt.h` | 1280 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/mbedtls/x509_csr.h` | 382 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/build_info.h` | 20 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto.h` | 4998 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_adjust_auto_enabled.h` | 31 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_adjust_config_dependencies.h` | 51 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_adjust_config_key_pair_types.h` | 101 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_adjust_config_synonyms.h` | 49 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_builtin_composites.h` | 214 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_builtin_key_derivation.h` | 118 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_builtin_primitives.h` | 114 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_compat.h` | 230 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_config.h` | 145 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_driver_common.h` | 44 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_driver_contexts_composites.h` | 151 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_driver_contexts_key_derivation.h` | 52 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_driver_contexts_primitives.h` | 105 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_extra.h` | 2145 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_legacy.h` | 88 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_platform.h` | 102 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_se_driver.h` | 1383 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_sizes.h` | 1319 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_struct.h` | 527 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_types.h` | 508 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/include/psa/crypto_values.h` | 2782 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/aes.c` | 2356 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/aesce.c` | 624 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/aesce.h` | 143 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/aesni.c` | 846 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/aesni.h` | 162 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/alignment.h` | 704 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/aria.c` | 969 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/asn1parse.c` | 468 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/asn1write.c` | 440 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/base64.c` | 322 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/base64_internal.h` | 45 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum.c` | 2558 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_core.c` | 1240 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_core.h` | 874 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_core_invasive.h` | 38 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_internal.h` | 122 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_mod.c` | 394 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_mod.h` | 454 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_mod_raw.c` | 276 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_mod_raw.h` | 416 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bignum_mod_raw_invasive.h` | 34 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/block_cipher.c` | 207 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/block_cipher_internal.h` | 99 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/bn_mul.h` | 1094 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/camellia.c` | 1058 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ccm.c` | 777 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/chacha20.c` | 563 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/chacha20_internal.h` | 23 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/chachapoly.c` | 487 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/check_crypto_config.h` | 136 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/cipher.c` | 1779 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/cipher_invasive.h` | 28 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/cipher_wrap.c` | 2482 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/cipher_wrap.h` | 178 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/cmac.c` | 1067 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/common.h` | 487 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/constant_time.c` | 247 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/constant_time_impl.h` | 551 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/constant_time_internal.h` | 712 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ctr.h` | 35 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ctr_drbg.c` | 1016 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/debug.c` | 475 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/debug_internal.h` | 185 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/des.c` | 1042 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/dhm.c` | 700 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecdh.c` | 696 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecdsa.c` | 963 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecjpake.c` | 1216 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecp.c` | 3674 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecp_curves.c` | 6125 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecp_curves_new.c` | 9 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecp_internal_alt.h` | 287 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ecp_invasive.h` | 341 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/entropy.c` | 680 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/entropy_poll.c` | 241 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/entropy_poll.h` | 64 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/error.c` | 878 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/gcm.c` | 1362 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/hkdf.c` | 161 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/hmac_drbg.c` | 633 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/lmots.c` | 789 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/lmots.h` | 288 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/lms.c` | 778 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/md.c` | 1108 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/md5.c` | 430 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/md_psa.h` | 26 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/md_wrap.h` | 46 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/memory_buffer_alloc.c` | 751 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/mps_common.h` | 181 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/mps_error.h` | 89 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/mps_reader.c` | 538 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/mps_reader.h` | 366 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/mps_trace.c` | 112 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/mps_trace.h` | 154 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/net_sockets.c` | 694 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/nist_kw.c` | 729 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/oid.c` | 1166 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/padlock.c` | 157 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/padlock.h` | 111 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pem.c` | 554 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pk.c` | 1602 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pk_ecc.c` | 261 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pk_internal.h` | 241 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pk_wrap.c` | 1618 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pk_wrap.h` | 138 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pkcs12.c` | 437 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pkcs5.c` | 504 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pkcs7.c` | 787 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pkparse.c` | 1392 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pkwrite.c` | 631 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/pkwrite.h` | 121 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/platform.c` | 402 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/platform_util.c` | 258 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/poly1305.c` | 492 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto.c` | 9532 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_aead.c` | 646 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_aead.h` | 499 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_cipher.c` | 747 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_cipher.h` | 316 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_client.c` | 22 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_core.h` | 983 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_core_common.h` | 52 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_driver_wrappers.h` | 2896 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_driver_wrappers_no_static.c` | 256 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_driver_wrappers_no_static.h` | 31 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_ecp.c` | 611 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_ecp.h` | 267 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_ffdh.c` | 361 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_ffdh.h` | 131 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_hash.c` | 470 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_hash.h` | 211 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_invasive.h` | 92 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_its.h` | 135 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_mac.c` | 505 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_mac.h` | 264 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_pake.c` | 571 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_pake.h` | 159 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_random.c` | 181 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_random.h` | 72 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_random_impl.h` | 200 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_rsa.c` | 726 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_rsa.h` | 321 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_se.c` | 373 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_se.h` | 192 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_slot_management.c` | 1137 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_slot_management.h` | 344 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_storage.c` | 481 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_crypto_storage.h` | 392 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_its_file.c` | 263 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_util.c` | 614 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/psa_util_internal.h` | 100 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ripemd160.c` | 494 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/rsa.c` | 3121 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/rsa_alt_helpers.c` | 455 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/rsa_alt_helpers.h` | 209 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/rsa_internal.h` | 188 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/sha1.c` | 484 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/sha256.c` | 987 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/sha3.c` | 721 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/sha512.c` | 1115 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_cache.c` | 410 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_ciphersuites.c` | 2050 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_ciphersuites_internal.h` | 154 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_client.c` | 1023 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_client.h` | 22 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_cookie.c` | 384 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_debug_helpers.h` | 85 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_debug_helpers_generated.c` | 251 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_misc.h` | 3268 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_msg.c` | 6619 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_ticket.c` | 556 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls.c` | 10369 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls12_client.c` | 3699 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls12_server.c` | 4420 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls13_client.c` | 3229 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls13_generic.c` | 1798 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls13_invasive.h` | 32 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls13_keys.c` | 2020 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls13_keys.h` | 679 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/ssl_tls13_server.c` | 4010 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/threading.c` | 193 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/threading_internal.h` | 28 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/timing.c` | 152 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/version.c` | 32 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/version_features.c` | 856 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509.c` | 1781 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509_create.c` | 570 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509_crl.c` | 707 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509_crt.c` | 3422 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509_csr.c` | 648 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509_internal.h` | 101 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509write.c` | 174 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509write_crt.c` | 688 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/mbedtls/library/x509write_csr.c` | 336 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/tweetnacl/tweetnacl.c` | 811 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `deps/tweetnacl/tweetnacl.h` | 272 | Vendored dependency; dependency Cppcheck (not line-by-line crypto audit) |
+| `src/aabb.c` | 132 | Client source/header; app Cppcheck + module/tests review |
+| `src/aabb.h` | 66 | Client source/header; app Cppcheck + module/tests review |
+| `src/aimtrainer.c` | 293 | Client source/header; app Cppcheck + module/tests review |
+| `src/aimtrainer.h` | 19 | Client source/header; app Cppcheck + module/tests review |
+| `src/block_placement.h` | 22 | Client source/header; app Cppcheck + module/tests review |
+| `src/bloodmarks.c` | 370 | Client source/header; app Cppcheck + module/tests review |
+| `src/bloodmarks.h` | 50 | Client source/header; app Cppcheck + module/tests review |
+| `src/camera.c` | 836 | Client source/header; app Cppcheck + module/tests review |
+| `src/camera.h` | 117 | Client source/header; app Cppcheck + module/tests review |
+| `src/cameracontroller.c` | 940 | Client source/header; app Cppcheck + module/tests review |
+| `src/cameracontroller.h` | 54 | Client source/header; app Cppcheck + module/tests review |
+| `src/channel.c` | 223 | Client source/header; app Cppcheck + module/tests review |
+| `src/channel.h` | 55 | Client source/header; app Cppcheck + module/tests review |
+| `src/charset.c` | 131 | Client source/header; app Cppcheck + module/tests review |
+| `src/charset.h` | 55 | Client source/header; app Cppcheck + module/tests review |
+| `src/chathistory.c` | 329 | Client source/header; app Cppcheck + module/tests review |
+| `src/chathistory.h` | 37 | Client source/header; app Cppcheck + module/tests review |
+| `src/chatlog.c` | 2266 | Client source/header; app Cppcheck + module/tests review |
+| `src/chatlog.h` | 57 | Client source/header; app Cppcheck + module/tests review |
+| `src/chunk.c` | 1563 | Client source/header; app Cppcheck + module/tests review |
+| `src/chunk.h` | 70 | Client source/header; app Cppcheck + module/tests review |
+| `src/client_key.c` | 251 | Client source/header; app Cppcheck + module/tests review |
+| `src/client_key.h` | 49 | Client source/header; app Cppcheck + module/tests review |
+| `src/color_correction.h` | 24 | Client source/header; app Cppcheck + module/tests review |
+| `src/common.h` | 206 | Client source/header; app Cppcheck + module/tests review |
+| `src/config.c` | 2300 | Client source/header; app Cppcheck + module/tests review |
+| `src/config.h` | 239 | Client source/header; app Cppcheck + module/tests review |
+| `src/damagefx.c` | 64 | Client source/header; app Cppcheck + module/tests review |
+| `src/damagefx.h` | 41 | Client source/header; app Cppcheck + module/tests review |
+| `src/damagenumbers.c` | 343 | Client source/header; app Cppcheck + module/tests review |
+| `src/damagenumbers.h` | 59 | Client source/header; app Cppcheck + module/tests review |
+| `src/daytime_weather.c` | 157 | Client source/header; app Cppcheck + module/tests review |
+| `src/daytime_weather.h` | 69 | Client source/header; app Cppcheck + module/tests review |
+| `src/demo.c` | 796 | Client source/header; app Cppcheck + module/tests review |
+| `src/demo.h` | 136 | Client source/header; app Cppcheck + module/tests review |
+| `src/discord_ipc.c` | 705 | Client source/header; app Cppcheck + module/tests review |
+| `src/discord_ipc.h` | 65 | Client source/header; app Cppcheck + module/tests review |
+| `src/dr_wav.c` | 3725 | Vendored source (reviewed at integration boundary) |
+| `src/entitysystem.c` | 76 | Client source/header; app Cppcheck + module/tests review |
+| `src/entitysystem.h` | 54 | Client source/header; app Cppcheck + module/tests review |
+| `src/file.c` | 325 | Client source/header; app Cppcheck + module/tests review |
+| `src/file.h` | 43 | Client source/header; app Cppcheck + module/tests review |
+| `src/flashlight_ext.c` | 84 | Client source/header; app Cppcheck + module/tests review |
+| `src/flashlight_ext.h` | 30 | Client source/header; app Cppcheck + module/tests review |
+| `src/font.c` | 405 | Client source/header; app Cppcheck + module/tests review |
+| `src/font.h` | 39 | Client source/header; app Cppcheck + module/tests review |
+| `src/gles_immediate_stubs.h` | 30 | Client source/header; app Cppcheck + module/tests review |
+| `src/glowing_blocks.c` | 302 | Client source/header; app Cppcheck + module/tests review |
+| `src/glowing_blocks.h` | 62 | Client source/header; app Cppcheck + module/tests review |
+| `src/glx.c` | 2209 | Client source/header; app Cppcheck + module/tests review |
+| `src/glx.h` | 197 | Client source/header; app Cppcheck + module/tests review |
+| `src/gmi.c` | 47 | Dormant; not built by CMake |
+| `src/gmi.h` | 17 | Dormant; not built by CMake |
+| `src/grenade.c` | 453 | Client source/header; app Cppcheck + module/tests review |
+| `src/grenade.h` | 57 | Client source/header; app Cppcheck + module/tests review |
+| `src/hashtable.c` | 440 | Client source/header; app Cppcheck + module/tests review |
+| `src/hashtable.h` | 112 | Client source/header; app Cppcheck + module/tests review |
+| `src/http.c` | 29 | Client source/header; app Cppcheck + module/tests review |
+| `src/http.h` | 731 | Client source/header; app Cppcheck + module/tests review |
+| `src/httpclient.c` | 1636 | Client source/header; app Cppcheck + module/tests review |
+| `src/httpclient.h` | 94 | Client source/header; app Cppcheck + module/tests review |
+| `src/hud.c` | 9248 | Client source/header; app Cppcheck + module/tests review |
+| `src/hud.h` | 115 | Client source/header; app Cppcheck + module/tests review |
+| `src/ini.c` | 305 | Client source/header; app Cppcheck + module/tests review |
+| `src/ini.h` | 179 | Client source/header; app Cppcheck + module/tests review |
+| `src/killfeed.c` | 38 | Client source/header; app Cppcheck + module/tests review |
+| `src/killfeed.h` | 32 | Client source/header; app Cppcheck + module/tests review |
+| `src/legacy_mod_skin.h` | 16 | Client source/header; app Cppcheck + module/tests review |
+| `src/lighting.c` | 1336 | Client source/header; app Cppcheck + module/tests review |
+| `src/lighting.h` | 95 | Client source/header; app Cppcheck + module/tests review |
+| `src/list.c` | 131 | Client source/header; app Cppcheck + module/tests review |
+| `src/list.h` | 26 | Client source/header; app Cppcheck + module/tests review |
+| `src/localserver.c` | 364 | Client source/header; app Cppcheck + module/tests review |
+| `src/localserver.h` | 66 | Client source/header; app Cppcheck + module/tests review |
+| `src/lodepng/lodepng.c` | 6993 | Vendored source (reviewed at integration boundary) |
+| `src/lodepng/lodepng.h` | 2091 | Vendored source (reviewed at integration boundary) |
+| `src/log.c` | 157 | Client source/header; app Cppcheck + module/tests review |
+| `src/log.h` | 43 | Client source/header; app Cppcheck + module/tests review |
+| `src/main.c` | 3088 | Client source/header; app Cppcheck + module/tests review |
+| `src/main.h` | 34 | Client source/header; app Cppcheck + module/tests review |
+| `src/map.c` | 975 | Client source/header; app Cppcheck + module/tests review |
+| `src/map.h` | 79 | Client source/header; app Cppcheck + module/tests review |
+| `src/mapsearch.c` | 173 | Client source/header; app Cppcheck + module/tests review |
+| `src/mapsearch.h` | 46 | Client source/header; app Cppcheck + module/tests review |
+| `src/matrix.c` | 172 | Client source/header; app Cppcheck + module/tests review |
+| `src/matrix.h` | 48 | Client source/header; app Cppcheck + module/tests review |
+| `src/microui.c` | 1696 | Client source/header; app Cppcheck + module/tests review |
+| `src/microui.h` | 357 | Client source/header; app Cppcheck + module/tests review |
+| `src/minheap.c` | 143 | Client source/header; app Cppcheck + module/tests review |
+| `src/minheap.h` | 54 | Client source/header; app Cppcheck + module/tests review |
+| `src/model.c` | 1172 | Client source/header; app Cppcheck + module/tests review |
+| `src/model.h` | 111 | Client source/header; app Cppcheck + module/tests review |
+| `src/model_normals.h` | 112 | Client source/header; app Cppcheck + module/tests review |
+| `src/network.c` | 2675 | Client source/header; app Cppcheck + module/tests review |
+| `src/network.h` | 526 | Client source/header; app Cppcheck + module/tests review |
+| `src/parson.c` | 2466 | Vendored source (reviewed at integration boundary) |
+| `src/parson.h` | 275 | Vendored source (reviewed at integration boundary) |
+| `src/particle.c` | 913 | Client source/header; app Cppcheck + module/tests review |
+| `src/particle.h` | 65 | Client source/header; app Cppcheck + module/tests review |
+| `src/pie_menu.c` | 512 | Client source/header; app Cppcheck + module/tests review |
+| `src/pie_menu.h` | 20 | Client source/header; app Cppcheck + module/tests review |
+| `src/pie_menu_ext.c` | 261 | Client source/header; app Cppcheck + module/tests review |
+| `src/pie_menu_ext.h` | 88 | Client source/header; app Cppcheck + module/tests review |
+| `src/ping.c` | 213 | Client source/header; app Cppcheck + module/tests review |
+| `src/ping.h` | 40 | Client source/header; app Cppcheck + module/tests review |
+| `src/player.c` | 2898 | Client source/header; app Cppcheck + module/tests review |
+| `src/player.h` | 267 | Client source/header; app Cppcheck + module/tests review |
+| `src/postprocess.c` | 185 | Client source/header; app Cppcheck + module/tests review |
+| `src/postprocess.h` | 38 | Client source/header; app Cppcheck + module/tests review |
+| `src/profiler.c` | 273 | Client source/header; app Cppcheck + module/tests review |
+| `src/profiler.h` | 84 | Client source/header; app Cppcheck + module/tests review |
+| `src/recorder.c` | 1619 | Client source/header; app Cppcheck + module/tests review |
+| `src/recorder.h` | 33 | Client source/header; app Cppcheck + module/tests review |
+| `src/rpc.c` | 283 | Client source/header; app Cppcheck + module/tests review |
+| `src/rpc.h` | 37 | Client source/header; app Cppcheck + module/tests review |
+| `src/scoreboard.h` | 93 | Client source/header; app Cppcheck + module/tests review |
+| `src/shadow.c` | 446 | Client source/header; app Cppcheck + module/tests review |
+| `src/shadow.h` | 29 | Client source/header; app Cppcheck + module/tests review |
+| `src/skins.c` | 542 | Client source/header; app Cppcheck + module/tests review |
+| `src/skins.h` | 62 | Client source/header; app Cppcheck + module/tests review |
+| `src/sky.c` | 167 | Client source/header; app Cppcheck + module/tests review |
+| `src/sky.h` | 10 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext.c` | 516 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext.h` | 204 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_boss.c` | 595 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_intro.c` | 180 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_intro.h` | 40 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_outfits.c` | 167 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_outfits.h` | 40 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_render.c` | 225 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_store.c` | 449 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_store.h` | 50 | Client source/header; app Cppcheck + module/tests review |
+| `src/smoke_ext_turrets.c` | 588 | Client source/header; app Cppcheck + module/tests review |
+| `src/sound.c` | 980 | Client source/header; app Cppcheck + module/tests review |
+| `src/sound.h` | 135 | Client source/header; app Cppcheck + module/tests review |
+| `src/stb_truetype.c` | 24 | Vendored source (reviewed at integration boundary) |
+| `src/stb_truetype.h` | 5078 | Vendored source (reviewed at integration boundary) |
+| `src/td_horde.c` | 2050 | Client source/header; app Cppcheck + module/tests review |
+| `src/td_horde.h` | 205 | Client source/header; app Cppcheck + module/tests review |
+| `src/td_physics.c` | 345 | Client source/header; app Cppcheck + module/tests review |
+| `src/td_physics.h` | 133 | Client source/header; app Cppcheck + module/tests review |
+| `src/td_server.c` | 11296 | Client source/header; app Cppcheck + module/tests review |
+| `src/td_server.h` | 56 | Client source/header; app Cppcheck + module/tests review |
+| `src/teamplay.c` | 264 | Client source/header; app Cppcheck + module/tests review |
+| `src/teamplay.h` | 62 | Client source/header; app Cppcheck + module/tests review |
+| `src/teamplay_draw.c` | 246 | Client source/header; app Cppcheck + module/tests review |
+| `src/teamplay_draw.h` | 9 | Client source/header; app Cppcheck + module/tests review |
+| `src/tesselator.c` | 614 | Client source/header; app Cppcheck + module/tests review |
+| `src/tesselator.h` | 86 | Client source/header; app Cppcheck + module/tests review |
+| `src/texture.c` | 1135 | Client source/header; app Cppcheck + module/tests review |
+| `src/texture.h` | 132 | Client source/header; app Cppcheck + module/tests review |
+| `src/tracer.c` | 198 | Client source/header; app Cppcheck + module/tests review |
+| `src/tracer.h` | 46 | Client source/header; app Cppcheck + module/tests review |
+| `src/updater.c` | 1619 | Client source/header; app Cppcheck + module/tests review |
+| `src/updater.h` | 152 | Client source/header; app Cppcheck + module/tests review |
+| `src/utils.c` | 126 | Client source/header; app Cppcheck + module/tests review |
+| `src/utils.h` | 36 | Client source/header; app Cppcheck + module/tests review |
+| `src/vr_presence_ext.c` | 140 | Client source/header; app Cppcheck + module/tests review |
+| `src/vr_presence_ext.h` | 60 | Client source/header; app Cppcheck + module/tests review |
+| `src/water.c` | 1487 | Client source/header; app Cppcheck + module/tests review |
+| `src/water.h` | 58 | Client source/header; app Cppcheck + module/tests review |
+| `src/weapon.c` | 538 | Client source/header; app Cppcheck + module/tests review |
+| `src/weapon.h` | 50 | Client source/header; app Cppcheck + module/tests review |
+| `src/weapon_skin_scale.h` | 23 | Client source/header; app Cppcheck + module/tests review |
+| `src/window.c` | 1742 | Client source/header; app Cppcheck + module/tests review |
+| `src/window.h` | 224 | Client source/header; app Cppcheck + module/tests review |
+| `src/zip.c` | 562 | Client source/header; app Cppcheck + module/tests review |
+| `src/zip.h` | 40 | Client source/header; app Cppcheck + module/tests review |
+| `tests/legacy_mod_registry_test.c` | 9 | Test harness; Python test runner / direct C compile as applicable |
+| `tests/orientation_smoothing_test.c` | 191 | Test harness; Python test runner / direct C compile as applicable |
+| `tests/recorder_ffmpeg_timing.c` | 22 | Test harness; Python test runner / direct C compile as applicable |
+| `tests/weapon_skin_scale_test.c` | 20 | Test harness; Python test runner / direct C compile as applicable |
+| `tools/bench/bench.c` | 239 | Tool/benchmark harness; compile/run or stub support |
+| `tools/bench/stubs/GL/glew.h` | 312 | Tool/benchmark harness; compile/run or stub support |
+| `tools/bench/stubs/bench_stubs.c` | 249 | Tool/benchmark harness; compile/run or stub support |
+| `tools/bench/stubs/cglm/call.h` | 31 | Tool/benchmark harness; compile/run or stub support |
+| `tools/bench/stubs/enet/enet.h` | 97 | Tool/benchmark harness; compile/run or stub support |
+
+**Inventory total:** 479 files; 317,451 lines. This includes vendored C/H and test/tool support. The separate dependency and app scan qualifications above still apply.

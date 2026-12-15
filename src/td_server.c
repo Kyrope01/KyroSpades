@@ -53,15 +53,29 @@
      reading blinked at the source's own beat;
    - the veto: the sphere around the core in silence, and the field's
      own word - "That block would seal the last way in." - on every
-     build and line that would close the last door.
-
-   What this stone does not carry yet, as the source has it and the
-   stones to come will port it: the specials (the spitter, the
-   leaper, the tank, the healer, the boomer), the hunt field, the
-   grenades and their craters, the sentry guns, the store, the ping of
-   a streaming spawn, and the record book. Grenades a client throws
-   are read and shelved: the client animates its own throw, and the
-   burst this host does not speak.
+     build and line that would close the last door;
+   - the specials walk with the pack and behave as the source has
+     them: the spitter breathes its plume and its pool, the leaper
+     hunts or walks as its roll decides, the tank keeps a share of
+     itself through every hurt, the healer lays its bed of blue under
+     the walkers in its reach and mends the worst hurt among them,
+     and the boomer bursts in the end, taking its own with it;
+   - the hunt field: the walkers that smell the living and go for
+     them rather than the core;
+   - the grenades and their craters: the client's own throw is read
+     and shelved, and the burst is spoken by the host - the hole, the
+     bite, the fall, the announcement;
+   - the sentry guns: the store's cards place them, the builder's own
+     word places them, and they fire on the host's clock - the pillar
+     they stand on is asked about a quarter second apart, and a gun
+     whose support no longer reaches the map's floor falls with it;
+   - the store: the host's own purse and every guest's own purse, the
+     cards bought on the body's own account, the guns and the ammo
+     and the blocks and the grenades each seat keeps to itself;
+   - the ping of a streaming spawn: the walkers are raised as the
+     waves come, and the field is told of each one as it appears;
+   - the record book: the wave each run reached, and the best wave
+     each map has ever seen.
 
    Coordinates are the wire's own throughout: x east, y north, z
    top-down, positions the hip the PositionData carries. */
@@ -91,6 +105,28 @@
 #define TD_SERVER_MAX_NAME 16
 #define TD_CORE_ZONE_RADIUS 5
 #define TD_CORE_RESEND_SECONDS 5
+
+/* NaN and infinity by their bits: the build's own maths may fold the
+   library's word away, the bits never lie. Every word a client speaks
+   is read through these, so a number that is not a number never
+   becomes one. */
+static int td_is_nan_double(double v) {
+	unsigned long long bits;
+	memcpy(&bits, &v, sizeof(bits));
+	return (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL;
+}
+
+static int td_is_finite_double(double v) {
+	unsigned long long bits;
+	memcpy(&bits, &v, sizeof(bits));
+	return (bits & 0x7fffffffffffffffULL) <= 0x7ff0000000000000ULL;
+}
+
+static int td_is_finite_float(float v) {
+	unsigned int bits;
+	memcpy(&bits, &v, sizeof(bits));
+	return (bits & 0x7fffffffu) <= 0x7f800000u;
+}
 
 /* The walkers: ids 4 through 253. The host is the id 0 the client
    already is and its fellow defenders hold the ids one to three,
@@ -608,6 +644,13 @@ static unsigned char td_seat_store_level[TD_COOP_MAX][TD_STORE_ITEMS];
 static unsigned char td_seat_weapon[TD_COOP_MAX];
 static unsigned char td_seat_tool[TD_COOP_MAX];
 static unsigned char td_seat_primary[TD_COOP_MAX];
+/* A guest's own body: its pouch, its blocks and the ceiling the tough
+   skin cards raise for it. The host's body keeps its own counts; a
+   guest's cards are carried out on the guest's own body. */
+static int td_seat_grenades[TD_COOP_MAX];
+static int td_seat_blocks[TD_COOP_MAX];
+static int td_seat_max_hp_bonus[TD_COOP_MAX];
+static int td_seat_gun_damage_bonus[TD_COOP_MAX][3];
 static double td_seat_next_shot[TD_COOP_MAX];
 static int td_seat_ext_smoke[TD_COOP_MAX];
 static int td_seat_ext_pie[TD_COOP_MAX];
@@ -690,7 +733,13 @@ static float td_seat_pos[TD_COOP_MAX][3];
 static float td_seat_ori[TD_COOP_MAX][3];
 static int td_seat_pos_known[TD_COOP_MAX];
 static pthread_t td_thread;
-static volatile int td_running = 0;
+/* The service thread and the thread that stops it both look at this
+   flag. It is read and written through the atomic builtins: a plain
+   volatile only promises that the compiler will not cache the read,
+   not that the other thread ever sees it. */
+static int td_running = 0;
+#define TD_RUNNING() __atomic_load_n(&td_running, __ATOMIC_ACQUIRE)
+#define TD_SET_RUNNING(v) __atomic_store_n(&td_running, (v), __ATOMIC_RELEASE)
 
 /* The hosted map, twice: the live world - a libvxl copy of the file
    that carries the core's column and keeps every echoed build and
@@ -872,6 +921,7 @@ static void td_turret_place(int level);
 static void td_turret_command(const char* line);
 static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type);
 static void td_boom_blast(td_zombie* z);
+static void td_boom_blast_one(td_zombie* z);
 
 /* The server's own line, the system chat the client centres. */
 static void td_send_chat(const char* message) {	size_t len = message ? strlen(message) : 0;
@@ -935,7 +985,13 @@ static int td_parse_row(const char* text, size_t from, size_t till, int* out, in
 				take = sizeof(cut) - 1;
 			memcpy(cut, text + a, take);
 			cut[take] = 0;
-			out[n++] = (int)strtod(cut, NULL);
+			/* The number is checked before it becomes an int: a
+			   setting that says 1e300 or "nan" would otherwise turn
+			   into an undefined conversion. */
+			double value = strtod(cut, NULL);
+			if(!(value >= -1e9 && value <= 1e9))
+				value = 0.0;
+			out[n++] = (int)value;
 		}
 		if(comma > till)
 			break;
@@ -1075,6 +1131,10 @@ static void td_load_settings(const char* map_path) {
 						++open;
 					if(open >= i)
 						break;
+					/* A nested list starts with the outer bracket; the first
+					   row begins at the bracket immediately after it. */
+					if(open + 1 < i && text[open + 1] == '[')
+						++open;
 					{
 						size_t shut = open + 1;
 						while(shut < i && text[shut] != ']')
@@ -1193,6 +1253,7 @@ static void td_load_score_book(void) {
 
 	td_score_book_n = 0;
 	td_score_best = -1;
+	td_score_stand = -1;
 	td_score_told = 0;
 	td_score_fouled = 0;
 	td_score_name_of(td_score_own, sizeof(td_score_own));
@@ -1391,6 +1452,18 @@ static void td_foul_score(void) {
 /* ------------------------------------------------------------------ */
 /* the core: the column, its zone, and the words that carry it         */
 /* ------------------------------------------------------------------ */
+
+/* A cell's own number, held in a wide hand on the way in: the line
+   tool's span can be a whole map long, and a number that cannot fit an
+   int is no cell at all - it is folded into the world's own range,
+   where the bounds check turns it away. */
+static int td_line_coord(long long v) {
+	if(v < -1000000)
+		return -1000000;
+	if(v > 1000000)
+		return 1000000;
+	return (int)v;
+}
 
 /* The core's own ground: a sphere of TD_CORE_ZONE_RADIUS voxels around
    the column, counted from the plane its top stands on. Builds and
@@ -1686,9 +1759,15 @@ static void td_core_command(int seat, const char* line) {
 		if(nn < 16)
 			ns[nn++] = v;
 	}
-	if(nn < 2 || isnan(ns[0]) || isnan(ns[1])) {
+	if(nn < 2 || !td_is_finite_double(ns[0]) || !td_is_finite_double(ns[1])) {
 		td_send_seat_chat(seat,
 		                  "usage: /core x y [z] (the cell; z, the layer its foot stands in)");
+		return;
+	}
+	/* the cell is read in a bounded hand: a word of a million would
+	   not fit the int the core stands on */
+	if(ns[0] < -1e6 || ns[0] > 1e6 || ns[1] < -1e6 || ns[1] > 1e6) {
+		td_send_seat_chat(seat, "That cell is not on the map.");
 		return;
 	}
 	x = (int)ns[0];
@@ -1739,7 +1818,10 @@ static void td_core_command(int seat, const char* line) {
 static const char* (*td_map_advance_hook)(void);
 
 void td_server_set_map_advance_hook(const char* (*hook)(void)) {
-	td_map_advance_hook = hook;
+	/* The menu's thread publishes the hand; the server thread calls it.
+	   The pointer is handed over through the atomic builtins so the
+	   server thread never reads a half-written pointer. */
+	__atomic_store_n(&td_map_advance_hook, hook, __ATOMIC_RELEASE);
 }
 
 /* The map the embedded host serves, the roster's own key: the path the
@@ -1754,7 +1836,8 @@ const char* td_server_map_path(void) {
    again - and says which map to pick then; leaving and pressing Tower
    Defense plays it. */
 static void td_map_advance_command(int seat) {
-	const char* name = td_map_advance_hook ? td_map_advance_hook() : NULL;
+	const char* (*hook)(void) = __atomic_load_n(&td_map_advance_hook, __ATOMIC_ACQUIRE);
+	const char* name = hook ? hook() : NULL;
 	char text[192];
 	if(!name || !name[0]) {
 		td_send_seat_chat(seat,
@@ -1861,6 +1944,110 @@ static void td_send_map_and_state(int seat) {
    top. The source's own VoxelMap::random_point - a column whose
    layer 62 stands solid is land, and a box without any still
    hands a roll out. */
+#define TD_LAND_GRID 512
+#define TD_LAND_ROW_WORDS (TD_LAND_GRID / 64)
+#define TD_LAND_WORDS (TD_LAND_ROW_WORDS * TD_LAND_GRID)
+#define TD_LAND_Z 62
+
+/* The land index: which columns stand solid on the layer the spawner
+   looks at. The spawner picks a column at random, and the old way
+   asked the map itself for every cell of the ring's box - again and
+   again, for every roll of every ring - which a horde at the core
+   turned into seconds of frozen host. The index answers the same
+   question with a bit read, and the map's own counter tells the index
+   when the world has changed under it. */
+static uint64_t td_land_bits[TD_LAND_WORDS];
+static size_t td_land_modified = (size_t)-1;
+static int td_land_ready = 0;
+
+static int td_popcount64(uint64_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+	return __builtin_popcountll((unsigned long long)v);
+#else
+	int n = 0;
+	while(v) {
+		v &= v - 1;
+		++n;
+	}
+	return n;
+#endif
+}
+
+/* the bits from lo to hi, both ends in */
+static uint64_t td_land_mask(int lo, int hi) {
+	uint64_t m = ~(uint64_t)0;
+	if(lo > 0)
+		m &= ~(((uint64_t)1 << lo) - 1);
+	if(hi < 63)
+		m &= ((uint64_t)1 << (hi + 1)) - 1;
+	return m;
+}
+
+/* the land of one row of the box */
+static int td_land_row_count(const uint64_t* row, int x1, int x2) {
+	const int w1 = x1 >> 6;
+	const int w2 = (x2 - 1) >> 6;
+	if(w1 == w2)
+		return td_popcount64(row[w1] & td_land_mask(x1 & 63, (x2 - 1) & 63));
+	{
+		int n = td_popcount64(row[w1] & (~(uint64_t)0 << (x1 & 63)));
+		for(int w = w1 + 1; w < w2; ++w)
+			n += td_popcount64(row[w]);
+		n += td_popcount64(row[w2] & td_land_mask(0, (x2 - 1) & 63));
+		return n;
+	}
+}
+
+/* The index's own truth: the world's, read afresh whenever the world
+   has changed since the last read. */
+static void td_land_sync(void) {
+	if(td_land_ready && td_land_modified == td_world.modified)
+		return;
+	if(!td_world_valid
+	   || !libvxl_map_fill_solid_columns(&td_world, TD_LAND_Z, td_land_bits,
+	                                     TD_LAND_GRID, TD_LAND_GRID,
+	                                     TD_LAND_ROW_WORDS)) {
+		memset(td_land_bits, 0, sizeof(td_land_bits));
+		td_land_ready = 0;
+		td_land_modified = (size_t)-1;
+		return;
+	}
+	td_land_modified = td_world.modified;
+	td_land_ready = 1;
+}
+
+/* how many columns of the box stand solid */
+static int td_land_count(int x1, int y1, int x2, int y2) {
+	int n = 0;
+	for(int y = y1; y < y2; ++y)
+		n += td_land_row_count(td_land_bits + (size_t)y * TD_LAND_ROW_WORDS,
+		                        x1, x2);
+	return n;
+}
+
+/* the index-th land column of the box, in the index's own order */
+static int td_land_pick(int x1, int y1, int x2, int y2, int index,
+                        int* ox, int* oy) {
+	for(int y = y1; y < y2; ++y) {
+		const uint64_t* row = td_land_bits + (size_t)y * TD_LAND_ROW_WORDS;
+		const int row_n = td_land_row_count(row, x1, x2);
+		if(index < row_n) {
+			for(int x = x1; x < x2; ++x) {
+				if(!((row[x >> 6] >> (x & 63)) & 1))
+					continue;
+				if(index-- == 0) {
+					*ox = x;
+					*oy = y;
+					return 1;
+				}
+			}
+			return 0;
+		}
+		index -= row_n;
+	}
+	return 0;
+}
+
 static void td_random_location(int x1, int y1, int x2, int y2, int* ox, int* oy) {
 	int land = 0;
 	int i, j;
@@ -1870,27 +2057,34 @@ static void td_random_location(int x1, int y1, int x2, int y2, int* ox, int* oy)
 	if(y1 < 0) y1 = 0;
 	if(x2 > 511) x2 = 511;
 	if(y2 > 511) y2 = 511;
-	for(i = x1; i < x2; ++i)
-		for(j = y1; j < y2; ++j)
-			if(libvxl_map_issolid(&td_world, i, j, 62))
-				++land;
+	if(x2 <= x1) x2 = x1 + 1;
+	if(y2 <= y1) y2 = y1 + 1;
+	/* The land of the box, read from the index: the count and the pick
+	   come from the same walk, and the walk is a bit read rather than
+	   a map lookup. */
+	td_land_sync();
+	land = td_land_count(x1, y1, x2, y2);
 	if(land == 0) {
-		*ox = x1 + (int)(td_rng() % (unsigned)(x2 - x1 > 0 ? x2 - x1 : 1));
-		*oy = y1 + (int)(td_rng() % (unsigned)(y2 - y1 > 0 ? y2 - y1 : 1));
+		*ox = x1 + (int)(td_rng() % (unsigned)(x2 - x1));
+		*oy = y1 + (int)(td_rng() % (unsigned)(y2 - y1));
 		return;
 	}
 	pick = (int)(td_rng() % (unsigned)land);
+	if(td_land_pick(x1, y1, x2, y2, pick, ox, oy))
+		return;
+	/* the index and the world disagreed: the map itself has the last
+	   word, walked the old way */
 	for(i = x1; i < x2; ++i)
-		for(j = y1; j < y2; ++j) {
-			if(!libvxl_map_issolid(&td_world, i, j, 62))
-				continue;
-			if(pick == 0) {
-				*ox = i;
-				*oy = j;
-				return;
+		for(j = y1; j < y2; ++j)
+			if(libvxl_map_issolid(&td_world, i, j, TD_LAND_Z)) {
+				if(pick-- == 0) {
+					*ox = i;
+					*oy = j;
+					return;
+				}
 			}
-			--pick;
-		}
+	*ox = x1;
+	*oy = y1;
 }
 
 /* A defender's rise: a random column in a ring around the core,
@@ -2111,8 +2305,15 @@ static void td_dress_zombie(int id, int outfit) {
 	outfit_buf[1] = 0; /* Set Outfit */
 	outfit_buf[2] = (unsigned char)id;
 	outfit_buf[3] = (unsigned char)(outfit ? outfit : TD_OUTFIT_ZOMBIE);
-	if(td_ext_outfit)
+	if(td_ext_outfit) {
 		td_send_raw(outfit_buf, sizeof(outfit_buf));
+		return;
+	}
+	/* the host did not claim the faces, but a guest that did is still
+	   owed them: the word goes to the seats that asked for it alone */
+	for(int seat = 1; seat < TD_COOP_MAX; ++seat)
+		if(td_seats[seat] && td_seat_ext_outfit[seat])
+			td_send_seat(seat, outfit_buf, sizeof(outfit_buf));
 }
 
 /* The horde's own word again for a client that stands back at the
@@ -2299,8 +2500,15 @@ static void td_kill_zombie(td_zombie* z, int killer_id, int kill_type) {
 		td_horde_on_zombie_killed();
 	/* a walker down pays its bounty to the hand that felled it, and
 	   nothing to a fall of its own */
-	if(killer_id >= 0)
-		td_zc += TD_STORE_PER_KILL + z->bounty;
+	if(killer_id >= 0) {
+		/* the hand is the seat that felled it: the host's own purse
+		   for the host's hand, the guest's own purse for a guest's
+		   hand - the bounty never travels to another seat */
+		if(killer_id > 0 && killer_id < TD_COOP_MAX)
+			td_seat_zc[killer_id] += TD_STORE_PER_KILL + z->bounty;
+		else
+			td_zc += TD_STORE_PER_KILL + z->bounty;
+	}
 	{
 		const int fallen_ahead = z->ahead_id;
 		for(int k = 0; k < TD_ZOMBIE_MAX; ++k) {
@@ -2415,7 +2623,8 @@ static void td_on_position(const unsigned char* body, size_t len) {
 	if(len < 12 || !td_player.alive)
 		return;
 	memcpy(v, body, sizeof(v));
-	if(!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2]))
+	if(!td_is_finite_float(v[0]) || !td_is_finite_float(v[1])
+	   || !td_is_finite_float(v[2]))
 		return;
 	td_player.body.pos.x = v[0];
 	td_player.body.pos.y = v[1];
@@ -2429,8 +2638,11 @@ static void td_on_orientation(const unsigned char* body, size_t len) {
 	if(len < 12)
 		return;
 	memcpy(v, body, sizeof(v));
+	if(!td_is_finite_float(v[0]) || !td_is_finite_float(v[1])
+	   || !td_is_finite_float(v[2]))
+		return;
 	l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-	if(!isfinite(l) || l < 1e-4f)
+	if(!td_is_finite_float(l) || l < 1e-4f)
 		return;
 	td_player.body.ori.x = v[0] / l;
 	td_player.body.ori.y = v[1] / l;
@@ -2935,14 +3147,17 @@ static int td_zombie_at_core(int cx, int cy, int fz) {
 	       fz <= td_core_ground_z + 1;
 }
 
-/* The walkers' own hide: the hurt lands, the fall follows, and the
-   wire needs no SetHP for the dead - the clients read their deaths
-   from the KillAction alone. */
 static int td_zombie_hp(const td_zombie* z) {
 	return z->hp;
 }
 
-static void td_hurt_zombie(td_zombie* z, int hp_value, int kill_type) {
+/* The walkers' own hide: the hurt lands, the fall follows, and the
+   wire needs no SetHP for the dead - the clients read their deaths
+   from the KillAction alone. The killer is the seat that felled it,
+   or -1 when nobody's hand did: the fall's own bounty then belongs to
+   nobody. */
+static void td_hurt_zombie(td_zombie* z, int hp_value, int kill_type,
+                           int killer) {
 	if(!z->used || !z->alive)
 		return;
 	/* The tank's hide: each hurt leaves it standing a share of
@@ -2958,7 +3173,7 @@ static void td_hurt_zombie(td_zombie* z, int hp_value, int kill_type) {
 		hp_value = z->hp - whole;
 	}
 	if(hp_value <= 0) {
-		td_kill_zombie(z, 0, kill_type);
+		td_kill_zombie(z, killer, kill_type);
 		return;
 	}
 	if(hp_value > 100)
@@ -3921,6 +4136,9 @@ static void td_hit_word(int seat, const unsigned char* data, size_t len) {
 	int tool, value, dmg, kill_type;
 	if(len < 1 + 1 + 1)
 		return;
+	/* a fellow on the bench, or one that has fallen, hits nothing */
+	if(seat && !td_seat_alive[seat])
+		return;
 	value = data[2];
 	if(value > HITTYPE_SPADE)
 		return;
@@ -3962,11 +4180,13 @@ static void td_hit_word(int seat, const unsigned char* data, size_t len) {
 		              [td_seat_gun_tier(seat)]
 		    : &td_guns[td_player.weapon % 3][td_gun_tier()];
 		dmg = gun->damage[value]
-		    + (seat ? 0 : td_gun_damage_bonus[td_player.weapon % 3]);
+		    + (seat ? td_seat_gun_damage_bonus[seat][td_seat_weapon[seat] % 3]
+		            : td_gun_damage_bonus[td_player.weapon % 3]);
 		kill_type = value == HITTYPE_HEAD ? TD_KILL_HEADSHOT
 		                                 : TD_KILL_WEAPON;
 	}
-	td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type);
+	/* the hand that spoke the word is the hand the fall belongs to */
+	td_hurt_zombie(z, td_zombie_hp(z) - dmg, kill_type, seat);
 }
 
 /* The store's own word, the rise's own hand, and the reload's own
@@ -3993,6 +4213,48 @@ static void td_restock_player(void) {
 	restock[0] = PACKET_RESTOCK_ID;
 	restock[1] = 0;
 	td_send_raw(restock, sizeof(restock));
+}
+
+/* A guest's own refill: the same two words the host's hand gets, said
+   to that seat alone. The guest's magazine is its own count, and the
+   word resets its pouch and its blocks whole. */
+static void td_restock_seat(int seat) {
+	unsigned char buf[4];
+	unsigned char restock[2];
+	const td_gun_spec* gun;
+	if(seat <= 0 || seat >= TD_COOP_MAX || !td_seats[seat])
+		return;
+	gun = &td_guns[td_seat_weapon[seat] % 3][td_seat_gun_tier(seat)];
+	buf[0] = PACKET_WEAPONRELOAD_ID;
+	buf[1] = (unsigned char)seat;
+	buf[2] = (unsigned char)gun->clip;
+	buf[3] = (unsigned char)(gun->stock > 255 ? 255 : gun->stock);
+	td_send_seat(seat, buf, sizeof(buf));
+	restock[0] = PACKET_RESTOCK_ID;
+	restock[1] = (unsigned char)seat;
+	td_send_seat(seat, restock, sizeof(restock));
+}
+
+/* A guest's own health, told to that seat alone: the same word the
+   host's hand gets, with the ceiling the tough skin cards raised for
+   that guest standing over it. */
+static void td_set_seat_hp(int seat, int value) {
+	unsigned char buf[1 + 1 + 1 + 12];
+	if(seat <= 0 || seat >= TD_COOP_MAX)
+		return;
+	if(value < 0)
+		value = 0;
+	if(value > 100 + td_seat_max_hp_bonus[seat])
+		value = 100 + td_seat_max_hp_bonus[seat];
+	if(value > 255)
+		value = 255;
+	td_seat_hp[seat] = value;
+	buf[0] = PACKET_SETHP_ID;
+	buf[1] = (unsigned char)td_seat_hp[seat];
+	buf[2] = 0;
+	td_put_vec3(buf + 3, td_seat_pos[seat][0], td_seat_pos[seat][1],
+	            td_seat_pos[seat][2]);
+	td_send_seat(seat, buf, sizeof(buf));
 }
 
 /* ------------------------------------------------------------------ */
@@ -4049,6 +4311,36 @@ static void td_core_mend_tick(void) {
 	                 0.0F, 0.0F, 0.0F);
 }
 
+/* The core's own cards: the core stands for the whole table, so these
+   two cards are the same card for the host's hand and a guest's. True
+   when the card was carried out, false when it cannot stand, -1 when
+   the card is not a core's card at all. */
+static int td_store_apply_core(const td_store_item* item) {
+	switch(item->effect) {
+		case TD_STORE_CORE_REPAIR: {
+			int max, hp, heal;
+			if(!td_horde_running())
+				return 0;
+			max = td_horde_core_max_hp();
+			hp = td_horde_core_hp();
+			if(hp >= max)
+				return 0;
+			heal = (int)item->arg;
+			if(heal > max - hp)
+				heal = max - hp;
+			td_horde_on_core_damaged(-heal);
+			return 1;
+		}
+		case TD_STORE_CORE_MAX_HP:
+			if(!td_horde_running())
+				return 0;
+			td_horde_add_core_max_hp((int)item->arg);
+			return 1;
+		default:
+			return -1;
+	}
+}
+
 /* The effect carried out. False when it cannot stand - a core at full
    health asks for no patch, a hand full of grenades for no tenth - and
    the caller refuses the buy without a word of it. */
@@ -4096,25 +4388,9 @@ static int td_store_apply(int index) {
 			/* the feet are the client's own to move; the card's rung
 			   is the whole of the server's word here */
 			return 1;
-		case TD_STORE_CORE_REPAIR: {
-			int max, hp, heal;
-			if(!td_horde_running())
-				return 0;
-			max = td_horde_core_max_hp();
-			hp = td_horde_core_hp();
-			if(hp >= max)
-				return 0;
-			heal = (int)item->arg;
-			if(heal > max - hp)
-				heal = max - hp;
-			td_horde_on_core_damaged(-heal);
-			return 1;
-		}
+		case TD_STORE_CORE_REPAIR:
 		case TD_STORE_CORE_MAX_HP:
-			if(!td_horde_running())
-				return 0;
-			td_horde_add_core_max_hp((int)item->arg);
-			return 1;
+			return td_store_apply_core(item) == 1;
 		case TD_STORE_TURRET:
 			/* the sentries are a stone still to come; the word is
 			   answered, the purse pays nothing */
@@ -4126,6 +4402,76 @@ static int td_store_apply(int index) {
 			   the rung and dresses alone, and the numbers the rung
 			   fights with are its own row's (the buy hands the held
 			   gun its new magazine at once) */
+			if(item->arg > 4)
+				return 0;
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+/* A guest's own hand: the cards that belong to a body are carried out
+   on that guest's own body - its gun, its pouch, its blocks and its
+   health - and the core's own cards stand for the whole table. The
+   host's body is never touched by a guest's buy, and a guest's buy
+   never touches another guest's body. */
+static int td_store_apply_seat(int seat, int index) {
+	const td_store_item* item = &td_store_catalog[index];
+	if(seat <= 0 || seat >= TD_COOP_MAX)
+		return 0;
+	switch(item->effect) {
+		case TD_STORE_WEAPON:
+			if(item->arg > 2)
+				return 0;
+			/* the gun goes straight to the hands that bought it */
+			td_seat_weapon[seat] = (unsigned char)item->arg;
+			td_restock_seat(seat);
+			return 1;
+		case TD_STORE_GUN_DAMAGE:
+			if(item->arg > 2)
+				return 0;
+			/* the guest's own rounds: the bonus is the guest's own,
+			   the host's hands never feel it */
+			++td_seat_gun_damage_bonus[seat][item->arg];
+			return 1;
+		case TD_STORE_AMMO:
+			td_restock_seat(seat);
+			return 1;
+		case TD_STORE_GRENADES:
+			if(td_seat_grenades[seat] >= 8)
+				return 0;
+			++td_seat_grenades[seat];
+			return 1;
+		case TD_STORE_HEALTH:
+			if(!td_seat_alive[seat])
+				return 0;
+			if(td_seat_hp[seat] >= 100 + td_seat_max_hp_bonus[seat])
+				return 0;
+			td_set_seat_hp(seat, 100 + td_seat_max_hp_bonus[seat]);
+			return 1;
+		case TD_STORE_BLOCKS:
+			if(td_seat_blocks[seat] >= 50)
+				return 0;
+			td_seat_blocks[seat] += (int)item->arg;
+			if(td_seat_blocks[seat] > 50)
+				td_seat_blocks[seat] = 50;
+			return 1;
+		case TD_STORE_MAX_HP:
+			td_seat_max_hp_bonus[seat] += (int)item->arg;
+			return 1;
+		case TD_STORE_SPEED:
+			/* the feet are the client's own to move; the card's rung
+			   is the whole of the server's word here */
+			return 1;
+		case TD_STORE_CORE_REPAIR:
+		case TD_STORE_CORE_MAX_HP:
+			/* the core stands for the whole table: a guest's patch
+			   patches it for everyone */
+			return td_store_apply_core(item) == 1;
+		case TD_STORE_WEAPON_SKIN:
+			/* a dress is worn and fought with: the ownership is the
+			   whole of the server's effect here, the client reads
+			   the rung and dresses alone */
 			if(item->arg > 4)
 				return 0;
 			return 1;
@@ -4229,12 +4575,18 @@ static void td_store_command(const char* line, int seat) {
 	/* the card is owned the moment the verdict speaks, so the effects
 	   read the new rung there; one that cannot be carried out is
 	   refused, the ownership taken back, the purse paying nothing.
-	   A fellow's own hand drives no body this server stands, so its
-	   word owns the card and its client wears the dress alone */
+	   A fellow's own hand carries its cards out on its own body, and
+	   the dress it wears is its own alone */
 	{
-		const int rung_before = seat ? 0 : td_gun_tier();
+		const int rung_before = seat ? td_seat_gun_tier(seat) : td_gun_tier();
 		++owned[index];
-		if(!seat && !td_store_apply(index)) {
+		/* the card is carried out on the buyer's own body - the
+		   host's for the host's hand, the guest's own for a guest's
+		   hand - and a card that cannot stand is refused without
+		   the purse paying for it */
+		const int applied = seat ? td_store_apply_seat(seat, index)
+		                         : td_store_apply(index);
+		if(!applied) {
 			--owned[index];
 			return;
 		}
@@ -4242,8 +4594,12 @@ static void td_store_command(const char* line, int seat) {
 		/* a dress that moved the held gun's rung hands it over
 		   loaded: the new magazine is filled and announced at once,
 		   without a reload asked */
-		if(!seat && td_gun_tier() != rung_before)
+		if(seat) {
+			if(td_seat_gun_tier(seat) != rung_before)
+				td_restock_seat(seat);
+		} else if(td_gun_tier() != rung_before) {
 			td_restock_player();
+		}
 	}
 	{
 		char text[128];
@@ -4374,24 +4730,69 @@ static int td_turret_ground_solid(int x, int y, int z) {
 
 static double td_turret_chain_at[TD_TURRET_MAX];
 
+/* The walk's own book of where it has been. The book used to be a
+   list, and every neighbour the walk met was looked for in that whole
+   list: the walk of a four-thousand-cell whole cost sixteen million
+   comparisons to say the same word. The book is a hash set now, so a
+   neighbour costs a probe. The stamp beside each slot says which walk
+   the slot belongs to, so the book empties itself without a walk of
+   its own. */
+#define TD_TURRET_CHAIN_HASH_BITS 13
+#define TD_TURRET_CHAIN_HASH_SIZE (1 << TD_TURRET_CHAIN_HASH_BITS)
+#define TD_TURRET_CHAIN_HASH_MASK (TD_TURRET_CHAIN_HASH_SIZE - 1)
+
+static unsigned int chain_hash_key[TD_TURRET_CHAIN_HASH_SIZE];
+static unsigned int chain_hash_stamp[TD_TURRET_CHAIN_HASH_SIZE];
+static unsigned int chain_hash_gen = 0;
+
+static void chain_hash_begin(void) {
+	++chain_hash_gen;
+	if(chain_hash_gen == 0) {
+		/* the stamp has come round: the book is emptied by hand and
+		   the walk starts its first turn again */
+		memset(chain_hash_stamp, 0, sizeof(chain_hash_stamp));
+		chain_hash_gen = 1;
+	}
+}
+
+/* true when the cell is new to this walk */
+static int chain_hash_add(unsigned int key) {
+	unsigned int h = key * 2654435761u;
+	unsigned int idx;
+	h ^= h >> 15;
+	h *= 2246822519u;
+	h ^= h >> 13;
+	idx = h & TD_TURRET_CHAIN_HASH_MASK;
+	for(unsigned int probe = 0; probe < TD_TURRET_CHAIN_HASH_SIZE; ++probe) {
+		if(chain_hash_stamp[idx] != chain_hash_gen) {
+			chain_hash_stamp[idx] = chain_hash_gen;
+			chain_hash_key[idx] = key;
+			return 1;
+		}
+		if(chain_hash_key[idx] == key)
+			return 0;
+		idx = (idx + 1) & TD_TURRET_CHAIN_HASH_MASK;
+	}
+	return 1; /* the book is full: the cell counts as new to the walk */
+}
+
 static int td_turret_chain_held(int x, int y, int z) {
 	static int chain_qx[TD_TURRET_CHAIN_BUDGET];
 	static int chain_qy[TD_TURRET_CHAIN_BUDGET];
 	static int chain_qz[TD_TURRET_CHAIN_BUDGET];
-	static unsigned int chain_seen[TD_TURRET_CHAIN_BUDGET];
 	static const int chain_dirs[6][3] = {
 		{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
 	};
 	int head = 0;
 	int tail = 0;
-	int seen_n = 0;
 	if(!td_world_valid || td_world_d < 3)
 		return 1; /* no world to walk: the old word holds the hand still */
 	if(!td_turret_ground_solid(x, y, z))
 		return 0;
+	chain_hash_begin();
 	chain_qx[tail] = x; chain_qy[tail] = y; chain_qz[tail] = z; ++tail;
-	chain_seen[seen_n++] = ((unsigned int)x << 15)
-	                       | ((unsigned int)y << 6) | (unsigned int)z;
+	chain_hash_add(((unsigned int)x << 15)
+	               | ((unsigned int)y << 6) | (unsigned int)z);
 	while(head < tail) {
 		int cx = chain_qx[head];
 		int cy = chain_qy[head];
@@ -4404,7 +4805,6 @@ static int td_turret_chain_held(int x, int y, int z) {
 			int ny = cy + chain_dirs[d][1];
 			int nz = cz + chain_dirs[d][2];
 			unsigned int key;
-			int told = 0;
 			if(nx < 0 || nx >= td_world_w || ny < 0 || ny >= td_world_h
 			   || nz < 0 || nz >= td_world_d)
 				continue;
@@ -4412,18 +4812,12 @@ static int td_turret_chain_held(int x, int y, int z) {
 				continue;
 			key = ((unsigned int)nx << 15)
 			      | ((unsigned int)ny << 6) | (unsigned int)nz;
-			for(int s = 0; s < seen_n; ++s)
-				if(chain_seen[s] == key) {
-					told = 1;
-					break;
-				}
-			if(told)
+			if(!chain_hash_add(key))
 				continue;
 			if(tail >= TD_TURRET_CHAIN_BUDGET)
 				return 1; /* a whole too big to hear out: the hand holds */
 			chain_qx[tail] = nx; chain_qy[tail] = ny; chain_qz[tail] = nz;
 			++tail;
-			chain_seen[seen_n++] = key;
 		}
 	}
 	return 0; /* an island: the client tears it loose, the gun falls with it */
@@ -4467,7 +4861,10 @@ static void td_turret_erase(int index) {
 			libvxl_map_setair(&td_world, t->x, t->y, z);
 		td_horde_map_edit(t->x, t->y, z, 0);
 	}
-	td_turrets[index].used = 0;
+	/* the gun stands down whole: nothing of the old pillar's own aim,
+	   its lock on a walker or its lock on a ball may live on in the
+	   ground the next pillar stands in */
+	memset(&td_turrets[index], 0, sizeof(td_turrets[index]));
 	td_turret_dirty = 1;
 	td_turret_resend_next = 0.0;
 }
@@ -4708,6 +5105,9 @@ static void td_turret_place(int level) {
 				td_turrets[k].z = hz - 1;
 				td_turrets[k].aim = -1;
 				td_turrets[k].locked = 0;
+				/* the ball the old pillar held is not this gun's:
+				   the fresh gun locks on nothing */
+				td_turrets[k].boss_aim = 0;
 				td_turrets[k].yaw_pack = 0;
 				td_turrets[k].pitch_pack = 0;
 				td_turrets[k].next_scan = td_world_time + 0.1; /* a fresh gun looks around at once */
@@ -4958,7 +5358,10 @@ static void td_turret_tick(double now) {
 					t->next_fire = now + td_turret_interval[t->level >= 1 && t->level <= 3 ? t->level - 1 : 0];
 					td_hurt_zombie(&td_zombies[t->aim],
 					                 td_zombies[t->aim].hp - td_difficulty_turret_damage(t->level),
-					                 TD_KILL_WEAPON);
+					                 TD_KILL_WEAPON,
+					                 /* the sentry stands in the host's
+					                    hand: its fall pays the host */
+					                 0);
 					shot[0] = SMOKE_PACKET_ID;
 					shot[1] = SMOKE_SUB_TURRET_SHOT;
 					shot[2] = t->id;
@@ -5242,6 +5645,33 @@ static void td_boss_smoke(int id, int style, const float* at, unsigned radius,
 	td_send_raw(buf, sizeof(buf));
 }
 
+/* The same word, spoken plainly: a thing that is only a picture on the
+   client's glass, and that the next word replaces anyway, does not need
+   the wire to keep it. A heap of such words - a bed of blue under every
+   walker a healer's light reaches, said again and again - would
+   otherwise fill the reliable channel with pictures nobody can miss. */
+static void td_boss_smoke_plain(int id, int style, const float* at, unsigned radius,
+                                unsigned red, unsigned green, unsigned blue,
+                                unsigned opacity, unsigned stay, unsigned fade) {
+	unsigned char buf[2 + 23];
+	buf[0] = SMOKE_PACKET_ID;
+	buf[1] = SMOKE_SUB_SMOKE;
+	buf[2] = (unsigned char)id;
+	buf[3] = (unsigned char)style;
+	td_put_f32le(buf + 4, at[0]);
+	td_put_f32le(buf + 8, at[1]);
+	td_put_f32le(buf + 12, at[2]);
+	buf[16] = (unsigned char)radius;
+	buf[17] = (unsigned char)red;
+	buf[18] = (unsigned char)green;
+	buf[19] = (unsigned char)blue;
+	buf[20] = (unsigned char)opacity;
+	td_put_u16le(buf + 21, stay);
+	buf[23] = (unsigned char)fade;
+	buf[24] = 0;
+	td_send_raw_unreliable(buf, sizeof(buf));
+}
+
 /* One stroke of the breaker: the band of voxels named, every one its
    own word to the wire, the world and the horde's field both kept
    true, the core's own column, its zone and the bedrock held the
@@ -5292,7 +5722,7 @@ static void td_acid_colour_said(unsigned colour) {
 
 /* A cell of the pool painted: a build aired over its own place, the
    world's own map kept true for whoever loads late. */
-static void td_acid_cell_painted(int x, int y, int z) {
+static void td_acid_cell_painted(int x, int y, int z, unsigned colour) {
 	unsigned char buf[1 + 1 + 1 + 12];
 	buf[0] = PACKET_BLOCKACTION_ID;
 	buf[1] = TD_ACID_PAINTER;
@@ -5303,7 +5733,7 @@ static void td_acid_cell_painted(int x, int y, int z) {
 	td_send_raw(buf, sizeof(buf));
 	if(td_world_valid && x >= 0 && x < td_world_w && y >= 0 && y < td_world_h
 	   && z >= 0 && z < td_world_d)
-		libvxl_map_set(&td_world, x, y, z, 0x7F000000u | TD_ACID_COLOUR);
+		libvxl_map_set(&td_world, x, y, z, 0x7F000000u | colour);
 }
 
 /* The acid's own broom: the bolts, the bookings and the beat clock,
@@ -5514,7 +5944,7 @@ static void td_acid_explode(const float* pos) {
 				td_acid_melts[TD_ACID_MELTS - 1].z = pool_z[k];
 				td_acid_melts[TD_ACID_MELTS - 1].at = at;
 			}
-			td_acid_cell_painted(pool_x[k], pool_y[k], pool_z[k]);
+			td_acid_cell_painted(pool_x[k], pool_y[k], pool_z[k], TD_ACID_COLOUR);
 		}
 	}
 }
@@ -5574,7 +6004,7 @@ static void td_acid_tick(double now) {
 		          == (0x7F000000u | TD_ACID_COLOUR)) {
 			libvxl_map_set(&td_world, r->x, r->y, r->z, r->colour);
 			td_acid_colour_said(r->colour);
-			td_acid_cell_painted(r->x, r->y, r->z);
+			td_acid_cell_painted(r->x, r->y, r->z, r->colour);
 		}
 		memmove(&td_acid_restores[i], &td_acid_restores[i + 1],
 		        sizeof(td_acid_restore)
@@ -5872,10 +6302,13 @@ static void td_healer_tick(double now) {
 				at[0] = floorf(w->body.pos.x) + 0.5f;
 				at[1] = floorf(w->body.pos.y) + 0.5f;
 				at[2] = floorf(w->body.pos.z + 2.25F) + 0.65f;
-				td_boss_smoke(TD_HEAL_BED_FIRST + td_heal_bed_next,
-				              SMOKE_STYLE_GROUND, at, 1,
-				              TD_HEAL_RED, TD_HEAL_GREEN, TD_HEAL_BLUE,
-				              0xE8, 5, 3);
+				/* the bed is a picture and nothing more: it is said
+				   plainly, so a crowd of walkers under a healer's
+				   light cannot flood the wire with pictures */
+				td_boss_smoke_plain(TD_HEAL_BED_FIRST + td_heal_bed_next,
+				                    SMOKE_STYLE_GROUND, at, 1,
+				                    TD_HEAL_RED, TD_HEAL_GREEN, TD_HEAL_BLUE,
+				                    0xE8, 5, 3);
 				td_heal_bed_next = (td_heal_bed_next + 1) % TD_HEAL_BEDS;
 				/* the pick reads no healer standing: a mender never
 				   mends a mender, itself or another */
@@ -5887,7 +6320,9 @@ static void td_healer_tick(double now) {
 			if(worst && worst->hp < 100 && mend > 0)
 				td_hurt_zombie(worst,
 				               worst->hp + mend > 100 ? 100 : worst->hp + mend,
-				               TD_KILL_FALL);
+				               TD_KILL_FALL,
+				               /* a mender's own hand: nobody's fall */
+				               -1);
 		}
 	}
 }
@@ -6414,9 +6849,16 @@ static float td_blast_at(const float* blast, const float* who, float scale,
 		return 0.0f;
 	{
 		const float v = dx * dx + dy * dy + dz * dz;
+		float dmg;
 		if(v == 0.0f)
 			return 100.0f;
-		return TD_BOSS_BLAST_K * scale / v;
+		dmg = TD_BOSS_BLAST_K * scale / v;
+		/* the burst's own bite is held whole: a body at the burst's
+		   own centre takes a hundred, and no body takes a number
+		   that cannot fit a hide's own count */
+		if(!td_is_finite_float(dmg) || dmg > 100.0f)
+			dmg = 100.0f;
+		return dmg;
 	}
 }
 
@@ -6583,7 +7025,7 @@ static void td_boomer_tick(td_zombie* z) {
    chain ending where the sight lines no longer read; the core, when
    the burst reaches its ground; and the announcement, the rocket's
    own burst, the wide orange cloud the client paints at a stroke. */
-static void td_boom_blast(td_zombie* z) {
+static void td_boom_blast_one(td_zombie* z) {
 	const float bpos[3] = { z->body.pos.x, z->body.pos.y, z->body.pos.z };
 	const int bx = (int)floorf(bpos[0]);
 	const int by = (int)floorf(bpos[1]);
@@ -6671,7 +7113,8 @@ static void td_boom_blast(td_zombie* z) {
 		dmg = (int)td_boss_blast(bpos, who, 1.0f);
 		if(dmg <= 0)
 			continue;
-		td_hurt_zombie(q, td_zombie_hp(q) - dmg, TD_KILL_GRENADE);
+		/* the boomer's own burst: no hand of a defender's did this */
+		td_hurt_zombie(q, td_zombie_hp(q) - dmg, TD_KILL_GRENADE, -1);
 	}
 	if(td_horde_near_core(bx, by, 4))
 		td_horde_on_core_damaged(TD_BOOMER_CORE_HURT);
@@ -6680,6 +7123,35 @@ static void td_boom_blast(td_zombie* z) {
 	at[2] = (float)bz + 1.0f;
 	td_boss_smoke(0, SMOKE_STYLE_BLAST, at, 4,
 	              0xE0, 0x60, 0x00, 0xB0, 8, 2);
+}
+
+/* The burst's own chain: a boomer's burst can fell another boomer, and
+   that one's burst can fell another. The chain used to be a recursion,
+   so a line of boomers standing in one another's reach could walk the
+   stack off its end. The bursts queue instead, and the queue is worked
+   through in a loop: the same chain, the same order, the same effects,
+   and a stack that does not grow with the length of the chain. */
+static td_zombie* td_boom_queue[TD_ZOMBIE_MAX];
+static int td_boom_queue_n = 0;
+static int td_boom_bursting = 0;
+
+static void td_boom_blast(td_zombie* z) {
+	if(td_boom_bursting) {
+		/* a burst is already running: this one waits its turn */
+		if(td_boom_queue_n < TD_ZOMBIE_MAX)
+			td_boom_queue[td_boom_queue_n++] = z;
+		return;
+	}
+	td_boom_bursting = 1;
+	td_boom_blast_one(z);
+	while(td_boom_queue_n > 0) {
+		td_zombie* next = td_boom_queue[0];
+		for(int i = 1; i < td_boom_queue_n; ++i)
+			td_boom_queue[i - 1] = td_boom_queue[i];
+		--td_boom_queue_n;
+		td_boom_blast_one(next);
+	}
+	td_boom_bursting = 0;
 }
 
 /* The builder's works pay the burst's own bite: a gun within the
@@ -6878,6 +7350,11 @@ static void td_boss_spawn(const float* at) {
 		int h;
 		for(h = 1; h < heads; ++h)
 			purse *= TD_BOSS_HEAD_FACTOR;
+		/* The legacy wire format stores both health values as u16. Keep
+		   the authoritative values representable instead of showing a
+		   different, clipped fight to co-op clients. */
+		if(purse > 65535.0)
+			purse = 65535.0;
 		b->hp = b->hp_max = (int)(purse + 0.5);
 	}
 	b->avoid_side = 1; /* the flank taken first, flipped at each refusal */
@@ -7181,7 +7658,11 @@ static void td_boss_full_send_seat(int seat) {
    state alone. One ball a word: the reader walks its records in ten
    byte strides while the record the wire owes is eleven, so a word
    that carried a second ball would start it one byte into the first
-   - a ball a word keeps every stride the reader takes a true one. */
+   - a ball a word keeps every stride the reader takes a true one.
+   The word rides plainly: a ball's own place is a picture of where it
+   was a moment ago, and the next word says where it is now, so there
+   is nothing in it worth the wire's promise to deliver. The whole
+   state of every ball rides the reliable sub beside it. */
 static void td_boss_move_send(void) {
 	int k;
 	for(k = 0; k < TD_BOSS_MAX; ++k) {
@@ -7214,7 +7695,7 @@ static void td_boss_move_send(void) {
 		buf[10] = (unsigned char)roll;
 		buf[11] = (unsigned char)((b->chase ? 1 : 0) | 0);
 		td_put_u16le(buf + 12, (unsigned)(b->hp > 65535 ? 65535 : (b->hp < 0 ? 0 : b->hp)));
-		td_send_raw(buf, sizeof(buf));
+		td_send_raw_unreliable(buf, sizeof(buf));
 	}
 }
 
@@ -7548,7 +8029,8 @@ static void td_nade_explode(const td_thrown_nade* g) {
 		dmg = (int)td_blast_at(pos, who, scale, reach_scale);
 		if(dmg <= 0)
 			continue;
-		td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE);
+		/* the thrower's own hand: the fall pays the seat that threw */
+		td_hurt_zombie(z, td_zombie_hp(z) - dmg, TD_KILL_GRENADE, g->seat);
 	}
 	for(k = 0; k < TD_BOSS_MAX; ++k) {
 		td_boss* b = &td_bosses[k];
@@ -7614,9 +8096,10 @@ static void td_nade_book(int seat, const unsigned char* data, size_t len) {
 	memcpy(&fuse, data + 2, sizeof(fuse));
 	memcpy(pos, data + 6, sizeof(pos));
 	memcpy(vel, data + 18, sizeof(vel));
-	if(!isfinite(fuse) || !isfinite(pos[0]) || !isfinite(pos[1])
-	   || !isfinite(pos[2]) || !isfinite(vel[0]) || !isfinite(vel[1])
-	   || !isfinite(vel[2]))
+	if(!td_is_finite_float(fuse) || !td_is_finite_float(pos[0])
+	   || !td_is_finite_float(pos[1]) || !td_is_finite_float(pos[2])
+	   || !td_is_finite_float(vel[0]) || !td_is_finite_float(vel[1])
+	   || !td_is_finite_float(vel[2]))
 		return;
 	/* a fuse below zero is the wire's word for the RPG's own round:
 	   the dress must be bought before the word is honoured, the
@@ -7652,6 +8135,11 @@ static void td_nade_book(int seat, const unsigned char* data, size_t len) {
 			   || !td_seat_pos_known[seat]
 			   || td_seat_store_level[seat][rpg] < 1)
 				return;
+			/* the rocket spends a grenade from the pouch that
+			   holds it, the host's hand and a guest's alike */
+			if(td_seat_grenades[seat] <= 0)
+				return;
+			--td_seat_grenades[seat];
 			if((pos[0] - td_seat_pos[seat][0])
 			       * (pos[0] - td_seat_pos[seat][0])
 			   + (pos[1] - td_seat_pos[seat][1])
@@ -7722,6 +8210,11 @@ static void td_nade_book(int seat, const unsigned char* data, size_t len) {
 	} else {
 		if(!td_seats[seat] || !td_seat_alive[seat] || !td_seat_pos_known[seat])
 			return;
+		/* the guest's own pouch: a guest throws what its own hand
+		   holds, never more */
+		if(td_seat_grenades[seat] <= 0)
+			return;
+		--td_seat_grenades[seat];
 		if((pos[0] - td_seat_pos[seat][0]) * (pos[0] - td_seat_pos[seat][0])
 		   + (pos[1] - td_seat_pos[seat][1]) * (pos[1] - td_seat_pos[seat][1])
 		   + (pos[2] - td_seat_pos[seat][2]) * (pos[2] - td_seat_pos[seat][2])
@@ -8388,56 +8881,72 @@ static void td_boss_tick(void) {
    one that pays - the boss owns no hit feed, and the crosshair reports
    nothing of it. The ninth sub tells the shooter the number the server
    itself applied. */
-static void td_boss_shot_host(void) {
-	const float ex = td_player.body.eye.x;
-	const float ey = td_player.body.eye.y;
-	const float ez = td_player.body.eye.z;
-	const float dirx = td_player.body.ori.x;
-	const float diry = td_player.body.ori.y;
-	const float dirz = td_player.body.ori.z;
+/* The eye's own ray against the balls: the first ball the ray meets is
+   the one that pays, and a wall between stands the shot. The ray is
+   walked once, to the nearest ball it meets: a ball behind a wall is
+   never paid for, and a ball further along the ray never stands in
+   the way of the nearer one. */
+#define TD_BOSS_RAY_STEPS 4096
+static int td_boss_ray_hit(const float* eye, const float* dir, float* out_at) {
+	float best_proj = 0.0f;
+	int best = -1;
 	int k;
 	for(k = 0; k < TD_BOSS_MAX; ++k) {
-		td_boss* b = &td_bosses[k];
+		const td_boss* b = &td_bosses[k];
 		float ox, oy, oz, proj, miss2;
-		int steps;
-		int clear = 1;
-		float at[3];
-		int dmg;
 		if(!b->used || !b->alive)
 			continue;
-		ox = b->pos[0] - ex;
-		oy = b->pos[1] - ey;
-		oz = b->pos[2] - ez;
-		proj = ox * dirx + oy * diry + oz * dirz;
+		ox = b->pos[0] - eye[0];
+		oy = b->pos[1] - eye[1];
+		oz = b->pos[2] - eye[2];
+		proj = ox * dir[0] + oy * dir[1] + oz * dir[2];
 		if(proj <= 0.0f)
 			continue;
 		miss2 = ox * ox + oy * oy + oz * oz - proj * proj;
 		if(miss2 > TD_BOSS_RADIUS * TD_BOSS_RADIUS)
 			continue;
-		steps = (int)(proj / 0.2f);
-		{
-			int s;
-			for(s = 1; s < steps; ++s) {
-				const float t = (float)s * 0.2f;
-				if(td_horde_solid((int)floorf(ex + dirx * t),
-				                  (int)floorf(ey + diry * t),
-				                  (int)floorf(ez + dirz * t))) {
-					clear = 0;
-					break;
-				}
-			}
+		if(best < 0 || proj < best_proj) {
+			best = k;
+			best_proj = proj;
 		}
-		if(!clear)
-			continue;
-		dmg = td_guns[td_player.weapon % 3][td_gun_tier()].damage[0]
-		      + td_gun_damage_bonus[td_player.weapon % 3];
-		at[0] = ex + dirx * proj;
-		at[1] = ey + diry * proj;
-		at[2] = ez + dirz * proj;
-		td_boss_hurt(b, dmg, at, 0);
-		td_boss_damage_send(0, b, dmg, at);
-		break;
 	}
+	if(best < 0)
+		return -1;
+	{
+		int steps = (int)(best_proj / 0.2f);
+		int s;
+		if(steps > TD_BOSS_RAY_STEPS)
+			steps = TD_BOSS_RAY_STEPS;
+		for(s = 1; s < steps; ++s) {
+			const float t = (float)s * 0.2f;
+			if(td_horde_solid((int)floorf(eye[0] + dir[0] * t),
+			                  (int)floorf(eye[1] + dir[1] * t),
+			                  (int)floorf(eye[2] + dir[2] * t)))
+				return -1; /* the wall stands: the shot stops here */
+		}
+	}
+	out_at[0] = eye[0] + dir[0] * best_proj;
+	out_at[1] = eye[1] + dir[1] * best_proj;
+	out_at[2] = eye[2] + dir[2] * best_proj;
+	return best;
+}
+
+static void td_boss_shot_host(void) {
+	const float eye[3] = {
+		td_player.body.eye.x, td_player.body.eye.y, td_player.body.eye.z
+	};
+	const float dir[3] = {
+		td_player.body.ori.x, td_player.body.ori.y, td_player.body.ori.z
+	};
+	float at[3];
+	int dmg;
+	int k = td_boss_ray_hit(eye, dir, at);
+	if(k < 0)
+		return;
+	dmg = td_guns[td_player.weapon % 3][td_gun_tier()].damage[0]
+	      + td_gun_damage_bonus[td_player.weapon % 3];
+	td_boss_hurt(&td_bosses[k], dmg, at, 0);
+	td_boss_damage_send(0, &td_bosses[k], dmg, at);
 }
 
 /* A fellow's own word on the ball: the same eye's ray, the seat's
@@ -8445,55 +8954,22 @@ static void td_boss_shot_host(void) {
    a hand the store never charged, and the ninth sub tells the
    shooter alone the number the server applied. */
 static void td_boss_shot_seat(int seat) {
-	const float ex = td_seat_pos[seat][0];
-	const float ey = td_seat_pos[seat][1];
-	const float ez = td_seat_pos[seat][2];
-	const float dirx = td_seat_ori[seat][0];
-	const float diry = td_seat_ori[seat][1];
-	const float dirz = td_seat_ori[seat][2];
-	int k;
-	for(k = 0; k < TD_BOSS_MAX; ++k) {
-		td_boss* b = &td_bosses[k];
-		float ox, oy, oz, proj, miss2;
-		int steps;
-		int clear = 1;
-		float at[3];
-		int dmg;
-		if(!b->used || !b->alive)
-			continue;
-		ox = b->pos[0] - ex;
-		oy = b->pos[1] - ey;
-		oz = b->pos[2] - ez;
-		proj = ox * dirx + oy * diry + oz * dirz;
-		if(proj <= 0.0f)
-			continue;
-		miss2 = ox * ox + oy * oy + oz * oz - proj * proj;
-		if(miss2 > TD_BOSS_RADIUS * TD_BOSS_RADIUS)
-			continue;
-		steps = (int)(proj / 0.2f);
-		{
-			int st;
-			for(st = 1; st < steps; ++st) {
-				const float t = (float)st * 0.2f;
-				if(td_horde_solid((int)floorf(ex + dirx * t),
-				                  (int)floorf(ey + diry * t),
-				                  (int)floorf(ez + dirz * t))) {
-					clear = 0;
-					break;
-				}
-			}
-		}
-		if(!clear)
-			continue;
-		dmg = td_guns[td_seat_weapon[seat] % 3]
-		       [td_seat_gun_tier(seat)].damage[0];
-		at[0] = ex + dirx * proj;
-		at[1] = ey + diry * proj;
-		at[2] = ez + dirz * proj;
-		td_boss_hurt(b, dmg, at, seat);
-		td_boss_damage_send(seat, b, dmg, at);
-		break;
-	}
+	const float eye[3] = {
+		td_seat_pos[seat][0], td_seat_pos[seat][1], td_seat_pos[seat][2]
+	};
+	const float dir[3] = {
+		td_seat_ori[seat][0], td_seat_ori[seat][1], td_seat_ori[seat][2]
+	};
+	float at[3];
+	int dmg;
+	int k = td_boss_ray_hit(eye, dir, at);
+	if(k < 0)
+		return;
+	dmg = td_guns[td_seat_weapon[seat] % 3]
+	       [td_seat_gun_tier(seat)].damage[0]
+	      + td_seat_gun_damage_bonus[seat][td_seat_weapon[seat] % 3];
+	td_boss_hurt(&td_bosses[k], dmg, at, seat);
+	td_boss_damage_send(seat, &td_bosses[k], dmg, at);
 }
 
 /* /boss: one ball fourteen blocks before the caller's eye, on the
@@ -8547,12 +9023,14 @@ static void td_store_state_send(int seat, double now) {
 	int core_hp = td_horde_running() ? td_horde_core_hp() : 0;
 	int core_max = td_horde_running() ? td_horde_core_max_hp() : 0;
 	const int weapon = seat ? (int)td_seat_weapon[seat] : (int)td_player.weapon;
-	const int grenades = seat ? 3 : td_player_grenades;
-	const int blocks = seat ? 50 : td_player_blocks;
+	const int grenades = seat ? td_seat_grenades[seat] : td_player_grenades;
+	const int blocks = seat ? td_seat_blocks[seat] : td_player_blocks;
 	int owned_count = 0;
 
 	if(zc < 0)
 		zc = 0;
+	if(zc > 65535)
+		zc = 65535;
 	if(core_hp > 65535)
 		core_hp = 65535;
 	if(core_max > 65535)
@@ -9011,7 +9489,7 @@ static void td_horde_host_tick(void) {
 								   bosses' alone */
 								const int pool = td_horde_spawn_pool();
 								int k;
-								for(k = 0; k < balls; ++k) {
+								for(k = 0; pool > 0 && k < balls; ++k) {
 									const int corner =
 										td_horde_ranked_corner(k % pool);
 									int ax = -1, ay = -1;
@@ -9289,8 +9767,8 @@ static void td_world_tick(void) {
 		r = td_physics_step(&z->body, &z->input, (float)TD_TICK);
 		z->input.jump = 0;
 		(void)r; /* the fallen have no fear of falling */
-		if(z->body.pos.z > 64.0F || !isfinite(z->body.pos.x) ||
-		   !isfinite(z->body.pos.y) || !isfinite(z->body.pos.z)) {
+		if(z->body.pos.z > 64.0F || !td_is_finite_float(z->body.pos.x) ||
+		   !td_is_finite_float(z->body.pos.y) || !td_is_finite_float(z->body.pos.z)) {
 			td_kill_zombie(z, -1, TD_KILL_FALL);
 			continue;
 		}
@@ -9308,8 +9786,8 @@ static void td_world_tick(void) {
 		if(r.fall_damage > 0)
 			td_set_player_hp(td_player.hp - r.fall_damage, TD_KILL_FALL, 0.0F, 0.0F, 0.0F);
 		if(td_player.alive &&
-		   (td_player.body.pos.z > 64.0F || !isfinite(td_player.body.pos.x) ||
-		    !isfinite(td_player.body.pos.y) || !isfinite(td_player.body.pos.z)))
+		   (td_player.body.pos.z > 64.0F || !td_is_finite_float(td_player.body.pos.x) ||
+		    !td_is_finite_float(td_player.body.pos.y) || !td_is_finite_float(td_player.body.pos.z)))
 			td_kill_player(-1, TD_KILL_FALL);
 	}
 
@@ -9397,10 +9875,14 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 		return;
 	{
 		const unsigned char* body = data + 1;
-		td_seat_alive[seat] = 1;
 		/* the team the fellow sits on, the word the ping and the
 		   telling keep */
 		td_seat_team[seat] = data[2] > 1 ? TD_TEAM_SPECTATOR : data[2];
+		/* the bench: a fellow who joins to watch does not rise. The
+		   host's own bench is alive = 0 and so is this one: the
+		   teeth leave it alone, the store refuses it a card, and no
+		   shot or grenade of its own lands on the field. */
+		td_seat_alive[seat] = td_seat_team[seat] == TD_TEAM_SPECTATOR ? 0 : 1;
 		td_seat_blue[seat] = body[8];
 		td_seat_green[seat] = body[9];
 		td_seat_red[seat] = body[10];
@@ -9425,7 +9907,7 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 			td_store_seat_resend[seat] = 0.0;
 		}
 	}
-	if(td_core_valid)
+	if(td_core_valid && td_seat_team[seat] != TD_TEAM_SPECTATOR)
 		td_defender_spawn(&x, &y, &z);
 
 	/* the seat's own standing word starts where the table sees it
@@ -9435,7 +9917,14 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 	td_seat_pos[seat][1] = y;
 	td_seat_pos[seat][2] = z;
 	td_seat_pos_known[seat] = 1;
-	td_seat_hp[seat] = 100;
+	/* the seat rises whole: the pouch and the blocks it carries are
+	   its own, and the ceiling the tough skin cards raised for it
+	   stands over the rise */
+	td_seat_hp[seat] = 100 + td_seat_max_hp_bonus[seat];
+	if(td_seat_hp[seat] > 255)
+		td_seat_hp[seat] = 255;
+	td_seat_grenades[seat] = 3;
+	td_seat_blocks[seat] = 50;
 
 	color[0] = PACKET_SETCOLOR_ID;
 	color[1] = (unsigned char)seat;
@@ -9730,14 +10219,6 @@ static int td_seat_playing(int seat) {
 	return seat == 0 ? td_player.alive : td_seat_alive[seat];
 }
 
-/* NaN by its bits: the build's own maths may fold the library's
-   word away, the bits never lie. */
-static int td_is_nan_double(double v) {
-	unsigned long long bits;
-	memcpy(&bits, &v, sizeof(bits));
-	return (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL;
-}
-
 /* The chat's own text as it was sent, case and all: the wheel's
    slices send words the commands read, and the words of the reason
    are the words the wheel drew. */
@@ -9791,8 +10272,13 @@ static void td_pm_command(int seat, const unsigned char* data, size_t len) {
 		td_send_seat_chat(seat, "usage: /pm <player> <message>");
 		return;
 	}
-	for(p = from; p < to; ++p)
+	/* the seat's own number is read in a wide hand: a word of a
+	   hundred digits would overflow the int's own count */
+	for(p = from; p < to; ++p) {
 		dest = dest * 10 + (*p - '0');
+		if(dest > TD_COOP_MAX)
+			break;
+	}
 	if(dest < 0 || dest >= TD_COOP_MAX || !td_seat_named(dest)) {
 		td_send_seat_chat(seat, "No such player to tell.");
 		return;
@@ -9946,7 +10432,8 @@ static void td_teamplay_relay(int seat, const unsigned char* data, size_t len) {
 	if(len < 2 + 22)
 		return;
 	memcpy(v, data + 3, sizeof(v));
-	if(!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2])
+	if(!td_is_finite_float(v[0]) || !td_is_finite_float(v[1])
+	   || !td_is_finite_float(v[2])
 	   || v[0] < 0.0F || v[0] > 512.0F
 	   || v[1] < 0.0F || v[1] > 512.0F
 	   || v[2] < 0.0F || v[2] > 64.0F)
@@ -10167,7 +10654,8 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			if(len >= 1 + 12) {
 				float v[3];
 				memcpy(v, data + 1, sizeof(v));
-				if(isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2])) {
+				if(td_is_finite_float(v[0]) && td_is_finite_float(v[1])
+				   && td_is_finite_float(v[2])) {
 					td_seat_pos[seat][0] = v[0];
 					td_seat_pos[seat][1] = v[1];
 					td_seat_pos[seat][2] = v[2];
@@ -10182,8 +10670,11 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				float v[3];
 				float l;
 				memcpy(v, data + 1, sizeof(v));
+				if(!td_is_finite_float(v[0]) || !td_is_finite_float(v[1])
+				   || !td_is_finite_float(v[2]))
+					break;
 				l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-				if(isfinite(l) && l >= 1e-4f) {
+				if(td_is_finite_float(l) && l >= 1e-4f) {
 					td_seat_ori[seat][0] = v[0] / l;
 					td_seat_ori[seat][1] = v[1] / l;
 					td_seat_ori[seat][2] = v[2] / l;
@@ -10229,8 +10720,9 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 				if(td_seat_ext_outfit[seat] && !outfit_had) {
 					/* the specials already standing are sent
 					   again, so a latecomer sees the true
-					   faces of the wave in progress */
-					td_ext_outfit = 1;
+					   faces of the wave in progress. The host's
+					   own claim is the host's own: a guest's
+					   claim never speaks for it. */
 					for(int k = 0; k < TD_ZOMBIE_MAX; ++k)
 						if(td_zombies[k].used) {
 							unsigned char outfit[4];
@@ -10267,9 +10759,18 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			int x, y, z;
 			if(len < 1 + 1 + 1 + 12)
 				break;
+			/* a fellow on the bench, or one that has fallen, builds
+			   nothing: only a hand that stands on the field builds */
+			if(!td_seat_alive[seat])
+				break;
 			memcpy(&x, data + 3, 4);
 			memcpy(&y, data + 7, 4);
 			memcpy(&z, data + 11, 4);
+			/* the dig watch says its word for a fellow's dig as it
+			   does for the host's: the sentry's ground is watched
+			   whoever digs it */
+			if(td_ground_watch && data[2] != TD_BUILD_BLOCK)
+				td_ground_watch_say(x, y, z);
 			if(td_core_zone_cell(x, y, z)
 			   && (data[2] == TD_BUILD_BLOCK
 			       || td_core_column_cell(x, y, z)
@@ -10298,46 +10799,55 @@ static void td_handle_guest(int seat, const unsigned char* data, size_t len) {
 			/* the line tool, sampled whole, the same vetoes and the
 			   same keep as a single block */
 			static int line_x[1024], line_y[1024], line_z[1024];
-			int sx, sy, sz, ex, ey, ez;
+			int ix, iy, iz, iex, iey, iez;
+			long long sx, sy, sz, ex, ey, ez;
 			int steps = 0, veto = 0, nline = 0;
-			int lx, ly, lz, ax, ay, az;
+			long long lx, ly, lz, ax, ay, az;
 			if(len < 1 + 1 + 24)
 				break;
-			memcpy(&sx, data + 2, 4);
-			memcpy(&sy, data + 6, 4);
-			memcpy(&sz, data + 10, 4);
-			memcpy(&ex, data + 14, 4);
-			memcpy(&ey, data + 18, 4);
-			memcpy(&ez, data + 22, 4);
+			/* a fellow on the bench, or one that has fallen, builds
+			   nothing: only a hand that stands on the field builds */
+			if(!td_seat_alive[seat])
+				break;
+			memcpy(&ix, data + 2, 4);
+			memcpy(&iy, data + 6, 4);
+			memcpy(&iz, data + 10, 4);
+			memcpy(&iex, data + 14, 4);
+			memcpy(&iey, data + 18, 4);
+			memcpy(&iez, data + 22, 4);
+			/* the line's own span is held in a wide hand: two cells
+			   a whole map apart would overflow an int's own
+			   subtraction */
+			sx = ix; sy = iy; sz = iz;
+			ex = iex; ey = iey; ez = iez;
 			lx = ex - sx;
 			ly = ey - sy;
 			lz = ez - sz;
 			ax = lx < 0 ? -lx : lx;
 			ay = ly < 0 ? -ly : ly;
 			az = lz < 0 ? -lz : lz;
-			if(ax > steps)
-				steps = ax;
-			if(ay > steps)
-				steps = ay;
-			if(az > steps)
-				steps = az;
-			if(steps > 1023)
-				steps = 1023;
+			if(ax > (long long)steps)
+				steps = ax > 1023 ? 1023 : (int)ax;
+			if(ay > (long long)steps)
+				steps = ay > 1023 ? 1023 : (int)ay;
+			if(az > (long long)steps)
+				steps = az > 1023 ? 1023 : (int)az;
 			for(int i = 0; i <= steps; ++i) {
-				int bx = sx, by = sy, bz = sz;
+				long long bx = sx, by = sy, bz = sz;
 				if(steps) {
-					bx = sx + (int)((long)lx * i / steps);
-					by = sy + (int)((long)ly * i / steps);
-					bz = sz + (int)((long)lz * i / steps);
+					bx = sx + lx * i / steps;
+					by = sy + ly * i / steps;
+					bz = sz + lz * i / steps;
 				}
-				if(td_core_zone_cell(bx, by, bz)) {
+				if(td_core_zone_cell(td_line_coord(bx), td_line_coord(by),
+				                     td_line_coord(bz))) {
 					veto = 1;
 					break;
 				}
 				if(nline < 1024) {
-					line_x[nline] = bx;
-					line_y[nline] = by;
-					line_z[nline] = bz;
+					line_x[nline] = td_line_coord(bx);
+					line_y[nline] = td_line_coord(by);
+					line_z[nline] = td_line_coord(bz);
 					++nline;
 				}
 			}
@@ -10733,46 +11243,51 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 			   columns, held out together - speaks on a stroke that
 			   would seal the last way in */
 			static int line_x[1024], line_y[1024], line_z[1024];
-			int sx, sy, sz, ex, ey, ez;
+			int ix, iy, iz, iex, iey, iez;
+			long long sx, sy, sz, ex, ey, ez;
 			int steps = 0, veto = 0, nline = 0;
-			int lx, ly, lz, ax, ay, az;
+			long long lx, ly, lz, ax, ay, az;
 			if(len < 1 + 1 + 24)
 				break;
-			memcpy(&sx, data + 2, 4);
-			memcpy(&sy, data + 6, 4);
-			memcpy(&sz, data + 10, 4);
-			memcpy(&ex, data + 14, 4);
-			memcpy(&ey, data + 18, 4);
-			memcpy(&ez, data + 22, 4);
+			memcpy(&ix, data + 2, 4);
+			memcpy(&iy, data + 6, 4);
+			memcpy(&iz, data + 10, 4);
+			memcpy(&iex, data + 14, 4);
+			memcpy(&iey, data + 18, 4);
+			memcpy(&iez, data + 22, 4);
+			/* the line's own span is held in a wide hand: two cells
+			   a whole map apart would overflow an int's own
+			   subtraction */
+			sx = ix; sy = iy; sz = iz;
+			ex = iex; ey = iey; ez = iez;
 			lx = ex - sx;
 			ly = ey - sy;
 			lz = ez - sz;
 			ax = lx < 0 ? -lx : lx;
 			ay = ly < 0 ? -ly : ly;
 			az = lz < 0 ? -lz : lz;
-			if(ax > steps)
-				steps = ax;
-			if(ay > steps)
-				steps = ay;
-			if(az > steps)
-				steps = az;
-			if(steps > 1023)
-				steps = 1023;
+			if(ax > (long long)steps)
+				steps = ax > 1023 ? 1023 : (int)ax;
+			if(ay > (long long)steps)
+				steps = ay > 1023 ? 1023 : (int)ay;
+			if(az > (long long)steps)
+				steps = az > 1023 ? 1023 : (int)az;
 			for(int i = 0; i <= steps; ++i) {
-				int bx = sx, by = sy, bz = sz;
+				long long bx = sx, by = sy, bz = sz;
 				if(steps) {
-					bx = sx + (int)((long)lx * i / steps);
-					by = sy + (int)((long)ly * i / steps);
-					bz = sz + (int)((long)lz * i / steps);
+					bx = sx + lx * i / steps;
+					by = sy + ly * i / steps;
+					bz = sz + lz * i / steps;
 				}
-				if(td_core_zone_cell(bx, by, bz)) {
+				if(td_core_zone_cell(td_line_coord(bx), td_line_coord(by),
+				                     td_line_coord(bz))) {
 					veto = 1;
 					break;
 				}
 				if(nline < 1024) {
-					line_x[nline] = bx;
-					line_y[nline] = by;
-					line_z[nline] = bz;
+					line_x[nline] = td_line_coord(bx);
+					line_y[nline] = td_line_coord(by);
+					line_z[nline] = td_line_coord(bz);
 					++nline;
 				}
 			}
@@ -10820,7 +11335,7 @@ static void td_handle_packet(int seat, const unsigned char* data, size_t len) {
 static void* td_server_thread(void* arg) {
 	ENetEvent event;
 	(void)arg;
-	while(td_running) {
+	while(TD_RUNNING()) {
 		/* the world's clock, the host's own: stepped whole at the
 		   cadence the physics asks, the leftovers caught up in
 		   slices, a stall resynchronised rather than chased */
@@ -10831,12 +11346,12 @@ static void* td_server_thread(void* arg) {
 			now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 			if(td_tick_last <= 0.0 || now - td_tick_last > 1.0)
 				td_tick_last = now;
-			while(td_running && now >= td_tick_last + TD_TICK) {
+			while(TD_RUNNING() && now >= td_tick_last + TD_TICK) {
 				td_tick_last += TD_TICK;
 				td_world_time += TD_TICK;
 				td_world_tick();
 			}
-			if(td_running && now >= td_update_last + (double)TD_UPDATE_EVERY * TD_TICK) {
+			if(TD_RUNNING() && now >= td_update_last + (double)TD_UPDATE_EVERY * TD_TICK) {
 				td_update_last = now;
 				td_world_update();
 			}
@@ -10852,7 +11367,7 @@ static void* td_server_thread(void* arg) {
 				td_flush();
 			}
 		}
-		while(td_running && enet_host_service(td_host, &event, 5) > 0) {
+		while(TD_RUNNING() && enet_host_service(td_host, &event, 5) > 0) {
 			switch(event.type) {
 				case ENET_EVENT_TYPE_CONNECT: {
 					/* four seats at the table: the host's own client
@@ -10997,6 +11512,10 @@ static void td_release_map(void) {
 		td_world_valid = 0;
 	}
 	td_world_w = td_world_h = td_world_d = 0;
+	/* the land index belongs to the world that just went: it is read
+	   afresh when the next world stands */
+	td_land_ready = 0;
+	td_land_modified = (size_t)-1;
 	td_core_valid = 0;
 	td_ext_smoke = 0;
 	td_ext_outfit = 0;
@@ -11010,12 +11529,12 @@ static void td_release_map(void) {
 }
 
 int td_server_running(void) {
-	return td_running;
+	return TD_RUNNING();
 }
 
 void td_server_stop(void) {
-	if(td_running) {
-		td_running = 0;
+	if(TD_RUNNING()) {
+		TD_SET_RUNNING(0);
 		pthread_join(td_thread, NULL);
 	}
 	if(td_host) {
@@ -11055,6 +11574,12 @@ void td_server_stop(void) {
 		memset(td_seat_pos, 0, sizeof(td_seat_pos));
 		memset(td_seat_ori, 0, sizeof(td_seat_ori));
 		memset(td_seat_pos_known, 0, sizeof(td_seat_pos_known));
+		/* a guest's own body closes with the world it stood in */
+		memset(td_seat_grenades, 0, sizeof(td_seat_grenades));
+		memset(td_seat_blocks, 0, sizeof(td_seat_blocks));
+		memset(td_seat_max_hp_bonus, 0, sizeof(td_seat_max_hp_bonus));
+		memset(td_seat_gun_damage_bonus, 0, sizeof(td_seat_gun_damage_bonus));
+		memset(td_seat_next_shot, 0, sizeof(td_seat_next_shot));
 		for(s = 0; s < TD_COOP_MAX; ++s) {
 			td_store_seat_resend[s] = 0.0;
 			td_store_seat_sent_zc[s] = td_store_seat_sent_wave[s] = td_store_seat_sent_phase[s] = -1;
@@ -11063,11 +11588,19 @@ void td_server_stop(void) {
 		}
 	}
 	td_respawn_at = -1.0;
+	td_reload_reply_at = -1.0;
 	/* the sentries stand down with the world they stood in */
 	memset(td_turrets, 0, sizeof(td_turrets));
+	memset(td_turret_chain_at, 0, sizeof(td_turret_chain_at));
 	td_turret_next_id = TD_TURRET_ID_FIRST;
 	td_turret_resend_next = 0.0;
 	td_turret_dirty = 0;
+	/* the healer's beat and the core's alarm close with the world */
+	td_heal_beat_at = 0.0;
+	td_core_alarm_at = 0.0;
+	/* the burst's own chain: nothing of it is owed to the next world */
+	td_boom_queue_n = 0;
+	td_boom_bursting = 0;
 	/* the balls leave with the world they rolled in, owing the wire
 	   nothing: a world that never sent a whole owes no empty word */
 	memset(td_bosses, 0, sizeof(td_bosses));
@@ -11080,7 +11613,7 @@ void td_server_stop(void) {
 int td_server_start(const char* map_path) {
 	if(!map_path || !map_path[0])
 		return 0;
-	if(td_running) {
+	if(TD_RUNNING()) {
 		/* the same map again is a no-op; another map restarts the host
 		   so the roster's pick is the one that plays */
 		if(!strcmp(td_map_path_current, map_path))
@@ -11120,6 +11653,10 @@ int td_server_start(const char* map_path) {
 			td_world_w = (int)side;
 			td_world_h = (int)side;
 			td_world_d = (int)depth;
+			/* the land index is read from this world, not from the
+			   one that stood before it */
+			td_land_ready = 0;
+			td_land_modified = (size_t)-1;
 			td_build_core();
 
 			/* the horde's own start: the columns read, the config
@@ -11141,28 +11678,48 @@ int td_server_start(const char* map_path) {
 					cfg.spawn_point_cap = td_map_spawn_n;
 				}
 				if(!td_horde_start(&cfg, td_column_loader, NULL)) {
+					/* a host without the horde is no tower defense
+					   game at all: the world would stand empty while
+					   the client waited for walkers that never came.
+					   The host does not start. */
 					log_warn("Tower Defense server: the horde could not read %s", map_path);
-				} else {
-					log_info("Tower Defense server: the horde stands, core at %d, %d", td_core_x, td_core_y);
+					libvxl_free(&td_world);
+					td_world_valid = 0;
+					free(vxl);
+					return 0;
 				}
+				log_info("Tower Defense server: the horde stands, core at %d, %d", td_core_x, td_core_y);
 			}
 
 			/* The served stream: the live world written back out -
 			   the column included, exactly what the client loads -
 			   and zlib'd. */
 			{
-				size_t write_bound = vxl_size * 4 + 1048576;
+				/* The re-encode mirrors the file the world came from, so
+				   twice that plus a megabyte is a generous bound. The
+				   encoder reports when the map does not fit instead of
+				   running past the buffer, and a bigger buffer is tried
+				   once before the host gives up. */
+				size_t write_bound = vxl_size > (SIZE_MAX - 1048576) / 2
+						? SIZE_MAX : vxl_size * 2 + 1048576;
+				size_t write_limit = 64u * 1024u * 1024u;
+				if(write_bound > write_limit)
+					write_bound = write_limit;
 				unsigned char* written = write_bound ? malloc(write_bound) : NULL;
 				size_t written_size = 0;
-				if(!written) {
-					log_warn("Tower Defense server: could not allocate the map writer");
-					libvxl_free(&td_world);
-					td_world_valid = 0;
-					free(vxl);
-					return 0;
+				bool encoded = false;
+				while(written) {
+					encoded = libvxl_write(&td_world, written, write_bound, &written_size);
+					if(encoded)
+						break;
+					free(written);
+					written = NULL;
+					if(write_bound >= write_limit)
+						break;
+					write_bound = write_limit;
+					written = malloc(write_bound);
 				}
-				libvxl_write(&td_world, written, &written_size);
-				if(!written_size) {
+				if(!written || !encoded || !written_size) {
 					log_warn("Tower Defense server: could not write the map %s back out", map_path);
 					free(written);
 					libvxl_free(&td_world);
@@ -11217,7 +11774,7 @@ int td_server_start(const char* map_path) {
 		address.port = TD_SERVER_PORT;
 		/* loopback only: the host serves this one player in this one
 		   process and never faces the network beyond the machine */
-		td_host = enet_host_create(&address, 2, 1, 0, 0);
+		td_host = enet_host_create(&address, TD_COOP_MAX, 1, 0, 0);
 		if(!td_host) {
 			/* someone else owns the port - an XRspades training host
 			   most likely - and the join that follows may still find it */
@@ -11271,6 +11828,17 @@ int td_server_start(const char* map_path) {
 	td_core_alarm_at = 0.0;
 	td_route_next = 0.0;
 	td_trail_resend_next = 0.0;
+	/* the clocks the world keeps come to nought with it: a healer's
+	   beat, a sentry's chain and a hand's reload answer are all read
+	   against the world's own time, and a stale clock would keep a
+	   new world mute for the rest of the old one's run */
+	td_heal_beat_at = 0.0;
+	memset(td_turret_chain_at, 0, sizeof(td_turret_chain_at));
+	td_reload_reply_at = -1.0;
+	/* the burst's own chain: a new world owes no burst of the old */
+	td_boom_queue_n = 0;
+	td_boom_bursting = 0;
+	memset(td_seat_next_shot, 0, sizeof(td_seat_next_shot));
 	for(int c = 0; c < TD_H_SITES; ++c) {
 		td_pack_tail[c] = -1;
 		td_trail_sent_any[c] = 0;
@@ -11280,10 +11848,10 @@ int td_server_start(const char* map_path) {
 	if(td_rng_state == 0)
 		td_rng_state = 1;
 
-	td_running = 1;
+	TD_SET_RUNNING(1);
 	if(pthread_create(&td_thread, NULL, td_server_thread, NULL) != 0) {
 		log_warn("Tower Defense server: could not start the service thread");
-		td_running = 0;
+		TD_SET_RUNNING(0);
 		enet_host_destroy(td_host);
 		td_host = NULL;
 		memset(td_seats, 0, sizeof(td_seats));

@@ -28,10 +28,15 @@
 void entitysys_create(struct entity_system* es, size_t object_size, size_t initial_size) {
 	assert(es != NULL && object_size > 0 && initial_size > 0);
 
-	es->buffer = malloc(object_size * initial_size);
+	es->buffer = NULL;
 	es->count = 0;
 	es->object_size = object_size;
-	es->length = initial_size;
+	es->length = 0;
+	if(initial_size <= SIZE_MAX / object_size) {
+		es->buffer = malloc(object_size * initial_size);
+		if(es->buffer)
+			es->length = initial_size;
+	}
 }
 
 void entitysys_destroy(struct entity_system* es) {
@@ -61,10 +66,10 @@ void entitysys_add(struct entity_system* es, void* object) {
 
 	if(es->count >= es->length) {
 		/* Realloc into a temporary: assigning the result directly loses the
-		   old block on failure and then memcpy's through NULL. The particle
-		   pool (and the other systems that share this code) add objects every
-		   frame, so this runs whenever memory is tight. */
-		size_t grown = es->length * 2;
+		   old block on failure and then memcpy's through NULL. */
+		size_t grown = es->length > 0 ? es->length * 2 : 16;
+		if(grown < es->length || grown > SIZE_MAX / es->object_size)
+			return;
 		void* buffer = realloc(es->buffer, es->object_size * grown);
 		if(!buffer)
 			return;

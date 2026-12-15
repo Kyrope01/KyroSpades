@@ -35,7 +35,7 @@ extern struct libvxl_map bench_map;
 extern int bench_shadow_enabled;
 
 double bench_now(void) {
-#if defined(CLOCK_MONOTONIC)
+#if defined(CLOCK_MONOTONIC) || defined(__linux__) || defined(__APPLE__)
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;

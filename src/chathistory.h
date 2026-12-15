@@ -34,4 +34,9 @@ int  chathistory_no_more(void);
 int  chathistory_count(void);
 const struct chathistory_line* chathistory_get(int i);
 
+/* A counter that moves whenever the history's lines change. A reader
+   that caches what it built watches this instead of walking the whole
+   history again to notice. */
+unsigned int chathistory_version(void);
+
 #endif

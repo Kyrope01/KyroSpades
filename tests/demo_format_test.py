@@ -54,7 +54,13 @@ disc = net[net.index('void network_disconnect()'):]
 disc = disc[:disc.index('int network_connect_sub')]
 assert 'demo_stop_record();' in disc, 'network_disconnect must stop the recording'
 # the server-initiated kick path clears network_connected inside network_service()
-assert 'network_map_transfer_end = 0;\n                                demo_stop_record();' in net, \
+kick = net[net.index('case ENET_EVENT_TYPE_DISCONNECT:'):]
+kick = kick[:kick.index('int network_update()')]
+assert 'network_map_transfer_end = 0;' in kick, \
+    'the kicked/server-initiated disconnect path must clear the transfer state'
+assert 'demo_stop_record();' in kick, \
+    'the kicked/server-initiated disconnect path must stop the recording'
+assert kick.index('network_map_transfer_end = 0;') < kick.index('demo_stop_record();'), \
     'the kicked/server-initiated disconnect path must stop the recording'
 
 # ── truncated tail is tolerated ─────────────────────────────────────────────

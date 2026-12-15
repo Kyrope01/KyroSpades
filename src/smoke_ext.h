@@ -196,6 +196,10 @@ void smoke_ext_boss_render(void);
    puff and a tracer per shot. Call once per physics step. */
 void smoke_ext_turrets_update(float dt);
 
+/* Forgets the turret pillars and the shells in flight: a reconnect or a
+   new map leaves the old world behind. */
+void smoke_ext_turrets_reset(void);
+
 /* Draws the standing turrets: their kv6 models standing on the pillar
    blocks, which stay visible. Call in the world render pass, after
    render_objective_models. */

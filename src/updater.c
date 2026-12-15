@@ -134,6 +134,14 @@ static void updater_mark_installed(const char* digest) {
 
 /* ── Small helpers ─────────────────────────────────────────────────────── */
 
+/* ASCII case folding. The asset names, platform keys and digests the
+   updater matches are ASCII, and every comparison in this file folds the
+   same way; the rule lives here once instead of being written out again
+   for each side of a pair. */
+static char updater_ascii_lower(char c) {
+	return (c >= 'A' && c <= 'Z') ? (char) (c - 'A' + 'a') : c;
+}
+
 static int updater_contains_ci(const char* haystack, const char* needle) {
 	if(!haystack || !needle)
 		return 0;
@@ -142,17 +150,8 @@ static int updater_contains_ci(const char* haystack, const char* needle) {
 		return 1;
 	for(const char* p = haystack; *p; p++) {
 		size_t i = 0;
-		while(i < needle_length) {
-			char a = p[i];
-			char b = needle[i];
-			if(a >= 'A' && a <= 'Z')
-				a = (char) (a - 'A' + 'a');
-			if(b >= 'A' && b <= 'Z')
-				b = (char) (b - 'A' + 'a');
-			if(a != b)
-				break;
+		while(i < needle_length && updater_ascii_lower(p[i]) == updater_ascii_lower(needle[i]))
 			i++;
-		}
 		if(i == needle_length)
 			return 1;
 	}

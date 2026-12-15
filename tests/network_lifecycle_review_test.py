@@ -16,7 +16,7 @@ void enet_host_destroy(ENetHost* x){assert(x==&h);destroyed++;} void enet_host_c
 void enet_peer_reset(ENetPeer* x){assert(x==&p);resets++;} void enet_peer_disconnect(ENetPeer* x,int a){(void)a;assert(x==&p);disconnects++;}
 int enet_host_service(ENetHost* x,ENetEvent* e,int t){(void)x;(void)t;if(!event_type)return 0;e->type=event_type;event_type=0;return 1;}
 void enet_packet_destroy(void* x){(void)x;}
-int network_connected,network_logged_in,network_map_transfer_end;
+int network_connected,network_logged_in,network_map_transfer_end,network_map_transfer;
 #define NOOP(name) void name(void){}
 NOOP(player_cancel_pending_block) NOOP(teamplay_reset_connection) NOOP(daytime_weather_reset_connection) NOOP(flashlight_ext_reset_connection) NOOP(vr_presence_ext_reset_connection)
 NOOP(pie_menu_ext_reset_connection) NOOP(smoke_ext_reset_connection) NOOP(player_outfit_ext_reset_map) NOOP(client_key_reset_connection) NOOP(lighting_flashlight_reset) NOOP(demo_stop_record)

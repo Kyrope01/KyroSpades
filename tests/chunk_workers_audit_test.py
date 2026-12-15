@@ -6,6 +6,7 @@ s=(root/'src/chunk.c').read_text()
 init=s[s.index('void chunk_init()'):s.index('\nstatic int chunk_sort')]
 shutdown=s[s.index('void chunk_deinit(void)'):s.index('\n/* Keep the camera')]
 rebuild=s[s.index('void chunk_rebuild_all()'):s.index('\nvoid chunk_block_update')]
+snapshot=s[s.index('static void chunk_render_snapshot_take('):s.index('\n}\n',s.index('static void chunk_render_snapshot_take('))+3]
 stub=r'''
 #include <pthread.h>
 #include <stdbool.h>
@@ -27,13 +28,14 @@ stub=r'''
 struct dl {int x;};
 struct chunk {bool created;int max_height;uint64_t gen;size_t x,y;struct dl display_list;};
 struct chunk chunks[64];
-struct chunk_work_packet {size_t chunk_x,chunk_y;struct chunk* chunk;uint64_t gen;bool bulk;bool textured_blocks;bool greedy_meshing;bool ambient_occlusion;};
+struct chunk_render_snapshot {bool textured_blocks;bool greedy_meshing;bool ambient_occlusion;bool world_lighting;bool separate_water;bool baked_shadows;float ao_multiplier;float sun_scale;float shadow_intensity;};
+struct chunk_work_packet {size_t chunk_x,chunk_y;struct chunk* chunk;uint64_t gen;bool bulk;struct chunk_render_snapshot snapshot;};
 struct tesselator {int unused;};
 struct chunk_result_packet {struct chunk* chunk;int max_height;struct tesselator tesselator;uint32_t* minimap_data;uint64_t gen;bool bulk;};
 struct chunk_render_call {int dummy;};
 struct channel chunk_work_queue,chunk_result_queue;
 pthread_mutex_t chunk_block_queue_lock;int chunk_block_queue,chunk_bulk_pending;uint64_t chunk_gen;
-struct {int textured_blocks,greedy_meshing,ambient_occlusion;} settings;
+struct {int textured_blocks,greedy_meshing,ambient_occlusion;float ao_multiplier,shadow_intensity;} settings;
 static struct chunk_result_packet chunk_result_stash;static bool chunk_result_deferred;
 pthread_t chunk_threads[16];int chunk_thread_count;
 struct chunk_render_call* chunk_draw_buf;int chunk_draw_buf_cap;
@@ -44,6 +46,11 @@ void glx_displaylist_destroy(struct dl*d){(void)d;}
 int ht_setup(void*a,size_t b,size_t c,int d){(void)a;(void)b;(void)c;(void)d;return 0;}
 int ht_destroy(void*a){(void)a;return 0;}
 int window_cpucores(void){return 5;}
+/* the world the mesher snapshots */
+bool lighting_world_supported(void){return false;}
+bool water_surface_enabled(void){return false;}
+bool shadow_baked_enabled(void){return false;}
+float lighting_sunlight_scale(void){return 1.0F;}
 void* chunk_generate(void*arg) {
  (void)arg;for(;;){struct chunk_work_packet w;channel_await(&chunk_work_queue,&w);if(!w.chunk)break;
  struct chunk_result_packet r={.chunk=w.chunk,.minimap_data=malloc(4)};channel_put(&chunk_result_queue,&r);}
@@ -62,7 +69,7 @@ int main(void){
 }
 '''
 with tempfile.TemporaryDirectory() as d:
- p=Path(d)/'test.c';p.write_text(stub+init+shutdown+rebuild+checks);exe=Path(d)/'test'
+ p=Path(d)/'test.c';p.write_text(stub+snapshot+init+shutdown+rebuild+checks);exe=Path(d)/'test'
  subprocess.run(['gcc','-std=gnu11','-pthread','-I'+str(root/'src'),'-I'+str(root/'tools/bench/stubs'),'-I'+str(root/'deps'),str(p),str(root/'src/channel.c'),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True,timeout=20)
 main=(root/'src/main.c').read_text();deinit=main[main.index('void deinit()'):main.index('void on_error',main.index('void deinit()'))]

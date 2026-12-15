@@ -73,22 +73,61 @@ static bool chunk_result_deferred = false;
 static pthread_t chunk_threads[CHUNK_WORKERS_MAX];
 static int chunk_thread_count = 0;
 
-/* The mesher settings a worker needs, snapshotted on the main thread when the
-   packet is enqueued. `struct RENDER_OPTIONS` is replaced wholesale by one
-   memcpy in hud.c when a setting is committed, so reading it from a worker is a
+/* The mesher's world, snapshotted on the main thread when the packet is
+   enqueued. Every input a worker reads is copied here, so a settings
+   commit midway through a mesh cannot tear the world the mesh was made
+   in. `struct RENDER_OPTIONS` is replaced wholesale by one memcpy in
+   hud.c when a setting is committed, so reading it from a worker is a
    data race: a mesher could observe a torn `textured_blocks` between
-   tesselator_create() and the dispatch, which either uploads uninitialised
-   texcoords or writes through a NULL t->texcoords. */
+   tesselator_create() and the dispatch, which either uploads
+   uninitialised texcoords or writes through a NULL t->texcoords. The
+   same tearing applies to the lighting, shadow and water state the
+   meshers bake into their vertices. */
+struct chunk_render_snapshot {
+        bool textured_blocks;
+        bool greedy_meshing;
+        bool ambient_occlusion;
+        bool world_lighting;   /* lighting_world_supported() */
+        bool separate_water;   /* water_surface_enabled() */
+        bool baked_shadows;    /* shadow_baked_enabled() */
+        float ao_multiplier;
+        float sun_scale;       /* lighting_sunlight_scale() */
+        float shadow_intensity;
+};
+
 struct chunk_work_packet {
         size_t chunk_x;
         size_t chunk_y;
         struct chunk* chunk;
         uint64_t gen;
         bool bulk;
-        bool textured_blocks;
-        bool greedy_meshing;
-        bool ambient_occlusion;
+        struct chunk_render_snapshot snapshot;
 };
+
+/* Take the snapshot of the world as it stands now. Called on the main
+   thread, where the settings are committed. */
+static void chunk_render_snapshot_take(struct chunk_render_snapshot* out) {
+        out->textured_blocks = settings.textured_blocks != 0;
+        out->greedy_meshing = settings.greedy_meshing != 0;
+        out->ambient_occlusion = settings.ambient_occlusion != 0;
+        out->world_lighting = lighting_world_supported();
+        out->separate_water = water_surface_enabled();
+        out->baked_shadows = shadow_baked_enabled();
+        out->ao_multiplier = settings.ao_multiplier;
+        out->sun_scale = lighting_sunlight_scale();
+        out->shadow_intensity = settings.shadow_intensity;
+}
+
+/* The meshers, each carrying the world it was given. */
+static void chunk_generate_greedy_snap(struct libvxl_chunk_copy* blocks, size_t start_x, size_t start_z,
+                                       struct tesselator* tess, int* max_height,
+                                       const struct chunk_render_snapshot* snap);
+static void chunk_generate_naive_snap(struct libvxl_chunk_copy* blocks, struct tesselator* tess,
+                                      int* max_height, int ao,
+                                      const struct chunk_render_snapshot* snap);
+static void chunk_generate_textured_snap(struct libvxl_chunk_copy* blocks, struct tesselator* tess,
+                                         int* max_height,
+                                         const struct chunk_render_snapshot* snap);
 
 struct chunk_result_packet {
         struct chunk* chunk;
@@ -485,18 +524,21 @@ void* chunk_generate(void* data) {
                 /* Keep flat face normals in terrain VBOs while the terrain shader
                    is active. They are generated automatically by the tesselator
                    and dropped again when the runtime setting is disabled. */
-                tesselator_create(&result.tesselator, VERTEX_INT, lighting_world_supported(), work.textured_blocks);
+                tesselator_create(&result.tesselator, VERTEX_INT, work.snapshot.world_lighting,
+                                  work.snapshot.textured_blocks);
 
                 struct libvxl_chunk_copy blocks;
                 map_copy_blocks(&blocks, work.chunk_x * CHUNK_SIZE, work.chunk_y * CHUNK_SIZE);
 
-                if(work.textured_blocks) {
-                        chunk_generate_textured(&blocks, &result.tesselator, &result.max_height);
-                } else if(work.greedy_meshing)
-                        chunk_generate_greedy(&blocks, work.chunk_x * CHUNK_SIZE, work.chunk_y * CHUNK_SIZE, &result.tesselator,
-                                                                  &result.max_height);
+                if(work.snapshot.textured_blocks) {
+                        chunk_generate_textured_snap(&blocks, &result.tesselator, &result.max_height,
+                                                     &work.snapshot);
+                } else if(work.snapshot.greedy_meshing)
+                        chunk_generate_greedy_snap(&blocks, work.chunk_x * CHUNK_SIZE, work.chunk_y * CHUNK_SIZE,
+                                                   &result.tesselator, &result.max_height, &work.snapshot);
                 else
-                        chunk_generate_naive(&blocks, &result.tesselator, &result.max_height, work.ambient_occlusion);
+                        chunk_generate_naive_snap(&blocks, &result.tesselator, &result.max_height,
+                                                  work.snapshot.ambient_occlusion, &work.snapshot);
 
                 // use the fact that libvxl orders libvxl_blocks by top-down coordinate first in its data structure
                 size_t chunk_x = work.chunk_x * CHUNK_SIZE;
@@ -558,8 +600,8 @@ static const struct glowing_block_sample* chunk_glow_at(const struct glowing_blo
    the atlas shows its own colours at full brightness. The marker is only written
    where a shader can act on it; the fixed-function path bakes vertex light and
    would only see a stray alpha. */
-static uint32_t chunk_glow_vertex_color(const struct glowing_block_sample* block, bool white) {
-        uint32_t vertex_alpha = lighting_world_supported() ? GLOWING_BLOCK_VERTEX_ALPHA : 255U;
+static uint32_t chunk_glow_vertex_color(const struct glowing_block_sample* block, bool white, bool world_lighting) {
+        uint32_t vertex_alpha = world_lighting ? GLOWING_BLOCK_VERTEX_ALPHA : 255U;
         if(white)
                 return rgba(255, 255, 255, vertex_alpha);
 
@@ -582,15 +624,16 @@ static bool chunk_glow_merge_matches(struct libvxl_chunk_copy* blocks, const str
         return libvxl_copy_chunk_get_color(blocks, x, z, map_size_y - 1 - y) == color;
 }
 
-void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, size_t start_z, struct tesselator* tess,
-                                                   int* max_height) {
+static void chunk_generate_greedy_snap(struct libvxl_chunk_copy* blocks, size_t start_x, size_t start_z, struct tesselator* tess,
+                                       int* max_height, const struct chunk_render_snapshot* snap) {
         *max_height = 0;
         /* Hide static seabed blocks only where the animated surface actually
            replaces them; dry-ground floor blocks must remain meshed.
            Match naive/AO meshes: shader-lit chunks keep raw colours, while
            fixed-function chunks bake the current sky/sunlight level. */
-        bool separate_water_surface = water_surface_enabled();
-        float baked_sunlight = lighting_world_supported() ? 1.0F : lighting_sunlight_scale();
+        bool separate_water_surface = snap->separate_water;
+        const bool world_lighting = snap->world_lighting;
+        float baked_sunlight = world_lighting ? 1.0F : snap->sun_scale;
 
         struct glowing_block_sample glows[CHUNK_GLOWING_MAX];
         int glow_count = chunk_glow_snapshot(blocks, glows);
@@ -659,7 +702,7 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                                                 for(int a = 0; a < len_y; a++)
                                                                         checked_voxels2[0][y + a + (x + b - start_x) * map_size_y] = 1;
 
-                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.875F, g * 0.875F, b * 0.875F, 255));
+                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.875F, g * 0.875F, b * 0.875F, 255));
                                                         tesselator_addi_simple(
                                                                 tess, (int16_t[]) {x, y, z, x, y + len_y, z, x + len_x, y + len_y, z, x + len_x, y, z});
                                                 }
@@ -702,7 +745,7 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                                                 for(int a = 0; a < len_y; a++)
                                                                         checked_voxels2[1][y + a + (x + b - start_x) * map_size_y] = 1;
 
-                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.625F, g * 0.625F, b * 0.625F, 255));
+                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.625F, g * 0.625F, b * 0.625F, 255));
                                                         tesselator_addi_simple(tess,
                                                                                                    (int16_t[]) {x, y, z + 1, x + len_x, y, z + 1, x + len_x, y + len_y,
                                                                                                                                 z + 1, x, y + len_y, z + 1});
@@ -774,7 +817,7 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                                                 for(int a = 0; a < len_y; a++)
                                                                         checked_voxels2[0][y + a + (z + b - start_z) * map_size_y] = 1;
 
-                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
+                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
                                                         tesselator_addi_simple(
                                                                 tess, (int16_t[]) {x, y, z, x, y, z + len_z, x, y + len_y, z + len_z, x, y + len_y, z});
                                                 }
@@ -817,7 +860,7 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                                                 for(int a = 0; a < len_y; a++)
                                                                         checked_voxels2[1][y + a + (z + b - start_z) * map_size_y] = 1;
 
-                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
+                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
                                                         tesselator_addi_simple(tess,
                                                                                                    (int16_t[]) {x + 1, y, z, x + 1, y + len_y, z, x + 1, y + len_y,
                                                                                                                                 z + len_z, x + 1, y, z + len_z});
@@ -886,7 +929,7 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                                                 for(int a = 0; a < len_x; a++)
                                                                         checked_voxels[0][(x + a - start_x) + (z + b - start_z) * CHUNK_SIZE] = 1;
 
-                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r, g, b, 255));
+                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r, g, b, 255));
                                                         tesselator_addi_simple(tess,
                                                                                                    (int16_t[]) {x, y + 1, z, x, y + 1, z + len_z, x + len_x, y + 1,
                                                                                                                                 z + len_z, x + len_x, y + 1, z});
@@ -927,7 +970,7 @@ void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, siz
                                                                 for(int a = 0; a < len_x; a++)
                                                                         checked_voxels[1][(x + a - start_x) + (z + b - start_z) * CHUNK_SIZE] = 1;
 
-                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.5F, g * 0.5F, b * 0.5F, 255));
+                                                        tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.5F, g * 0.5F, b * 0.5F, 255));
                                                         tesselator_addi_simple(
                                                                 tess, (int16_t[]) {x, y, z, x + len_x, y, z, x + len_x, y, z + len_z, x, y, z + len_z});
                                                 }
@@ -978,14 +1021,16 @@ static void chunk_add_ao_face(struct tesselator* tess, int16_t coords[12],
         }
 }
 
-void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* tess, int* max_height, int ao) {
+static void chunk_generate_naive_snap(struct libvxl_chunk_copy* blocks, struct tesselator* tess, int* max_height,
+                                      int ao, const struct chunk_render_snapshot* snap) {
         *max_height = 0;
-        bool separate_water_surface = water_surface_enabled();
+        bool separate_water_surface = snap->separate_water;
+        const bool world_lighting = snap->world_lighting;
         /* Zero is a valid user setting and means no AO darkening. The old
            fallback silently treated 0 as 1, making the slider's minimum lie. */
         struct glowing_block_sample glows[CHUNK_GLOWING_MAX];
         int glow_count = chunk_glow_snapshot(blocks, glows);
-        float ao_mult = fmaxf(settings.ao_multiplier, 0.0F);
+        float ao_mult = fmaxf(snap->ao_multiplier, 0.0F);
         float ao_curve[5];
         ao_curve[1] = powf(0.25F, ao_mult);
         ao_curve[2] = powf(0.50F, ao_mult);
@@ -996,10 +1041,10 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
            map lock while a worker is midway through a chunk. */
         /* Legacy terrain has baked vertex lighting; programmable terrain
            applies the sun percentage per frame in its shader instead. */
-        float sun = lighting_sunlight_scale();
-        float baked_sunlight = lighting_world_supported() ? 1.0F : sun;
-        bool baked_shadows = shadow_baked_enabled() && sun > 0.0F;
-        float baked_shadow_intensity = settings.shadow_intensity * sun;
+        float sun = snap->sun_scale;
+        float baked_sunlight = world_lighting ? 1.0F : sun;
+        bool baked_shadows = snap->baked_shadows && sun > 0.0F;
+        float baked_shadow_intensity = snap->shadow_intensity * sun;
 
         /* NOTE: deliberately do NOT hold map_read_lock() here. blocks is a
            local snapshot taken under the map lock earlier (map_copy_blocks),
@@ -1077,7 +1122,7 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
                 clut[4] = rgba(fr * ao_curve[4], fg * ao_curve[4], fb * ao_curve[4], 255);                                     \
                 /* A glowing block is the light: every corner goes flat and unshaded. */                                        \
                 if(glow) {                                                                                                     \
-                        uint32_t emissive = chunk_glow_vertex_color(glow, false);                                              \
+                        uint32_t emissive = chunk_glow_vertex_color(glow, false, world_lighting);                                              \
                         clut[1] = clut[2] = clut[3] = clut[4] = emissive;                                                      \
                 }                                                                                                              \
         } while(0)
@@ -1168,32 +1213,32 @@ void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* t
 #undef BUILD_CLUT
                 } else {
                         if(solid_array_isair(blocks, x, y, z - 1)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.875F, g * 0.875F, b * 0.875F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.875F, g * 0.875F, b * 0.875F, 255));
                                 tesselator_addi_cube_face(tess, CUBE_FACE_Z_N, x, y, z);
                         }
 
                         if(solid_array_isair(blocks, x, y, z + 1)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.625F, g * 0.625F, b * 0.625F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.625F, g * 0.625F, b * 0.625F, 255));
                                 tesselator_addi_cube_face(tess, CUBE_FACE_Z_P, x, y, z);
                         }
 
                         if(solid_array_isair(blocks, x - 1, y, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
                                 tesselator_addi_cube_face(tess, CUBE_FACE_X_N, x, y, z);
                         }
 
                         if(solid_array_isair(blocks, x + 1, y, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
                                 tesselator_addi_cube_face(tess, CUBE_FACE_X_P, x, y, z);
                         }
 
                         if(y == map_size_y - 1 || solid_array_isair(blocks, x, y + 1, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r, g, b, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r, g, b, 255));
                                 tesselator_addi_cube_face(tess, CUBE_FACE_Y_P, x, y, z);
                         }
 
                         if(y > 0 && solid_array_isair(blocks, x, y - 1, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.5F, g * 0.5F, b * 0.5F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.5F, g * 0.5F, b * 0.5F, 255));
                                 tesselator_addi_cube_face(tess, CUBE_FACE_Y_N, x, y, z);
                         }
                 }
@@ -1235,18 +1280,20 @@ static void emit_textured_face(struct tesselator* tess, enum tesselator_cube_fac
         }
 }
 
-void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator* tess, int* max_height) {
+static void chunk_generate_textured_snap(struct libvxl_chunk_copy* blocks, struct tesselator* tess, int* max_height,
+                                         const struct chunk_render_snapshot* snap) {
         *max_height = 0;
-        bool separate_water_surface = water_surface_enabled();
+        bool separate_water_surface = snap->separate_water;
+        const bool world_lighting = snap->world_lighting;
         struct glowing_block_sample glows[CHUNK_GLOWING_MAX];
         int glow_count = chunk_glow_snapshot(blocks, glows);
 
         /* Legacy terrain has baked vertex lighting; programmable terrain
            applies the sun percentage per frame in its shader instead. */
-        float sun = lighting_sunlight_scale();
-        float baked_sunlight = lighting_world_supported() ? 1.0F : sun;
-        bool baked_shadows = shadow_baked_enabled() && sun > 0.0F;
-        float baked_shadow_intensity = settings.shadow_intensity * sun;
+        float sun = snap->sun_scale;
+        float baked_sunlight = world_lighting ? 1.0F : sun;
+        bool baked_shadows = snap->baked_shadows && sun > 0.0F;
+        float baked_shadow_intensity = snap->shadow_intensity * sun;
 
         /* NOTE: deliberately do NOT hold map_read_lock() here. blocks is a
            local snapshot taken under the map lock earlier (map_copy_blocks),
@@ -1301,42 +1348,42 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
 
                         if(solid_array_isair(blocks, x, y, z - 1)) {
                                 int lum = (int)(255.0F * shade * 0.875F);
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true)
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true, world_lighting)
                                                         : rgba(lum, lum, lum, 255));
                                 emit_textured_face(tess, CUBE_FACE_Z_N, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(solid_array_isair(blocks, x, y, z + 1)) {
                                 int lum = (int)(255.0F * shade * 0.625F);
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true)
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true, world_lighting)
                                                         : rgba(lum, lum, lum, 255));
                                 emit_textured_face(tess, CUBE_FACE_Z_P, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(solid_array_isair(blocks, x - 1, y, z)) {
                                 int lum = (int)(255.0F * shade * 0.75F);
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true)
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true, world_lighting)
                                                         : rgba(lum, lum, lum, 255));
                                 emit_textured_face(tess, CUBE_FACE_X_N, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(solid_array_isair(blocks, x + 1, y, z)) {
                                 int lum = (int)(255.0F * shade * 0.75F);
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true)
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true, world_lighting)
                                                         : rgba(lum, lum, lum, 255));
                                 emit_textured_face(tess, CUBE_FACE_X_P, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(y == map_size_y - 1 || solid_array_isair(blocks, x, y + 1, z)) {
                                 int lum = (int)(255.0F * shade * 1.0F);
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true)
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true, world_lighting)
                                                         : rgba(lum, lum, lum, 255));
                                 emit_textured_face(tess, CUBE_FACE_Y_P, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(y > 0 && solid_array_isair(blocks, x, y - 1, z)) {
                                 int lum = (int)(255.0F * shade * 0.5F);
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true)
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, true, world_lighting)
                                                         : rgba(lum, lum, lum, 255));
                                 emit_textured_face(tess, CUBE_FACE_Y_N, x, y, z, u0, v0, u1, v1);
                         }
@@ -1355,32 +1402,32 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
                         float v1 = (tile_y + 1) / 8.0f;
 
                         if(solid_array_isair(blocks, x, y, z - 1)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.875F, g * 0.875F, b * 0.875F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.875F, g * 0.875F, b * 0.875F, 255));
                                 emit_textured_face(tess, CUBE_FACE_Z_N, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(solid_array_isair(blocks, x, y, z + 1)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.625F, g * 0.625F, b * 0.625F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.625F, g * 0.625F, b * 0.625F, 255));
                                 emit_textured_face(tess, CUBE_FACE_Z_P, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(solid_array_isair(blocks, x - 1, y, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
                                 emit_textured_face(tess, CUBE_FACE_X_N, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(solid_array_isair(blocks, x + 1, y, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.75F, g * 0.75F, b * 0.75F, 255));
                                 emit_textured_face(tess, CUBE_FACE_X_P, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(y == map_size_y - 1 || solid_array_isair(blocks, x, y + 1, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r, g, b, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r, g, b, 255));
                                 emit_textured_face(tess, CUBE_FACE_Y_P, x, y, z, u0, v0, u1, v1);
                         }
 
                         if(y > 0 && solid_array_isair(blocks, x, y - 1, z)) {
-                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false) : rgba(r * 0.5F, g * 0.5F, b * 0.5F, 255));
+                                tesselator_set_color(tess, glow ? chunk_glow_vertex_color(glow, false, world_lighting) : rgba(r * 0.5F, g * 0.5F, b * 0.5F, 255));
                                 emit_textured_face(tess, CUBE_FACE_Y_N, x, y, z, u0, v0, u1, v1);
                         }
                 }
@@ -1389,10 +1436,37 @@ void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator
         (*max_height)++;
 }
 
+/* The public meshers: they take the world as it stands now and hand it
+   to the snapshot-carrying workers of the same name. */
+void chunk_generate_greedy(struct libvxl_chunk_copy* blocks, size_t start_x, size_t start_z, struct tesselator* tess,
+                           int* max_height) {
+        struct chunk_render_snapshot snap;
+        chunk_render_snapshot_take(&snap);
+        chunk_generate_greedy_snap(blocks, start_x, start_z, tess, max_height, &snap);
+}
+
+void chunk_generate_naive(struct libvxl_chunk_copy* blocks, struct tesselator* tess, int* max_height, int ao) {
+        struct chunk_render_snapshot snap;
+        chunk_render_snapshot_take(&snap);
+        chunk_generate_naive_snap(blocks, tess, max_height, ao, &snap);
+}
+
+void chunk_generate_textured(struct libvxl_chunk_copy* blocks, struct tesselator* tess, int* max_height) {
+        struct chunk_render_snapshot snap;
+        chunk_render_snapshot_take(&snap);
+        chunk_generate_textured_snap(blocks, tess, max_height, &snap);
+}
+
 /* A result the frame budget could not spend is stashed for the next
    frame, never dropped on the floor: a dropped result is a lost
    rebuild and a leaked tesselator. */
 void chunk_update_all() {
+        /* The cost estimate per quad, carried across frames. The estimate
+           that deferred a chunk in one frame must still speak for it in the
+           next: a frame's own estimate starts at nothing, so without this
+           the very chunk that was too expensive to upload would be uploaded
+           unbudgeted as the first upload of the new frame. */
+        static float chunk_ms_per_quad = 0.0F;
         float budget = (chunk_bulk_pending > 0) ? 0.050F : 0.006F;
 
         struct chunk_result_packet result;
@@ -1402,7 +1476,6 @@ void chunk_update_all() {
         bool minimap_bound = false;
         /* Running estimate of upload cost per quad, used to defer a chunk that
            would blow the remaining budget before we spend time processing it. */
-        float ms_per_quad = 0.0F;
         int quads_processed = 0;
         float elapsed = 0.0F;
 
@@ -1418,10 +1491,18 @@ void chunk_update_all() {
                    defer it rather than stalling the frame. The same estimate
                    covers the stash: a chunk that was too big for one frame
                    would otherwise be uploaded unbudgeted on the next one. */
-                if(ms_per_quad > 0.0F) {
-                        float remaining = budget - elapsed;
-                        float est_seconds = result.tesselator.quad_count * ms_per_quad * 0.001F;
-                        if(est_seconds > remaining) {
+                {
+                        const float remaining = budget - elapsed;
+                        /* A result that cannot be priced is charged the whole
+                           budget: an upload of unknown cost is assumed to be
+                           the whole of what the frame has. */
+                        const float est_seconds = (chunk_ms_per_quad > 0.0F)
+                                                  ? result.tesselator.quad_count * chunk_ms_per_quad * 0.001F
+                                                  : budget;
+                        /* Nothing has been spent yet this frame, so the result
+                           goes first and is charged: it waits for a later
+                           frame only if there is a later frame to wait in. */
+                        if(elapsed > 0.0F && est_seconds > remaining) {
                                 chunk_result_stash = result;
                                 chunk_result_deferred = true;
                                 break;
@@ -1458,8 +1539,15 @@ void chunk_update_all() {
                 float chunk_ms = window_time() - chunk_start;
                 elapsed += chunk_ms;
                 quads_processed += result.tesselator.quad_count;
-                if(quads_processed > 0)
-                        ms_per_quad = elapsed * 1000.0F / (float)quads_processed;
+                if(quads_processed > 0) {
+                        /* The frame's own estimate is blended into the carried
+                           one, so the next frame starts with what this one
+                           learned rather than with nothing. */
+                        const float frame_estimate = elapsed * 1000.0F / (float)quads_processed;
+                        chunk_ms_per_quad = (chunk_ms_per_quad > 0.0F)
+                                            ? (chunk_ms_per_quad * 0.75F + frame_estimate * 0.25F)
+                                            : frame_estimate;
+                }
 
                 tesselator_free(&result.tesselator);
                 free(result.minimap_data);
@@ -1496,10 +1584,8 @@ void chunk_rebuild_all() {
                                 struct chunk_work_packet work = {
                                         .chunk = c, .chunk_x = c->x, .chunk_y = c->y,
                                         .gen = chunk_gen, .bulk = true,
-                                        .textured_blocks = settings.textured_blocks != 0,
-                                        .greedy_meshing = settings.greedy_meshing != 0,
-                                        .ambient_occlusion = settings.ambient_occlusion != 0,
                                 };
+                                chunk_render_snapshot_take(&work.snapshot);
                                 channel_put(&chunk_work_queue, &work);
                         }
                 }
@@ -1555,9 +1641,7 @@ void chunk_queue_blocks() {
         for(int k = 0; k < count; k++) {
                 pending[k].gen = chunk_gen;
                 pending[k].bulk = false;
-                pending[k].textured_blocks = settings.textured_blocks != 0;
-                pending[k].greedy_meshing = settings.greedy_meshing != 0;
-                pending[k].ambient_occlusion = settings.ambient_occlusion != 0;
+                chunk_render_snapshot_take(&pending[k].snapshot);
                 channel_put(&chunk_work_queue, &pending[k]);
         }
 }

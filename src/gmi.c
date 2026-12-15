@@ -10,12 +10,17 @@ enum gmi_mode gmi_mode = GMI_MODE_UNDETECTED;
 unsigned int gmi_tdm_kills[] = {0, 0};
 
 void gmi_mode_detect_message(char* message) {
-	char* lower = malloc(sizeof(char) * strlen(message) + 1);
-	for(unsigned int i = 0; *(message + i) != '\0'; i++) {
-		lower[i] = tolower(message[i]);
+	if(!message)
+		return;
+	size_t length = strlen(message);
+	char* lower = malloc(length + 1);
+	if(!lower)
+		return;
+	for(size_t i = 0; i < length; i++) {
+		lower[i] = (char)tolower((unsigned char)message[i]);
 	}
 
-	lower[strlen(message)] = '\0';
+	lower[length] = '\0';
 
 	char* ptr;
 	if((ptr = strstr(lower, "game mode: ")) != NULL) {
@@ -24,7 +29,6 @@ void gmi_mode_detect_message(char* message) {
 		ptr += 10;
 	} else {
 		goto end;
-		return;
 	}
 
 	if(!strcmp(ptr, "arena") || !strcmp(ptr, "arena by yourself")) { gmi_mode = GMI_MODE_ARENA; }

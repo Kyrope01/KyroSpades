@@ -71,6 +71,11 @@ struct libvxl_map {
 	struct libvxl_chunk* chunks;
 	size_t* geometry;
 	size_t streamed;
+	//! How many times the map's own shape has changed since it was
+	//! created. A reader that keeps a copy of the map's shape watches
+	//! this to know when its copy went stale, instead of walking the
+	//! map again to find out.
+	size_t modified;
 };
 
 struct libvxl_stream {
@@ -163,8 +168,10 @@ size_t libvxl_writefile(struct libvxl_map* map, const char* name);
 //! @brief Compress the map back to vxl format and save it in *out*, the total byte size will be written to *size*
 //! @param map Map to compress
 //! @param out pointer to memory where the vxl will be stored
+//! @param cap maximum number of bytes *out* can hold
 //! @param size pointer to an int, total byte size
-void libvxl_write(struct libvxl_map* map, void* out, size_t* size);
+//! @returns true when the whole map fitted into *out*
+bool libvxl_write(struct libvxl_map* map, void* out, size_t cap, size_t* size);
 
 //! @brief Tells if a block is solid at location [x,y,z]
 //! @param map Map to use
@@ -266,5 +273,22 @@ size_t libvxl_stream_read(struct libvxl_stream* stream, void* out);
 //! @param y y-coordinate of block
 //! @param z z-coordinate of block
 bool libvxl_map_isinside(struct libvxl_map* map, int x, int y, int z);
+
+//! @brief Writes the columns that stand solid on one layer into a bitmap
+//!
+//! One bit per column of a `grid_w` by `grid_h` grid, row-major: the bit
+//! of column (x, y) is bit (x % 64) of the word (x / 64 + y * words_per_row).
+//! A grid column outside the map's own bounds wraps around it, the same
+//! way the single-column path does.
+//! @param map Map to use
+//! @param z layer to look at
+//! @param out bitmap to fill
+//! @param grid_w columns in the grid
+//! @param grid_h rows in the grid
+//! @param words_per_row words each row of the grid takes
+//! @returns true when the layer was read
+bool libvxl_map_fill_solid_columns(struct libvxl_map* map, int z, uint64_t* out,
+									size_t grid_w, size_t grid_h,
+									size_t words_per_row);
 
 #endif

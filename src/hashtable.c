@@ -13,8 +13,10 @@ int ht_setup(HashTable* table,
 						 size_t key_size,
 						 size_t value_size,
 						 size_t capacity) {
-	assert(table != NULL);
-
+	/* The runtime check is the one that counts: an assert vanishes in
+	   a release build, and the two idioms fighting each other meant a
+	   null table aborted in a debug build instead of reporting the
+	   error. */
 	if (table == NULL) return HT_ERROR;
 
 	if (capacity < HT_MINIMUM_CAPACITY) {
@@ -57,6 +59,9 @@ int ht_copy(HashTable* first, HashTable* second) {
 	for (chain = 0; chain < second->capacity; ++chain) {
 		for (node = second->nodes[chain]; node; node = node->next) {
 			if (_ht_push_front(first, chain, node->key, node->value) == HT_ERROR) {
+				ht_destroy(first);
+				first->nodes = NULL;
+				first->capacity = first->size = 0;
 				return HT_ERROR;
 			}
 		}
@@ -88,6 +93,8 @@ int ht_swap(HashTable* first, HashTable* second) {
 	_ht_int_swap(&first->key_size, &second->key_size);
 	_ht_int_swap(&first->value_size, &second->value_size);
 	_ht_int_swap(&first->size, &second->size);
+	_ht_int_swap(&first->capacity, &second->capacity);
+	_ht_int_swap(&first->threshold, &second->threshold);
 	_ht_pointer_swap((void**)&first->hash, (void**)&second->hash);
 	_ht_pointer_swap((void**)&first->compare, (void**)&second->compare);
 	_ht_pointer_swap((void**)&first->nodes, (void**)&second->nodes);
@@ -172,9 +179,6 @@ void* ht_lookup(HashTable* table, void* key) {
 	HTNode* node;
 	size_t index;
 
-	assert(table != NULL);
-	assert(key != NULL);
-
 	if (table == NULL) return NULL;
 	if (key == NULL) return NULL;
 
@@ -191,9 +195,6 @@ void* ht_lookup(HashTable* table, void* key) {
 const void* ht_const_lookup(const HashTable* table, void* key) {
 	const HTNode* node;
 	size_t index;
-
-	assert(table != NULL);
-	assert(key != NULL);
 
 	if (table == NULL) return NULL;
 	if (key == NULL) return NULL;
@@ -212,9 +213,6 @@ int ht_erase(HashTable* table, void* key) {
 	HTNode* node;
 	HTNode* previous;
 	size_t index;
-
-	assert(table != NULL);
-	assert(key != NULL);
 
 	if (table == NULL) return HT_ERROR;
 	if (key == NULL) return HT_ERROR;
@@ -247,9 +245,10 @@ int ht_erase(HashTable* table, void* key) {
 }
 
 int ht_clear(HashTable* table) {
-	assert(table != NULL);
-	assert(table->nodes != NULL);
-
+	/* The runtime check is the one that counts: an assert vanishes in
+	   a release build, and the two idioms fighting each other meant a
+	   null table aborted in a debug build instead of reporting the
+	   error. */
 	if (table == NULL) return HT_ERROR;
 	if (table->nodes == NULL) return HT_ERROR;
 
@@ -261,7 +260,6 @@ int ht_clear(HashTable* table) {
 }
 
 int ht_is_empty(HashTable* table) {
-	assert(table != NULL);
 	if (table == NULL) return HT_ERROR;
 	return table->size == 0;
 }
@@ -352,9 +350,12 @@ _ht_create_node(HashTable* table, void* key, void* value, HTNode* next) {
 		return NULL;
 	}
 	if ((node->key = malloc(table->key_size)) == NULL) {
+		free(node);
 		return NULL;
 	}
 	if ((node->value = malloc(table->value_size)) == NULL) {
+		free(node->key);
+		free(node);
 		return NULL;
 	}
 
@@ -410,6 +411,9 @@ int _ht_resize(HashTable* table, size_t new_capacity) {
 	old = table->nodes;
 	old_capacity = table->capacity;
 	if (_ht_allocate(table, new_capacity) == HT_ERROR) {
+		table->nodes = old;
+		table->capacity = old_capacity;
+		table->threshold = old_capacity * HT_LOAD_FACTOR;
 		return HT_ERROR;
 	}
 

@@ -20,6 +20,9 @@ struct hist_state {
 
 static struct hist_state public_state;
 static pthread_mutex_t public_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Bumped whenever the public buffer changes, so a reader that caches
+   what it built does not have to walk the whole history to notice. */
+static unsigned int public_version = 0;
 static int loading_flag   = 0;
 static int no_more_flag   = 0;
 static int next_day_offset = 0;          /* days back from today for next scan */
@@ -75,9 +78,10 @@ void chathistory_reset(void) {
 	pthread_mutex_lock(&public_lock);
 	hist_state_clear(&public_state);
 	hist_state_clear(&worker_result);
+	public_version++;
 	loading_flag = 0;
 	no_more_flag = 0;
-	worker_done = 0;
+	__atomic_store_n(&worker_done, 0, __ATOMIC_RELEASE);
 	worker_no_more = 0;
 	next_day_offset = 0;
 	target_ip[0] = 0;
@@ -85,19 +89,55 @@ void chathistory_reset(void) {
 	pthread_mutex_unlock(&public_lock);
 }
 
-int chathistory_loading(void) { return loading_flag; }
-int chathistory_no_more(void) { return no_more_flag; }
-int chathistory_count(void)   { return public_state.count; }
+int chathistory_loading(void) {
+	pthread_mutex_lock(&public_lock);
+	int v = loading_flag;
+	pthread_mutex_unlock(&public_lock);
+	return v;
+}
 
+int chathistory_no_more(void) {
+	pthread_mutex_lock(&public_lock);
+	int v = no_more_flag;
+	pthread_mutex_unlock(&public_lock);
+	return v;
+}
+
+int chathistory_count(void) {
+	pthread_mutex_lock(&public_lock);
+	int v = public_state.count;
+	pthread_mutex_unlock(&public_lock);
+	return v;
+}
+
+/* The history's own clock: it moves whenever the buffer the reader
+   walks changes. A reader that caches what it built watches this
+   instead of walking the whole history again to notice. */
+unsigned int chathistory_version(void) {
+	pthread_mutex_lock(&public_lock);
+	unsigned int v = public_version;
+	pthread_mutex_unlock(&public_lock);
+	return v;
+}
+
+/* The line stays where it is until the next poll or reset moves the
+   buffer, and both of those run on the thread that reads it. */
 const struct chathistory_line* chathistory_get(int i) {
-	if(i < 0 || i >= public_state.count) return NULL;
-	return &public_state.lines[i];
+	pthread_mutex_lock(&public_lock);
+	const struct chathistory_line* line =
+		(i < 0 || i >= public_state.count) ? NULL : &public_state.lines[i];
+	pthread_mutex_unlock(&public_lock);
+	return line;
 }
 
 /* Build "logs/MM-DD-YYYY.log" path for today minus `days_back`. */
 static void build_log_path(int days_back, char* out, size_t out_size) {
 	time_t t = time(NULL) - (time_t)days_back * 86400;
-	struct tm* tm = localtime(&t);
+	struct tm tm_buf;
+	/* localtime() hands out a pointer into a shared buffer, which the
+	   worker thread and the main thread would race over. The reentrant
+	   form keeps the result in the caller's own storage. */
+	struct tm* tm = localtime_r(&t, &tm_buf);
 	/* An unrepresentable time_t leaves tm NULL and leaves out untouched, so
 	   the caller sees an empty path rather than reading garbage. */
 	if(!tm) {
@@ -285,7 +325,7 @@ static void* worker_main(void* arg) {
 }
 
 int chathistory_request_load(void) {
-	if(loading_flag || no_more_flag) return 0;
+	if(chathistory_loading() || chathistory_no_more()) return 0;
 	if(!network_connected) return 0;
 	if(!network_current_ip[0] || network_current_port == 0) return 0;
 
@@ -295,17 +335,18 @@ int chathistory_request_load(void) {
 		target_ip[sizeof(target_ip) - 1] = 0;
 		target_port = network_current_port;
 	}
-	pthread_mutex_unlock(&public_lock);
-
 	hist_state_clear(&worker_result);
-	worker_done = 0;
+	__atomic_store_n(&worker_done, 0, __ATOMIC_RELEASE);
 	worker_no_more = 0;
 	worker_advance = next_day_offset;
 	loading_flag = 1;
+	pthread_mutex_unlock(&public_lock);
 
 	if(pthread_create(&worker_thread, NULL, worker_main, NULL) != 0) {
 		log_error("chathistory: pthread_create failed");
+		pthread_mutex_lock(&public_lock);
 		loading_flag = 0;
+		pthread_mutex_unlock(&public_lock);
 		return 0;
 	}
 	worker_running = 1;
@@ -321,9 +362,10 @@ void chathistory_poll(void) {
 	pthread_mutex_lock(&public_lock);
 	hist_state_prepend(&public_state, &worker_result);
 	hist_state_clear(&worker_result);
+	public_version++;
 	next_day_offset = worker_advance;
 	if(worker_no_more) no_more_flag = 1;
 	loading_flag = 0;
-	worker_done = 0;
+	__atomic_store_n(&worker_done, 0, __ATOMIC_RELEASE);
 	pthread_mutex_unlock(&public_lock);
 }

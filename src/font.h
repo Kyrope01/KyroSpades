@@ -31,6 +31,10 @@ void font_init(void);
 void font_reset(void);
 float font_length(float h, char* text);
 void font_render(float x, float y, float h, char* text);
+/* The text with a black outline drawn around it: the glyphs are placed
+   once and the outline is the same quads moved by a pixel, so an
+   outlined string costs two draws instead of five. */
+void font_render_outlined(float x, float y, float h, char* text, float a);
 void font_render_shadow(float x, float y, float h, char* text, float a);
 void font_centered(float x, float y, float h, char* text);
 void font_centered_shadow(float x, float y, float h, char* text, float a);

@@ -292,6 +292,7 @@ exe = work / 'harness.bin'
 subprocess.run(
     ['gcc', '-std=gnu99', '-O1', '-Wall', '-o', str(exe),
      str(harness_path),
+     str(root / 'src' / 'log.c'),
      '-I' + str(root / 'src'),
      '-I' + str(root / 'deps' / 'mbedtls' / 'include'),
      '-L' + str(root / 'build' / 'src' / 'mbedtls' / 'library'),

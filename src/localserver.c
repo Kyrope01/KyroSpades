@@ -168,7 +168,7 @@ bool localserver_start(const struct localserver_options* options) {
 	snprintf(ls_code, sizeof ls_code, "%s", keep);
 	ls_state = LOCALSERVER_STOPPED;
 	ls_error[0] = 0;
-	if(!options->friends)
+	if(!options || !options->friends)
 		ls_code[0] = 0;
 	if(!ls_find()) {
 		ls_fail("The ngspades server is not installed next to the game");
@@ -196,9 +196,11 @@ bool localserver_start(const struct localserver_options* options) {
 		bots = 16;
 	bool friends = options && options->friends;
 
-	char port_s[16], bots_s[16], data_s[1100];
+	char port_s[16], bots1_s[16], bots2_s[16], data_s[1100];
 	snprintf(port_s, sizeof port_s, "%d", ls_port);
-	snprintf(bots_s, sizeof bots_s, "%d", bots);
+	/* The child server's --team-bots takes one count per team. */
+	snprintf(bots1_s, sizeof bots1_s, "%d", bots);
+	snprintf(bots2_s, sizeof bots2_s, "%d", bots);
 	char cwd[1024];
 	if(!getcwd(cwd, sizeof cwd))
 		cwd[0] = 0;
@@ -219,14 +221,14 @@ bool localserver_start(const struct localserver_options* options) {
 	argv[n++] = "--gamemode";
 	argv[n++] = mode;
 	argv[n++] = "--team-bots";
-	argv[n++] = bots_s;
-	argv[n++] = bots_s;
+	argv[n++] = bots1_s;
+	argv[n++] = bots2_s;
 	if(friends) {
 		localserver_next_code(); /* the one the setup screen showed, else a new one */
 		argv[n++] = "--join-code";
 		argv[n++] = ls_code;
 	}
-	if(options->map && options->map[0]) {
+	if(options && options->map && options->map[0]) {
 		argv[n++] = "--map";
 		argv[n++] = (char*)options->map;
 	}
@@ -257,7 +259,7 @@ bool localserver_start(const struct localserver_options* options) {
 			dup2(nul, 0);
 			close(nul);
 		}
-		if(friends && options->password && *options->password)
+		if(friends && options && options->password && *options->password)
 			setenv("SP_JOIN_PASSWORD", options->password, 1);
 		else
 			unsetenv("SP_JOIN_PASSWORD");

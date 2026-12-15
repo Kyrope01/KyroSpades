@@ -24,6 +24,7 @@
 #include "shadow.h"
 #include "tesselator.h"
 #include "hashtable.h"
+#include "glowing_blocks.h"
 
 /* ── Map ────────────────────────────────────────────────────────────────── */
 
@@ -170,7 +171,49 @@ bool ht_iterate(HashTable* ht, void* user, bool (*callback)(void* key, void* val
         (void)ht; (void)user; (void)callback;
         return false;
 }
+/* The same, for the removing form: chunk_queue_blocks() is the only caller
+   and the benchmark never calls it. */
+void ht_iterate_remove(HashTable* ht, void* user, bool (*callback)(void* key, void* value, void* user)) {
+        (void)ht; (void)user; (void)callback;
+}
 int texture_blocks_custom_tile(uint32_t color) { (void)color; return 0; }
+
+/* ── Glowing blocks ─────────────────────────────────────────────────────── */
+
+/* The colour a glowing block emits, normalised so its brightest channel is
+   1.0. This is the real rule, copied from glowing_blocks.c: the bench
+   measures the mesher's use of it, so a stub that returned a different
+   colour would still time the same work but would not be the same work.
+   The registry itself is empty in the bench - no blocks are placed - so
+   the snapshot is always empty. */
+void glowing_blocks_light_color(uint32_t color, float rgb[3], float* peak_out) {
+        float r = (float)(color & 0xFFU) / 255.0F;
+        float g = (float)((color >> 8) & 0xFFU) / 255.0F;
+        float b = (float)((color >> 16) & 0xFFU) / 255.0F;
+        float peak = fmaxf(r, fmaxf(g, b));
+        if(peak < 1.0F / 255.0F) {
+                rgb[0] = 0.75F;
+                rgb[1] = 0.85F;
+                rgb[2] = 1.0F;
+                peak = 0.0F;
+        } else {
+                rgb[0] = r / peak;
+                rgb[1] = g / peak;
+                rgb[2] = b / peak;
+        }
+        if(peak_out)
+                *peak_out = peak;
+}
+
+/* The bench never places a glowing block, so the registry is empty and the
+   snapshot is always empty. */
+int glowing_blocks_collect(int min_x, int min_y, int min_z, int max_x, int max_y, int max_z,
+                           struct glowing_block_sample* out, int capacity) {
+        (void)min_x; (void)min_y; (void)min_z;
+        (void)max_x; (void)max_y; (void)max_z;
+        (void)out; (void)capacity;
+        return 0;
+}
 
 bool lighting_supported(void) { return false; }
 bool lighting_world_supported(void) { return false; }
