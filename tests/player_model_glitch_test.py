@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory() as d:
     print('  ' + out.stdout.strip())
 
 # ------------------------------------------------------- 3. loading screen ---
-common = hud[hud.index('static inline void hud_common_render('):]
+common = hud[hud.index('static inline void hud_common_render_ex('):]
 common = common[:common.index('\n}\n')]
 
 assert re.search(r'if\(network_connected\)\s*\{', common), (
@@ -213,6 +213,9 @@ assert 'network_connected && !network_map_transfer' not in common, (
     "the map-transfer condition made the loading screen wear the menu background"
 )
 # The menu background image must still be reachable for the real menus.
-assert 'texture_ui_bg' in common, "the menu screens still need their background image"
+assert 'hud_menu_backdrop();' in common, "the menu screens still need their background image"
+menu_bg = hud[hud.index('static inline void hud_menu_backdrop(void) {'):]
+menu_bg = menu_bg[:menu_bg.index('\n}\n')]
+assert 'texture_ui_bg' in menu_bg, "the menu background image is the current wallpaper"
 
 print('Player model glitch regression checks passed')

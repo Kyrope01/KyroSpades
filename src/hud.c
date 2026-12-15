@@ -1142,46 +1142,68 @@ static int hud_ingame_onscreencontrol(int index, char* str, int activate) {
         return 0;
 }
 
-/* The in-game backdrop: one flat wash of the accent colour over the whole
-   window. The map-loading screen wears this too - it is in-game as well -
-   and it must NEVER wear the menu background image below (the random
-   picture from png/bg that the server list wears), or the map load looks
-   like the server list is still up behind it.
-
-   REMARK - THE LOADING SCREEN'S BACKDROP (read this before changing it):
-   The loading screen draws this wash ITSELF, right after the menu
-   backdrop, in hud_ingame_render()'s loading branch - see the REMARK
-   there. It used to take the wash from here instead, behind a
-   `network_connected` test, and a map transfer that raced a disconnect
-   put the server list's picture back behind the loading bar. Keep both
-   halves: this wash for the in-game HUD, and the wash in the loading
-   screen for the loading screen. DO NOT make the loading screen's wash
-   conditional on the connection state, and DO NOT let the loading screen
-   fall through to texture_ui_bg. */
+/* The in-game menu backdrop: one flat wash of the accent colour over the
+   whole window. This is for the in-game MENUS (the pause menu, the colour
+   picker, ...), NOT for the map-loading screen: the loading screen wears the
+   current wallpaper, like the other screens do. */
 static inline void hud_ingame_backdrop(void) {
         mu_Color color = mu_accent_color(0.15F, 1.F);
         glColor3ub(color.r, color.g, color.b);
         texture_draw_empty(0, settings.window_height, settings.window_width, settings.window_height);
 }
 
-static inline void hud_common_render(mu_Context* ctx) {
+/* The current wallpaper: the picture every screen wears. It is picked once at
+   startup from png/bg (texture_get_random_bg()), so a wallpaper the user
+   dropped into png/bg is the one that is shown here. */
+static inline void hud_menu_backdrop(void) {
+        glColor3f(0.5F, 0.5F, 0.5F);
+        texture_draw(&texture_ui_bg,
+                0.0F,
+                settings.window_height,
+                settings.window_width,
+                settings.window_height);
+}
+
+/* REMARK - THE LOADING SCREEN'S BACKDROP (read this before changing it):
+   The map-loading screen wears the CURRENT WALLPAPER - the same picture the
+   menu wears (hud_menu_backdrop() above: the image picked from png/bg at
+   startup, which is the user's own wallpaper when they supplied one). The
+   game supports custom wallpapers (see README, "Dynamic Wallpapers"), so
+   this MUST NOT be replaced by a flat black or a fixed grey wash: a
+   plain-black custom wallpaper has to stay plain black, and a colourful one
+   has to be the colour the user chose.
+
+   It is drawn HERE, unconditionally, and not borrowed from
+   hud_common_render() behind a `network_connected` test. That test made the
+   loading screen show one background while connected and another while not,
+   so a map transfer that raced a disconnect (or a join cancelled with
+   Escape) changed the backdrop under the loading bar.
+
+   DO NOT make it conditional on the connection state, DO NOT replace the
+   wallpaper with a flat colour, and DO NOT let the loading screen fall
+   through to the in-game accent wash. */
+static inline void hud_loading_backdrop(void) {
+        hud_menu_backdrop();
+}
+
+/* Everything the common render draws that is not a backdrop. The backdrop
+   itself is optional: the map-loading screen draws its own wallpaper first
+   and then asks for the rest, so the wallpaper is not drawn twice and the
+   update popup still ends up on top of it. */
+static inline void hud_common_render_ex(mu_Context* ctx, int draw_backdrop) {
         /* RGB accents animate continuously, so refresh retained microui colors
            every frame rather than only when switching menus. */
         hud_refresh_accent_style(ctx);
 
         // Ingame menu
         if(network_connected) {
-                hud_ingame_backdrop();
+                if(draw_backdrop)
+                        hud_ingame_backdrop();
                 return;
         }
 
-        glColor3f(0.5F, 0.5F, 0.5F);
-        texture_draw(&texture_ui_bg,
-                0.0F,
-                settings.window_height,
-                settings.window_width,
-                settings.window_height
-        );
+        if(draw_backdrop)
+                hud_menu_backdrop();
 
 #ifdef JENKINS_BUILD
         if(show_update_popup && mu_begin_window_ex(ctx, "New KyroSpades version available", mu_rect(0, 0, 350, 155),
@@ -1208,6 +1230,11 @@ static inline void hud_common_render(mu_Context* ctx) {
                 mu_end_window(ctx);
         }
 #endif
+}
+
+/* The normal entry point: backdrop and all. */
+static inline void hud_common_render(mu_Context* ctx) {
+        hud_common_render_ex(ctx, 1);
 }
 
 static inline void hud_texture_draw(struct texture* t, float x, float y, float w, float h) {
@@ -2748,24 +2775,20 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         }
 
         if(network_map_transfer || daytime_weather_awaiting_sky()) {
+                /* REMARK - THE LOADING SCREEN'S BACKDROP (read before
+                   changing it):
+                   The wallpaper is drawn HERE, first and ALWAYS, so the
+                   loading bar sits on the picture the user actually chose
+                   (a custom wallpaper in png/bg included) instead of a grey
+                   accent wash or a black plate. DO NOT take it from
+                   hud_common_render() behind a connection test, DO NOT
+                   replace it with a flat colour, and DO NOT let the in-game
+                   accent wash cover it. See hud_loading_backdrop(). */
+                hud_loading_backdrop();
                 if(ctx)
-                        hud_common_render(ctx);
-                /* REMARK - THE LOADING SCREEN'S OWN BACKDROP (read this
-                   before changing it):
-                   The wash below is the loading screen's OWN, it is drawn
-                   after the menu backdrop, and it is drawn ALWAYS. The
-                   loading screen is in-game as well, so it wears the
-                   in-game wash and never the menu background image - the
-                   random picture from png/bg that the server list wears.
-                   It used to take the wash from hud_common_render() behind
-                   a `network_connected` test, so a map transfer that raced
-                   a disconnect (or a join that was cancelled with Escape)
-                   put the server list's picture back behind the loading
-                   bar, and the map load looked like the server list was
-                   still up behind it. DO NOT make this conditional, DO NOT
-                   drop it, and DO NOT let the loading screen fall through
-                   to the menu background image. */
-                hud_ingame_backdrop();
+                        /* No second backdrop: the wallpaper is already on
+                           screen, but the update popup still goes on top. */
+                        hud_common_render_ex(ctx, 0);
                 glColor3ub(255, 255, 255);
 
                 texture_draw(&texture_splash_icon,

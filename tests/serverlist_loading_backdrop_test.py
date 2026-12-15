@@ -66,7 +66,7 @@ def strip_comments(text):
 
 # ------------------------------------------------- 1. the loading backdrop ---
 common = section(hud, 'static inline void hud_ingame_backdrop(void) {',
-                 '\nstatic inline void hud_common_render(')
+                 '\n}\n')
 assert 'texture_draw_empty(0, settings.window_height, settings.window_width, settings.window_height)' in common, (
     "the in-game backdrop must cover the whole window"
 )
@@ -74,7 +74,35 @@ assert 'texture_ui_bg' not in common, (
     "the in-game backdrop must never be the menu background image"
 )
 
-common_render = section(hud, 'static inline void hud_common_render(mu_Context* ctx) {',
+# The wallpaper the menu wears: the image picked from png/bg at startup, so
+# a custom wallpaper the user dropped in is the one that is shown.
+menu_bg = section(hud, 'static inline void hud_menu_backdrop(void) {', '\n}\n')
+assert 'texture_draw(&texture_ui_bg,' in menu_bg, (
+    "the menu backdrop must draw the current wallpaper (texture_ui_bg)"
+)
+assert 'settings.window_width' in menu_bg and 'settings.window_height' in menu_bg, (
+    "the wallpaper must cover the whole window"
+)
+
+# The loading screen wears THE SAME wallpaper - not a black plate, not the
+# grey accent wash: the game supports custom wallpapers (png/bg).
+loading_bg = section(hud, 'static inline void hud_loading_backdrop(void) {', '\n}\n')
+assert 'hud_menu_backdrop();' in loading_bg, (
+    "the loading screen must wear the CURRENT WALLPAPER (the same picture the "
+    "menu wears), so a custom wallpaper in png/bg shows through the loading bar"
+)
+for forbidden in ('glColor4f(0.0F, 0.0F, 0.0F', 'texture_draw_empty('):
+    assert forbidden not in loading_bg, (
+        "the loading backdrop must not be a flat plate (%r): the game supports "
+        "custom wallpapers, and the loading screen has to show the current one"
+        % forbidden
+    )
+assert 'REMARK - THE LOADING SCREEN' in hud[hud.rindex('/*', 0, hud.index('hud_loading_backdrop(void) {')):
+                                             hud.index('hud_loading_backdrop(void) {')], (
+    "the loading backdrop must carry its remark"
+)
+
+common_render = section(hud, 'static inline void hud_common_render_ex(mu_Context* ctx, int draw_backdrop) {',
                          '\n}\n')
 assert re.search(r'if\(network_connected\)\s*\{', common_render), (
     "the in-game backdrop must be taken while the client is connected"
@@ -82,17 +110,17 @@ assert re.search(r'if\(network_connected\)\s*\{', common_render), (
 assert 'hud_ingame_backdrop();' in common_render, (
     "hud_common_render() must draw the in-game wash through hud_ingame_backdrop()"
 )
-assert common_render.index('hud_ingame_backdrop();') < common_render.index('texture_ui_bg'), (
-    "the in-game wash must be drawn before the menu background is reached"
+assert 'hud_menu_backdrop();' in common_render, (
+    "hud_common_render() must draw the wallpaper through hud_menu_backdrop()"
 )
 
 # The loading branch of the in-game HUD is the place that matters.
 loading = section(hud, 'if(network_map_transfer || daytime_weather_awaiting_sky()) {',
                   '\n        } else {')
-assert 'hud_ingame_backdrop();' in loading, (
-    "the loading screen must draw the in-game wash ITSELF: it used to take it "
+assert 'hud_loading_backdrop();' in loading, (
+    "the loading screen must draw the wallpaper ITSELF: it used to take it "
     "from hud_common_render() behind a network_connected test, so a transfer "
-    "that raced a disconnect put the server list's picture back behind it"
+    "that raced a disconnect changed the backdrop under the loading bar"
 )
 # ...and it must not be conditional on the connection.
 for forbidden in ('network_connected &&', 'if(network_connected)', '!network_connected'):
@@ -100,11 +128,18 @@ for forbidden in ('network_connected &&', 'if(network_connected)', '!network_con
         "the loading screen's backdrop must not depend on the connection "
         "state (%r must not appear in the loading branch)" % forbidden
     )
-assert 'texture_ui_bg' not in loading, (
-    "the loading screen must never wear the menu background image"
+# The wallpaper is drawn once: the loading branch asks the common render for
+# everything EXCEPT the backdrop.
+assert 'hud_common_render_ex(ctx, 0);' in loading, (
+    "the loading screen must not draw the wallpaper twice: it draws its own "
+    "and then asks the common render for the rest"
+)
+assert 'hud_ingame_backdrop();' not in loading, (
+    "the loading screen must not wear the grey accent wash: the wallpaper "
+    "has to show through"
 )
 # The remark has to survive: it is the note that keeps the next reader (or
-# the next AI) from moving the wash back behind a connection test.
+# the next AI) from moving the wallpaper back behind a connection test.
 assert 'REMARK - THE LOADING SCREEN' in loading, (
     "the loading screen's backdrop must carry its remark"
 )

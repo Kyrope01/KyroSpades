@@ -116,6 +116,7 @@ static struct {
            neutral color correction */
         int uni_pp_ca_strength;
         int uni_pp_cc_enabled;
+        int uni_pp_vibrant_colors;
         int uni_pp_texel;
         int uni_pp_dmg; /* damage feedback: red edge vignette (0..1) */
         int uni_pp_outlines;
@@ -624,6 +625,7 @@ void display() {
                                   || settings.contrast < -0.5F || settings.contrast > 0.5F
                                   || settings.vignette > 0.5F
                                   || settings.lens_flare || settings.chromatic_aberration || settings.color_correction
+                                  || settings.vibrant_colors
                                   || outlines_postproc
                                   || damagefx_vignette() > 0.003F));
         if(needs_postproc && postproc.target_failed) {
@@ -818,6 +820,7 @@ void display() {
                                                 "uniform sampler2D depthmap;\n"
                                                 "uniform sampler2D tex;\n"
                                                 COLOR_CORRECTION_GLSL
+                                                VIBRANT_COLORS_GLSL
                                                 "void main(){\n"
                                                 "    vec2 uv = v_TexCoord;\n"
                                                 "    vec2 dd = uv - 0.5;\n"
@@ -835,6 +838,7 @@ void display() {
                                                 "    float g = dot(c, vec3(0.299, 0.587, 0.114));\n"
                                                 "    c = mix(vec3(g), c, pp_sat);\n"
                                                 "    c = c * pp_scale + pp_bias;\n"
+                                                "    c = vibrantColors(c);\n"
                                                 "    c *= clamp(1.0 - pp_vig * r2, 0.0, 1.0);\n"
                                                 "    if(pp_dmg > 0.001){\n"
                                                 "        float dm = smoothstep(0.04, 0.45, r2) * pp_dmg;\n"
@@ -883,6 +887,7 @@ void display() {
                                         "uniform sampler2D depthmap;"
                                         "uniform sampler2D tex;"
                                         COLOR_CORRECTION_GLSL
+                                        VIBRANT_COLORS_GLSL
                                         "void main(){"
                                         "vec2 uv=gl_TexCoord[0].xy;"
                                         "vec2 dd=uv-0.5;"
@@ -898,6 +903,7 @@ void display() {
                                         "float g=dot(c,vec3(0.299,0.587,0.114));"
                                         "c=mix(vec3(g),c,pp_sat);"
                                         "c=c*pp_scale+pp_bias;"
+                                        "c=vibrantColors(c);"
                                         "c*=clamp(1.0-pp_vig*r2,0.0,1.0);"
                                         "if(pp_dmg>0.001){float dm=smoothstep(0.04,0.45,r2)*pp_dmg;c=mix(c,vec3(0.55,0.04,0.04),dm*0.22);c+=vec3(0.42,0.03,0.03)*dm;}"
                                         "if(pp_outlines>0.5){float thick=clamp(pp_outline_thickness,0.5,8.0);float radius=max(thick*0.5,1.0);vec2 st=pp_texel*radius;float d=texture2D(depthmap,uv).r;"
@@ -920,6 +926,7 @@ void display() {
                                         postproc.uni_pp_vig = glx_uniform_location(postproc.shader, "pp_vig");
                                         postproc.uni_pp_ca_strength = glx_uniform_location(postproc.shader, "pp_ca_strength");
                                         postproc.uni_pp_cc_enabled = glx_uniform_location(postproc.shader, "pp_cc_enabled");
+                                        postproc.uni_pp_vibrant_colors = glx_uniform_location(postproc.shader, "pp_vibrant_colors");
                                         postproc.uni_pp_texel = glx_uniform_location(postproc.shader, "pp_texel");
                                         postproc.uni_pp_dmg = glx_uniform_location(postproc.shader, "pp_dmg");
                                         postproc.uni_pp_outlines = glx_uniform_location(postproc.shader, "pp_outlines");
@@ -931,7 +938,7 @@ void display() {
                                         GLint scene_sampler = glx_uniform_location(postproc.shader, "tex");
                                         if(postproc.uni_pp_sat < 0 || postproc.uni_pp_scale < 0 || postproc.uni_pp_bias < 0
                                            || postproc.uni_pp_vig < 0 || postproc.uni_pp_ca_strength < 0
-                                           || postproc.uni_pp_cc_enabled < 0
+                                           || postproc.uni_pp_cc_enabled < 0 || postproc.uni_pp_vibrant_colors < 0
                                            || postproc.uni_pp_texel < 0 || postproc.uni_pp_dmg < 0
                                            || postproc.uni_pp_outlines < 0 || postproc.uni_pp_depthmap < 0
                                            || postproc.uni_pp_outline_thickness < 0 || postproc.uni_pp_fog_range < 0
@@ -1637,6 +1644,9 @@ void display() {
                                                     settings.chromatic_aberration ? settings.chromatic_aberration_strength * 0.01F : 0.0F);
                                         glUniform1f(postproc.uni_pp_cc_enabled,
                                                     use_cc ? 1.0F : 0.0F);
+                                        /* One scalar uniform selects the optional grade. It adds no
+                                           texture reads and no second post-process pass. */
+                                        glUniform1f(postproc.uni_pp_vibrant_colors, settings.vibrant_colors ? 1.0F : 0.0F);
                                         glUniform2f(postproc.uni_pp_texel, 1.0F / settings.window_width, 1.0F / settings.window_height);
                                         glUniform1f(postproc.uni_pp_dmg, damagefx_vignette()); // pp_dmg
                                         glUniform1f(postproc.uni_pp_outlines,
@@ -2403,6 +2413,7 @@ static void main_apply_perf_preset_bs(void) {
         settings.contrast = 0.0F;
         settings.vignette = 0.0F;
         settings.color_correction = 0;
+        settings.vibrant_colors = 0;
         settings.chromatic_aberration = 0;
         settings.object_outlines = 0;
         settings.lens_flare = 0;
@@ -2557,8 +2568,10 @@ int main(int argc, char** argv) {
         settings.object_outline_thickness = 0.7F; /* kept for anyone who turns outlines back on */
         settings.chromatic_aberration = 0; /* off by default; user can enable it */
         settings.chromatic_aberration_strength = 1.5F;
-        /* Use the neutral grade by default. */
+        /* Use the neutral grade by default. Vibrant Colors is strictly an
+           opt-in look: existing installs keep their current colours. */
         settings.color_correction = 1;
+        settings.vibrant_colors = 0;
         settings.dynamic_lights = 1;
         settings.all_player_flashlights = 0; /* Opt-in: never alter remote visuals on upgrade. */
         settings.flash_lights = 1;

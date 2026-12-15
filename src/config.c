@@ -391,6 +391,7 @@ void config_save() {
         config_seti("client", "chromatic_aberration", settings.chromatic_aberration);
         config_setf("client", "chromatic_aberration_strength", settings.chromatic_aberration_strength);
         config_seti("client", "color_correction", settings.color_correction);
+        config_seti("client", "vibrant_colors", settings.vibrant_colors);
         config_seti("client", "dynamic_lights", settings.dynamic_lights);
         config_seti("client", "all_player_flashlights", settings.all_player_flashlights);
         config_seti("client", "flash_lights", settings.flash_lights);
@@ -601,6 +602,7 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.chromatic_aberration_strength, chromatic_aberration_strength,
                                fmaxf(0.0F, fminf(10.0F, atof(value))));
                 IMPORT_SETTING(settings.color_correction, color_correction, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.vibrant_colors, vibrant_colors, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.dynamic_lights, dynamic_lights, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.all_player_flashlights, all_player_flashlights, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.flash_lights, flash_lights, atoi(value) ? 1 : 0);
@@ -2135,6 +2137,18 @@ void config_reload() {
                                  .max = 100,
                                  .help = "Adjust image contrast when Color Correction is off (-100 to +100)",
                                  .name = "Contrast",
+                                 .category = "Graphic Settings",
+                                 .subcategory = "Color",
+                         });
+
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.vibrant_colors,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .help = "Richer, more vivid colours with gentle contrast (off by default)",
+                                 .name = "Vibrant Colors",
                                  .category = "Graphic Settings",
                                  .subcategory = "Color",
                          });
