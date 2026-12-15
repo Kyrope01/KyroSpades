@@ -1,4 +1,4 @@
-"""Vibrant Visuals: a real option, off by default, and nearly free.
+"""Vibrant Colors: a real option, off by default, and nearly free.
 
 The option lives in the graphics settings ("Graphic Settings" -> "Color") and
 turns on a richer grade: muted colours get more chroma, a gentle S-curve
@@ -38,55 +38,55 @@ def section(text, start, end=None):
 
 
 # ------------------------------------------------------------ the setting ----
-assert 'int   vibrant_visuals;' in config_h or 'int vibrant_visuals;' in config_h, (
+assert 'int   vibrant_colors;' in config_h or 'int vibrant_colors;' in config_h, (
     "the setting needs a field in the settings struct"
 )
-assert 'config_seti("client", "vibrant_visuals", settings.vibrant_visuals);' in config_c, (
+assert 'config_seti("client", "vibrant_colors", settings.vibrant_colors);' in config_c, (
     "the setting has to be saved to config.ini"
 )
-assert 'IMPORT_SETTING(settings.vibrant_visuals, vibrant_visuals,' in config_c, (
+assert 'IMPORT_SETTING(settings.vibrant_colors, vibrant_colors,' in config_c, (
     "the setting has to be loaded from config.ini"
 )
-assert re.search(r'\.value\s*=\s*&settings_tmp\.vibrant_visuals', config_c), (
+assert re.search(r'\.value\s*=\s*&settings_tmp\.vibrant_colors', config_c), (
     "the setting needs an entry in the settings list, or it has no button"
 )
-setting = section(config_c, '.value = &settings_tmp.vibrant_visuals')
-assert '.name = "Vibrant Visuals"' in setting, "the option is called \"Vibrant Visuals\""
+setting = section(config_c, '.value = &settings_tmp.vibrant_colors')
+assert '.name = "Vibrant Colors"' in setting, "the option is called \"Vibrant Colors\""
 assert '.category = "Graphic Settings"' in setting, "the option belongs in the graphics settings"
 assert '.type = CONFIG_TYPE_INT' in setting and '.min = 0' in setting and '.max = 1' in setting, (
     "the option is an on/off switch"
 )
 
 # ...and it is OFF by default, everywhere.
-assert re.search(r'^\s*vibrant_visuals\s*=\s*0\s*$', ini, re.M), "config.ini must ship it disabled"
+assert re.search(r'^\s*vibrant_colors\s*=\s*0\s*$', ini, re.M), "config.ini must ship it disabled"
 defaults = main[main.index('int main(int argc'):]
-assert defaults.count('settings.vibrant_visuals = 0;') >= 1, (
-    "a fresh install must start with Vibrant Visuals off"
+assert defaults.count('settings.vibrant_colors = 0;') >= 1, (
+    "a fresh install must start with Vibrant Colors off"
 )
-assert 'settings.vibrant_visuals = 1;' not in main, (
-    "Vibrant Visuals must never be forced on"
+assert 'settings.vibrant_colors = 1;' not in main, (
+    "Vibrant Colors must never be forced on"
 )
 
 # ------------------------------------------------------- the shader path ----
-assert main.count('VIBRANT_VISUALS_GLSL') == 2, (
+assert main.count('VIBRANT_COLORS_GLSL') == 2, (
     "both shader backends (GLX and GLES2) need the grade"
 )
-assert main.count('vibrantVisuals(c);') == 2, (
+assert main.count('vibrantColors(c);') == 2, (
     "both shader backends have to apply the grade"
 )
-assert 'vibrantVisuals(c);' in main, "the grade has to be applied to the frame"
-assert 'glUniform1f(postproc.uni_pp_vibrant, settings.vibrant_visuals ? 1.0F : 0.0F);' in main, (
+assert 'vibrantColors(c);' in main, "the grade has to be applied to the frame"
+assert 'glUniform1f(postproc.uni_pp_vibrant_colors, settings.vibrant_colors ? 1.0F : 0.0F);' in main, (
     "the grade is selected by one scalar uniform"
 )
-assert '|| settings.vibrant_visuals' in main, (
+assert '|| settings.vibrant_colors' in main, (
     "turning the option on has to switch the post-process pass on"
 )
-assert 'uniform float pp_vibrant;' in cc_h, "the grade needs its uniform"
+assert 'uniform float pp_vibrant_colors;' in cc_h, "the grade needs its uniform"
 
 # The grade must not have grown its own pass: no second framebuffer, no
 # second texture, no extra draw call. The only things main.c may mention are
 # the uniform's handle, its lookup and its value.
-assert len(re.findall(r'pp_vibrant', main)) == 5, (
+assert len(re.findall(r'pp_vibrant_colors', main)) == 5, (
     "the grade is a shader function: main.c may only hold the uniform handle, "
     "its lookup and its value"
 )
@@ -98,7 +98,7 @@ assert main.count('glGenTextures(1, &postproc.texture)') == 1, (
 )
 display = main[main.index('void display()'):]
 display = display[:display.index('if(hud_active->render_world || network_connected)')]
-assert display.count('settings.vibrant_visuals') == 1, (
+assert display.count('settings.vibrant_colors') == 1, (
     "inside the render loop the option may only switch the existing "
     "post-process pass on - it must not add work of its own"
 )
@@ -165,7 +165,7 @@ if glslang:
         d = Path(d)
 
         def expand(source):
-            for macro in ('COLOR_CORRECTION_GLSL', 'VIBRANT_VISUALS_GLSL'):
+            for macro in ('COLOR_CORRECTION_GLSL', 'VIBRANT_COLORS_GLSL'):
                 source = source.replace(macro, macro_body(macro, cc_h))
             return source
 
@@ -278,4 +278,4 @@ skin = grade(0.78, 0.64, 0.56)
 assert skin[0] > skin[1] > skin[2], "a skin tone must stay warm: %r" % skin
 assert 0.6 < skin[0] < 0.95, "a skin tone must not blow out: %r" % skin
 
-print('Vibrant Visuals checks passed')
+print('Vibrant Colors checks passed')
