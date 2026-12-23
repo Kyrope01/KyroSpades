@@ -137,7 +137,11 @@ static void build_log_path(int days_back, char* out, size_t out_size) {
 	/* localtime() hands out a pointer into a shared buffer, which the
 	   worker thread and the main thread would race over. The reentrant
 	   form keeps the result in the caller's own storage. */
+#ifdef _WIN32
+	struct tm* tm = localtime_s(&tm_buf, &t) == 0 ? &tm_buf : NULL;
+#else
 	struct tm* tm = localtime_r(&t, &tm_buf);
+#endif
 	/* An unrepresentable time_t leaves tm NULL and leaves out untouched, so
 	   the caller sees an empty path rather than reading garbage. */
 	if(!tm) {
