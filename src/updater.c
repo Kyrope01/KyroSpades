@@ -458,11 +458,15 @@ static int updater_fetch_remote_commit(long release_time, char* out_commit, size
 		if(difference < 0)
 			difference = -difference;
 
-		/* Only the exact release workflow identifies the assets. A nearby
-		   commit from an unrelated workflow is not evidence and could make
-		   the client install a release it already has, or an older one. */
+		/* Only the release workflow identifies the assets. Match its name
+		   rather than one exact path so moving/renaming its folder does not
+		   silently disable automatic updates. Unrelated workflows are still
+		   never accepted as evidence. */
 		const char* path = json_object_get_string(run, "path");
-		if(!path || strcmp(path, ".github/workflows/Build KS Win Linux Mac Android.yml"))
+		const char* name = json_object_get_string(run, "name");
+		int release_workflow = (path && updater_contains_ci(path, "Build KS Win Linux Mac Android"))
+			|| (name && updater_contains_ci(name, "Build KS Win Linux Mac Android"));
+		if(!release_workflow)
 			continue;
 
 		if(best_difference < 0 || difference < best_difference) {
@@ -525,18 +529,14 @@ static int updater_fetch_release(struct updater_release* release, char* err, siz
 	}
 
 	long release_time = 0;
+	long published_time = 0;
+	long release_updated = 0;
 	const char* updated_at = json_object_get_string(release_object, "updated_at");
 	const char* published_at = json_object_get_string(release_object, "published_at");
-	if(updated_at) {
-		long parsed = updater_parse_timestamp(updated_at);
-		if(parsed > release_time)
-			release_time = parsed;
-	}
-	if(published_at) {
-		long parsed = updater_parse_timestamp(published_at);
-		if(parsed > release_time)
-			release_time = parsed;
-	}
+	if(updated_at)
+		release_updated = updater_parse_timestamp(updated_at);
+	if(published_at)
+		published_time = updater_parse_timestamp(published_at);
 
 	const char* platform = updater_platform_key();
 	JSON_Array* assets = json_object_get_array(release_object, "assets");
@@ -578,6 +578,13 @@ static int updater_fetch_release(struct updater_release* release, char* err, siz
 		found = 1;
 		break;
 	}
+
+	/* Editing the release notes bumps the release's own updated_at long
+	   after the build ran. Use the uploaded asset's timestamp for build
+	   identity, then the publication time, and only fall back to the
+	   release updated_at when neither exists. */
+	if(release_time <= 0)
+		release_time = published_time > 0 ? published_time : release_updated;
 
 	json_value_free(root);
 

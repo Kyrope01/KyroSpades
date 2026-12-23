@@ -35,7 +35,7 @@ run_update = extract('static void updater_run_update')
 # workflow must never supply the build identity.
 assert 'status=completed' in remote_identity
 assert 'status=success' not in remote_identity
-assert 'strcmp(path, ".github/workflows/Build KS Win Linux Mac Android.yml")' in remote_identity
+assert 'Build KS Win Linux Mac Android' in remote_identity and 'release_workflow' in remote_identity
 assert 'fallback_commit' not in remote_identity
 # Installation must recheck offerability, not merely that a URL was cached.
 assert 'int offerable = updater_release_offerable;' in run_update
