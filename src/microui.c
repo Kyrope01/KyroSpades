@@ -152,6 +152,10 @@ void mu_init_keep_treenodes(mu_Context *ctx) {
 
 
 #define MU_ANIMATION_SPEED 0.55f
+/* Normalised values for ctx->anim_target / anim_from. */
+enum { MU_ANIM_REST = 0, MU_ANIM_HOVER = 1, MU_ANIM_FOCUS = 2 };
+/* Response time of the eased hover/focus tint. */
+#define MU_HOVER_RESPONSE 0.055f
 
 void mu_paint_reset(mu_Context *ctx) {
   ctx->paint_offset_y = 0;
@@ -163,9 +167,128 @@ void mu_paint_motion(mu_Context *ctx, float age, float delay, float duration,
   float distance, float initial_alpha)
 {
   float t = ctx->reduced_motion ? 1.0f : mu_clamp((age * MU_ANIMATION_SPEED - delay) / duration, 0.0f, 1.0f);
+  /* Cubic ease-out, as the menu motion pass specified. */
   float remaining = (1.0f - t) * (1.0f - t) * (1.0f - t);
   ctx->paint_offset_y = distance * remaining;
   ctx->paint_alpha = 1.0f - (1.0f - initial_alpha) * remaining;
+}
+
+
+/* Advance the eased interaction tint of one control. The HUD calls this once
+   per drawn control with its resting/hover/focus state; re-appearing at the
+   same state continues the curve instead of restarting it, so a slider being
+   dragged or a row under a moving pointer never flickers. */
+static void anim_control(mu_Context *ctx, mu_Id id, int target, mu_Rect rect,
+  int colorid)
+{
+  if (target < MU_ANIM_REST) { target = MU_ANIM_REST; }
+  if (target > MU_ANIM_FOCUS) { target = MU_ANIM_FOCUS; }
+
+  if (ctx->reduced_motion) {
+    /* Reduced motion keeps the color-only interaction feedback: a hovered or
+       focused control still shows its palette entry, just without easing. */
+    ctx->anim_id = id;
+    ctx->anim_target = target;
+    ctx->anim_level = (float)target;
+    ctx->draw_frame(ctx, rect, colorid + target);
+    return;
+  }
+
+  int slot = -1, free_slot = -1;
+  for (int i = 0; i < MU_ANIM_SLOTS; i++) {
+    if (id && ctx->anim_ids[i] == id) { slot = i; break; }
+    if (free_slot < 0 && (ctx->anim_ids[i] == 0 ||
+        (ctx->anim_targets[i] == MU_ANIM_REST && ctx->anim_times[i] >= 1.0f)))
+      free_slot = i;
+  }
+  if (slot < 0) {
+    /* Controls nobody is pointing at or holding stay at rest and never take a
+       slot, so a long settings list costs nothing while the pointer is still. */
+    if (target == MU_ANIM_REST) {
+      ctx->anim_id = id;
+      ctx->anim_target = MU_ANIM_REST;
+      ctx->anim_level = 0.0f;
+      ctx->draw_frame(ctx, rect, colorid);
+      return;
+    }
+    if (free_slot < 0) {
+      slot = ctx->anim_cursor;
+      ctx->anim_cursor = (ctx->anim_cursor + 1) % MU_ANIM_SLOTS;
+    } else {
+      slot = free_slot;
+    }
+    ctx->anim_ids[slot] = id;
+    ctx->anim_targets[slot] = MU_ANIM_REST;
+    ctx->anim_froms[slot] = 0.0f;
+    ctx->anim_times[slot] = 1.0f;
+    ctx->anim_frames[slot] = -1;
+  }
+
+  int old_target = ctx->anim_targets[slot];
+  if (target != old_target) {
+    if (ctx->anim_times[slot] < 1.0f) {
+      /* Turn from wherever the previous curve has reached, so a quick
+         hover -> press -> release sequence never snaps. */
+      ctx->anim_froms[slot] = ctx->anim_froms[slot]
+        + ((float)old_target - ctx->anim_froms[slot]) * ctx->anim_times[slot];
+    } else {
+      ctx->anim_froms[slot] = (float)old_target;
+    }
+    ctx->anim_targets[slot] = target;
+    ctx->anim_times[slot] = 0.0f;
+  }
+  if (ctx->anim_frames[slot] != ctx->frame) {
+    ctx->anim_frames[slot] = ctx->frame;
+    if (ctx->anim_times[slot] < 1.0f) {
+      ctx->anim_times[slot] += 1.0f - expf(-ctx->dt / MU_HOVER_RESPONSE);
+      if (ctx->anim_times[slot] > 1.0f) { ctx->anim_times[slot] = 1.0f; }
+    }
+  }
+
+  int target_now = ctx->anim_targets[slot];
+  float level = ctx->anim_froms[slot]
+    + ((float)target_now - ctx->anim_froms[slot]) * ctx->anim_times[slot];
+  int finished_rest = target_now == MU_ANIM_REST && ctx->anim_times[slot] >= 1.0f;
+  ctx->anim_id = id;
+  ctx->anim_target = target_now;
+  ctx->anim_from = ctx->anim_froms[slot];
+  ctx->anim_time = ctx->anim_times[slot];
+  ctx->anim_level = level;
+
+  if (level >= MU_ANIM_FOCUS - 0.002f) {
+    ctx->draw_frame(ctx, rect, colorid + 2);
+  } else if (level <= 0.002f) {
+    ctx->draw_frame(ctx, rect, colorid);
+  } else {
+    /* Blend the two adjacent palette entries: rest (0) -> hover (1) across the
+       first half of the range, hover (1) -> focus (2) across the second. The
+       frame rules (border alpha, radius) stay identical to draw_frame(). */
+    mu_Color from, to;
+    if (level > MU_ANIM_HOVER) {
+      from = ctx->style->colors[colorid + 1];
+      to = ctx->style->colors[colorid + 2];
+      level -= (float)MU_ANIM_HOVER;
+    } else {
+      from = ctx->style->colors[colorid];
+      to = ctx->style->colors[colorid + 1];
+    }
+    mu_Color fill = mu_color(
+      (int)(from.r + (to.r - from.r) * level + 0.5f),
+      (int)(from.g + (to.g - from.g) * level + 0.5f),
+      (int)(from.b + (to.b - from.b) * level + 0.5f),
+      (int)(from.a + (to.a - from.a) * level + 0.5f));
+    int radius = ctx->style->corner_radius;
+    mu_Color border = ctx->style->colors[MU_COLOR_BORDER];
+    if (colorid == MU_COLOR_SCROLLBASE || colorid == MU_COLOR_SCROLLTHUMB ||
+        colorid == MU_COLOR_TITLEBG) {
+      border.a = 0;
+    }
+    if (colorid == MU_COLOR_WINDOWBG || colorid == MU_COLOR_PANELBG ||
+        colorid == MU_COLOR_TITLEBG) { radius += 2; }
+    mu_draw_surface(ctx, rect, fill, border, radius,
+      colorid == MU_COLOR_TITLEBG);
+  }
+  if (finished_rest) { ctx->anim_ids[slot] = 0; }
 }
 
 
@@ -225,7 +348,15 @@ void mu_begin(mu_Context *ctx) {
   ctx->dt = ctx->frame ? mu_max(0.0f, ctx->time - ctx->previous_time) : 0.0f;
   ctx->previous_time = ctx->time;
   mu_paint_reset(ctx);
-  if (ctx->reduced_motion) { mu_interrupt_motion(ctx); }
+  if (ctx->reduced_motion) {
+    mu_interrupt_motion(ctx);
+    memset(ctx->anim_ids, 0, sizeof(ctx->anim_ids));
+    memset(ctx->anim_targets, 0, sizeof(ctx->anim_targets));
+    memset(ctx->anim_froms, 0, sizeof(ctx->anim_froms));
+    memset(ctx->anim_times, 0, sizeof(ctx->anim_times));
+    memset(ctx->anim_frames, 0, sizeof(ctx->anim_frames));
+    ctx->anim_cursor = 0;
+  }
   if ((ctx->time - ctx->entrance_start) * MU_ANIMATION_SPEED >= 0.25f) { ctx->entrance_active = 0; }
   if ((ctx->time - ctx->local_start) * MU_ANIMATION_SPEED >= 0.15f) { ctx->local_active = 0; }
   ctx->command_list.idx = 0;
@@ -911,8 +1042,9 @@ void mu_draw_control_frame(mu_Context *ctx, mu_Id id, mu_Rect rect,
   int colorid, int opt)
 {
   if (opt & MU_OPT_NOFRAME) { return; }
-  colorid += (ctx->focus == id) ? 2 : (ctx->hover == id) ? 1 : 0;
-  ctx->draw_frame(ctx, rect, colorid);
+  int state = (ctx->focus == id) ? MU_ANIM_FOCUS
+            : (ctx->hover == id) ? MU_ANIM_HOVER : MU_ANIM_REST;
+  anim_control(ctx, id, state, rect, colorid);
 }
 
 
@@ -1003,7 +1135,11 @@ int mu_button_ex(mu_Context *ctx, const char *label, int icon, int opt) {
   if (ctx->mouse_pressed == MU_MOUSE_LEFT && ctx->focus == id) {
     res |= MU_RES_SUBMIT;
   }
-  /* Animate only the paint rect; layout, clipping and input use the original. */
+  /* Animate only the paint rect; layout, clipping and input use the original.
+     The press is a small, eased push: the exact 2 px of the polish pass is
+     reached while held and released back with the same cubic curve the menu
+     entrance uses, so press feedback and the entrance share a motion language
+     and never snap to (or from) an offset. */
   float previous_offset = ctx->paint_offset_y;
   if (!ctx->reduced_motion && !(opt & (MU_OPT_NOFRAME | MU_OPT_NOINTERACT))) {
     if (res & MU_RES_SUBMIT) {
@@ -1016,8 +1152,9 @@ int mu_button_ex(mu_Context *ctx, const char *label, int icon, int opt) {
       if (ctx->button_was_held && !held) { ctx->press_time = ctx->time; }
       ctx->button_was_held = held;
       float elapsed = (ctx->time - ctx->press_time) * MU_ANIMATION_SPEED;
-      float remaining = 1.0f - mu_clamp((elapsed - 0.025f) / 0.095f, 0.0f, 1.0f);
-      ctx->paint_offset_y += held ? 2.0f : 2.0f * remaining * remaining;
+      float remaining = 1.0f - mu_clamp((elapsed - 0.010f) / 0.085f, 0.0f, 1.0f);
+      remaining = remaining * remaining * remaining;
+      ctx->paint_offset_y += held ? 2.0f : 2.0f * remaining;
     }
   }
   mu_draw_control_frame(ctx, id, r, MU_COLOR_BUTTON, opt);

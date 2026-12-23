@@ -43,7 +43,7 @@ static void resolve_mouse_target(mu_Context* ctx, int* out_line, int* out_char);
 #define CHATLOG_TEXT_HEIGHT 16
 
 static int chatlog_text_height(void) {
-	return (int)(CHATLOG_TEXT_HEIGHT * hud_ui_scale());
+	return (int)(CHATLOG_TEXT_HEIGHT * hud_ui_scale() + 0.5F);
 }
 /* Must match the second dimension of chat[][][] in main.c. Reading past
    this is undefined - the loop walked into adjacent memory before. */
@@ -117,10 +117,17 @@ static int    visible_lines_day = -1;
 
 #define CTXMENU_W 220
 #define CTXMENU_H 26
+/* Menus use hud_ui_scale(); the chat-log overlay lives outside the microui
+   menus, so derive its fixed pixel metrics from the same scale instead. */
+static int ctxmenu_width(void) {
+	int w = (int)(CTXMENU_W * hud_ui_scale() + 0.5F);
+	return w < 1 ? 1 : w;
+}
 
 static int ctxmenu_height(void) {
 	int h = chatlog_text_height() + 12;
-	return h < CTXMENU_H ? CTXMENU_H : h;
+	int scaled = (int)(CTXMENU_H * hud_ui_scale() + 0.5F);
+	return h < scaled ? scaled : h;
 }
 #define CTXMENU_PREVIEW 18
 
@@ -444,7 +451,7 @@ static void ctxmenu_show_copy(int x, int y) {
 	ctxmenu_kind = CTXMENU_KIND_COPY;
 	ctxmenu_payload[0] = 0;
 
-	int max_x = settings.window_width - CTXMENU_W - 4;
+	int max_x = settings.window_width - ctxmenu_width() - 4;
 	int max_y = settings.window_height - ctxmenu_height() - 4;
 	if(x > max_x) x = max_x;
 	if(y > max_y) y = max_y;
@@ -453,7 +460,7 @@ static void ctxmenu_show_copy(int x, int y) {
 
 	ctxmenu_x = x;
 	ctxmenu_y = y;
-	ctxmenu_rect = mu_rect(x, y, CTXMENU_W, ctxmenu_height());
+	ctxmenu_rect = mu_rect(x, y, ctxmenu_width(), ctxmenu_height());
 	ctxmenu_visible = 1;
 }
 
@@ -461,7 +468,7 @@ static void ctxmenu_show_copy(int x, int y) {
    like "Show only messages from <long_name>" don't get clipped. */
 static int ctxmenu_label_width(const char* label) {
 	int w = (int)font_length((float)chatlog_text_height(), (char*)label) + 24;
-	if(w < CTXMENU_W) w = CTXMENU_W;
+	if(w < ctxmenu_width()) w = ctxmenu_width();
 	return w;
 }
 
@@ -493,7 +500,7 @@ static void ctxmenu_show_filter_clear(int x, int y) {
 	snprintf(ctxmenu_label, sizeof(ctxmenu_label), "Clear filter");
 	ctxmenu_kind = CTXMENU_KIND_FILTER_CLEAR;
 
-	int max_x = settings.window_width - CTXMENU_W - 4;
+	int max_x = settings.window_width - ctxmenu_width() - 4;
 	int max_y = settings.window_height - ctxmenu_height() - 4;
 	if(x > max_x) x = max_x;
 	if(y > max_y) y = max_y;
@@ -502,7 +509,7 @@ static void ctxmenu_show_filter_clear(int x, int y) {
 
 	ctxmenu_x = x;
 	ctxmenu_y = y;
-	ctxmenu_rect = mu_rect(x, y, CTXMENU_W, ctxmenu_height());
+	ctxmenu_rect = mu_rect(x, y, ctxmenu_width(), ctxmenu_height());
 	ctxmenu_visible = 1;
 }
 
@@ -512,7 +519,7 @@ static void ctxmenu_show_select_all(int x, int y) {
 	snprintf(ctxmenu_label, sizeof(ctxmenu_label), "Select all");
 	ctxmenu_kind = CTXMENU_KIND_SELECT_ALL;
 
-	int max_x = settings.window_width - CTXMENU_W - 4;
+	int max_x = settings.window_width - ctxmenu_width() - 4;
 	int max_y = settings.window_height - ctxmenu_height() - 4;
 	if(x > max_x) x = max_x;
 	if(y > max_y) y = max_y;
@@ -521,7 +528,7 @@ static void ctxmenu_show_select_all(int x, int y) {
 
 	ctxmenu_x = x;
 	ctxmenu_y = y;
-	ctxmenu_rect = mu_rect(x, y, CTXMENU_W, ctxmenu_height());
+	ctxmenu_rect = mu_rect(x, y, ctxmenu_width(), ctxmenu_height());
 	ctxmenu_visible = 1;
 }
 

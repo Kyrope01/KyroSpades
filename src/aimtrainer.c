@@ -41,8 +41,10 @@ static struct Challenge {
 
 static float random_unit(void) { return (float)rand() / (float)RAND_MAX; }
 
-/* Start on the open field north of the moat, not on the isolated island. */
-static const float spawn_x = 256.5F, spawn_z = 242.5F;
+/* The arena centre is the map centre: the raised platform inside the ringed
+   moat in maps/shot0560.vxl. The trainee spawns on it and every target heads
+   for that fixed point instead of chasing the player. */
+static const float center_x = 256.0F, center_z = 256.0F;
 /* Match the standing collision hull in player_boxclipmove (0.9 + 1.35). */
 #define STANDING_CLEARANCE 2.25F
 static float standing_y(float x, float z) {
@@ -64,7 +66,7 @@ static void spawn_target(int id, float angle) {
     p->input.keys.sprint = difficulty >= MEDIUM;
     float radius = fminf(240.0F, fmaxf(14.0F, settings.render_distance - 0.75F));
     float x = cosf(angle), z = sinf(angle);
-    float sx = spawn_x + x * radius, sz = spawn_z + z * radius;
+    float sx = center_x + x * radius, sz = center_z + z * radius;
     place_player(p, sx, standing_y(sx, sz), sz);
     p->orientation.x = -x;
     p->orientation.y = 0;
@@ -108,7 +110,7 @@ bool aimtrainer_start(void) {
     local_player_lasttool = TOOL_GUN;
     memset(button_map, 0, sizeof(button_map));
     struct Player* p = &players[0];
-    place_player(p, spawn_x, standing_y(spawn_x, spawn_z), spawn_z);
+    place_player(p, center_x, standing_y(center_x, center_z), center_z);
     p->connected = p->alive = 1;
     p->team = TEAM_1;
     p->weapon = WEAPON_RIFLE;
@@ -126,9 +128,9 @@ bool aimtrainer_start(void) {
     camera_rot_y = 1.57079633F;
     camera_crosshair_rot_x = camera_muzzle_rot_x = camera_rot_x;
     camera_crosshair_rot_y = camera_muzzle_rot_y = camera_rot_y;
-    camera_x = spawn_x;
+    camera_x = center_x;
     camera_y = p->pos.y + player_height(p);
-    camera_z = spawn_z;
+    camera_z = center_z;
 
     challenge = (struct Challenge){0};
     reset_targets(EASY);
@@ -252,7 +254,6 @@ void aimtrainer_record_shot(bool hit) {
 void aimtrainer_tick(float dt) {
     if(!active || challenge.phase == COUNTDOWN)
         return;
-    const struct Position trainee = players[local_player_id].pos;
     for(int id = 1; id <= modes[difficulty].targets; ++id) {
         struct Player* p = &players[id];
         struct Target* bot = &targets[id];
@@ -271,7 +272,7 @@ void aimtrainer_tick(float dt) {
                 p->physics.jump = !p->input.keys.crouch && random_unit() < 0.45F;
             }
         }
-        float dx = trainee.x - p->pos.x, dz = trainee.z - p->pos.z;
+        float dx = center_x - p->pos.x, dz = center_z - p->pos.z;
         float distance = hypotf(dx, dz);
         if(distance > 0.001F) {
             p->orientation.x = dx / distance;

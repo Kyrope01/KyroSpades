@@ -1740,20 +1740,20 @@ void display() {
                 mu_Context* ctx = hud_active->ctx;
 
                 if(ctx) {
-                        /* hud_ui_scale() enlarges touch targets so buttons and list rows
-                           aren't a few mm tall on phones. It returns 1.0 on non-Android
-                           builds, so desktop layout is unchanged. */
+                        /* hud_ui_scale() enlarges touch targets and, through
+                           Settings -> HUD/UI -> UI Scale, the whole menu. Read
+                           live so a committed scale applies on the next frame. */
                         float us = hud_ui_scale();
                         /* Row HEIGHT for height==0 layout rows is style->size.y + padding*2,
                            so scaling size.y AND padding is what enlarges nav/menu buttons and
                            list rows. Base values match microui's default_style. */
-                        hud_active->ctx->style->size.x = (int)(68 * us);
-                        hud_active->ctx->style->size.y = (int)(10 * us);
-                        hud_active->ctx->style->padding = (int)(5 * us);
-                        hud_active->ctx->style->spacing = (int)(4 * us);
-                        hud_active->ctx->style->title_height = (int)(24 * us);
-                        hud_active->ctx->style->scrollbar_size = (int)(12 * us);
-                        hud_active->ctx->style->thumb_size = (int)(8 * us);
+                        hud_active->ctx->style->size.x = (int)(68 * us + 0.5F);
+                        hud_active->ctx->style->size.y = (int)(10 * us + 0.5F);
+                        hud_active->ctx->style->padding = (int)(5 * us + 0.5F);
+                        hud_active->ctx->style->spacing = (int)(4 * us + 0.5F);
+                        hud_active->ctx->style->title_height = (int)(24 * us + 0.5F);
+                        hud_active->ctx->style->scrollbar_size = (int)(12 * us + 0.5F);
+                        hud_active->ctx->style->thumb_size = (int)(8 * us + 0.5F);
 
                         ctx->style->corner_radius = (int)(4 * us + 0.5F);
                         ctx->time = window_time();

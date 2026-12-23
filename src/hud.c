@@ -292,7 +292,11 @@ inline int hud_accent_color() {
         return rgb(r, g, b);
 }
 
-float hud_ui_scale(void) {
+/* Platform baseline: the part of the menu scale the device imposes. The
+   Settings -> HUD/UI -> UI Scale percentage is applied on top of this, so a
+   phone's doubled touch targets and a desktop player's 150% preference stack
+   predictably instead of overwriting one another. */
+static float hud_ui_base_scale(void) {
 #if defined(OS_IOS)
         /* Every iOS device is a high-DPI Retina display, and with HIGHDPI the
            drawable is full native resolution, so the microui menus (serverlist,
@@ -300,10 +304,8 @@ float hud_ui_scale(void) {
         return 2.0F;
 #elif defined(__ANDROID__)
         /* Enlarge touch targets on physically small, high-resolution screens.
-           Android-only for now: the >=1920 heuristic would otherwise also double
-           the UI on ordinary 1080p desktop monitors. Proper DPI-based scaling for
-           desktop can be added later. Cached; invalidated on window resize via
-           hud_ui_scale_invalidate(). */
+           Cached against the window size; the UI Scale percentage is applied by
+           hud_ui_scale() below, so this cache never has to know about it. */
         static float cached_scale = 0.0F;
         static int cached_w = 0, cached_h = 0;
         if(cached_scale > 0.0F && settings.window_width == cached_w && settings.window_height == cached_h)
@@ -319,8 +321,31 @@ float hud_ui_scale(void) {
 #endif
 }
 
+/* Menu UI scale: platform baseline times the player's UI Scale preference.
+   Read live every frame so a committed change shows on the next frame without
+   reopening the menu; the values are clamped here as well because configs
+   written by other builds (or a zeroed test harness) must never produce a
+   zero-sized UI. */
+float hud_ui_scale(void) {
+        int pct = settings.ui_scale;
+        if(pct < 100 || pct > 200)
+                pct = 125;
+        return hud_ui_base_scale() * ((float)pct / 100.0F);
+}
+
 static int mu_text_height(mu_Font font) {
-        return (int)(16.F * hud_ui_scale());
+        /* Integer font sizes only: every step is a new glyph atlas, so the
+           presets in config.c land on clean pixel heights instead of asking
+           for a fresh atlas at every intermediate percentage. */
+        return (int)(16.F * hud_ui_scale() + 0.5F);
+}
+
+/* A fixed menu dimension (a sidebar, a label column, a dialog) in UI points.
+   Layouts that already fill or take a fraction of the panel need no help;
+   these are the constants that would otherwise stay 160 px wide while the
+   text beside them doubled. */
+static int hud_ui_len(float value) {
+        return (int)(value * hud_ui_scale() + 0.5F);
 }
 
 /* microui asks for text widths one substring at a time; these bound the
@@ -1206,11 +1231,14 @@ static inline void hud_common_render_ex(mu_Context* ctx, int draw_backdrop) {
                 hud_menu_backdrop();
 
 #ifdef JENKINS_BUILD
-        if(show_update_popup && mu_begin_window_ex(ctx, "New KyroSpades version available", mu_rect(0, 0, 350, 155),
-                                                         MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
+        if(show_update_popup) {
+                int up_w = hud_ui_len(350.0F);
+                int up_h = hud_ui_len(155.0F);
+                if(mu_begin_window_ex(ctx, "New KyroSpades version available", mu_rect(0, 0, up_w, up_h),
+                                      MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 mu_bring_to_front(ctx, cnt);
-                cnt->rect = mu_rect((settings.window_width - 350) / 2, 200, 350, 155);
+                cnt->rect = mu_rect((settings.window_width - up_w) / 2, hud_ui_len(200.0F), up_w, up_h);
                 mu_layout_row(ctx, 1, (int[]) {-1}, -ctx->text_height(ctx->style->font) * 1.75F);
 
                 char msg[1024];
@@ -1228,6 +1256,7 @@ static inline void hud_common_render_ex(mu_Context* ctx, int draw_backdrop) {
                 }
 
                 mu_end_window(ctx);
+                }
         }
 #endif
 }
@@ -6444,8 +6473,10 @@ static void hud_nav_button(mu_Context* ctx, struct hud* hud_struct, const char* 
 }
 
 void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
+        /* Callers pass a scalex that already carries the UI Scale, so the
+           navigation column widens with the menu instead of clipping labels
+           like "Tower Defense (beta)" at 200%. */
         int sidebar_w = (int)(160 * scalex);
-
         mu_layout_row(ctx, 2, (int[]) {sidebar_w, -1}, -1);
 
         mu_begin_panel(ctx, "Navigation");
@@ -6576,7 +6607,7 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
 
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
 
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
@@ -6874,28 +6905,35 @@ static void hud_serverlist_render(mu_Context* ctx, float scalex, float scaley) {
         }
 
         /* the room asks for a password */
-        if(hud_room_asking && mu_begin_window_ex(ctx, "This room needs a password", mu_rect(200, 200, 360, 130),
-                                                 MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
-                mu_Container* pcnt = mu_get_current_container(ctx);
-                mu_bring_to_front(ctx, pcnt);
-                mu_layout_row(ctx, 1, (int[]) {-1}, 0);
-                mu_label(ctx, hud_room_pending);
-                bool submit = hud_textbox(ctx, hud_room_password, sizeof hud_room_password, 0) & MU_RES_SUBMIT;
-                mu_layout_row(ctx, 2, (int[]) {-90, -1}, 0);
-                if(mu_button(ctx, "Join") || submit) {
-                        char address[96];
-                        snprintf(address, sizeof address, "%s/%s", hud_room_pending, hud_room_password);
-                        hud_room_asking = false;
-                        hud_room_password[0] = 0;
-                        server_c(address, NULL, 0);
-                        /* the password is not kept: the line above wiped the copy server_c saved */
-                        memset(address, 0, sizeof address);
+        if(hud_room_asking) {
+                int pw_w = hud_ui_len(380.0F);
+                int pw_h = hud_ui_len(150.0F);
+                int pw_x = (settings.window_width - pw_w) / 2;
+                int pw_y = (settings.window_height - pw_h) / 2;
+                if(mu_begin_window_ex(ctx, "This room needs a password", mu_rect(pw_x, pw_y, pw_w, pw_h),
+                                      MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
+                        mu_Container* pcnt = mu_get_current_container(ctx);
+                        mu_bring_to_front(ctx, pcnt);
+                        pcnt->rect = mu_rect(pw_x, pw_y, pw_w, pw_h);
+                        mu_layout_row(ctx, 1, (int[]) {-1}, 0);
+                        mu_label(ctx, hud_room_pending);
+                        bool submit = hud_textbox(ctx, hud_room_password, sizeof hud_room_password, 0) & MU_RES_SUBMIT;
+                        mu_layout_row(ctx, 2, (int[]) {-hud_ui_len(90.0F), -1}, 0);
+                        if(mu_button(ctx, "Join") || submit) {
+                                char address[96];
+                                snprintf(address, sizeof address, "%s/%s", hud_room_pending, hud_room_password);
+                                hud_room_asking = false;
+                                hud_room_password[0] = 0;
+                                server_c(address, NULL, 0);
+                                /* the password is not kept: the line above wiped the copy server_c saved */
+                                memset(address, 0, sizeof address);
+                        }
+                        if(mu_button(ctx, "Cancel")) {
+                                hud_room_asking = false;
+                                hud_room_password[0] = 0;
+                        }
+                        mu_end_window(ctx);
                 }
-                if(mu_button(ctx, "Cancel")) {
-                        hud_room_asking = false;
-                        hud_room_password[0] = 0;
-                }
-                mu_end_window(ctx);
         }
 
         if(window_time() - chat_popup_timer < chat_popup_duration
@@ -7429,7 +7467,7 @@ static void hud_towerdefense_render(mu_Context* ctx, float scalex, float scaley)
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
 
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
 
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
@@ -7931,7 +7969,7 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
 
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
 
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
@@ -7953,7 +7991,7 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                         ctx->focus = 0;
                 }
 
-                mu_layout_row(ctx, 2, (int[]) {150, -1}, -1);
+                mu_layout_row(ctx, 2, (int[]) {hud_ui_len(150.0F), -1}, -1);
 
                 hud_entrance(ctx, 0.024F, 0.160F, 7.0F, 0.60F);
                 mu_begin_panel(ctx, "Categories");
@@ -8274,13 +8312,13 @@ static void hud_skins_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
 
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
 
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
                 hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
 
-                mu_layout_row(ctx, 2, (int[]) {150, -1}, -1);
+                mu_layout_row(ctx, 2, (int[]) {hud_ui_len(150.0F), -1}, -1);
 
                 mu_begin_panel(ctx, "Categories");
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
@@ -8320,8 +8358,8 @@ static void hud_skins_render(mu_Context* ctx, float scalex, float scaley) {
                                 if(mu_button(ctx, flip_label))
                                         skins_flip_toggle(skins_selected_category, selected);
                         }
-                        int cell_w = 140 * scalex;
-                        int cell_h = 160 * scaley;
+                        int cell_w = hud_ui_len(140.0F * scalex);
+                        int cell_h = hud_ui_len(160.0F * scaley);
                         int panel_w = mu_get_current_container(ctx)->body.w;
                         int cols = panel_w / cell_w;
                         if(cols < 1) cols = 1;
@@ -8477,9 +8515,11 @@ static void hud_skins_render_overlay(float scalex, float scaley) {
                 glScissor(c.x, settings.window_height - (c.y + c.h), c.w, c.h);
 
                 mu_Rect area = skins_preview_area[k];
+                /* An enlarged Skins grid must enlarge the models in it too, or
+                   they stay small in the middle of a doubled cell. */
                 skins_render_preview(skins_preview_cat[k], skins_preview_ent[k],
                         area.x + area.w * 0.5F, settings.window_height - (area.y + area.h * 0.5F),
-                        100.0F * scalex, area.w, area.h);
+                        100.0F * scalex * hud_ui_scale(), area.w, area.h);
         }
 
         glDisable(GL_SCISSOR_TEST);
@@ -8575,7 +8615,7 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
         if(mu_begin_window_ex(ctx, "Demos", frame, MU_OPT_NOFRAME|MU_OPT_NOTITLE|MU_OPT_NORESIZE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
                 hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
@@ -8641,11 +8681,13 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
 
         /* --- Delete confirm dialog --- */
         if(demo_delete_index >= 0 && demo_delete_index < demo_file_count) {
-                if(mu_begin_window_ex(ctx, "Confirm Delete", mu_rect(0, 0, 320, 130),
+                int dlg_w = hud_ui_len(320.0F);
+                int dlg_h = hud_ui_len(130.0F);
+                if(mu_begin_window_ex(ctx, "Confirm Delete", mu_rect(0, 0, dlg_w, dlg_h),
                          MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
                         mu_Container* cnt = mu_get_current_container(ctx);
                         mu_bring_to_front(ctx, cnt);
-                        cnt->rect = mu_rect((settings.window_width - 320) / 2, 280, 320, 130);
+                        cnt->rect = mu_rect((settings.window_width - dlg_w) / 2, hud_ui_len(280.0F), dlg_w, dlg_h);
                         mu_layout_row(ctx, 1, (int[]) {-1}, -ctx->text_height(ctx->style->font) * 1.5F);
                         mu_text(ctx, "Are you sure you want to delete this demo?");
                         int bw = ctx->text_width(ctx->style->font, "Yes", 0) * 1.6F;
@@ -8665,11 +8707,13 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
 
         /* --- Rename dialog --- */
         if(demo_rename_index >= 0 && demo_rename_index < demo_file_count) {
-                if(mu_begin_window_ex(ctx, "Rename Demo", mu_rect(0, 0, 400, 130),
+                int dlg_w = hud_ui_len(400.0F);
+                int dlg_h = hud_ui_len(130.0F);
+                if(mu_begin_window_ex(ctx, "Rename Demo", mu_rect(0, 0, dlg_w, dlg_h),
                          MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
                         mu_Container* cnt = mu_get_current_container(ctx);
                         mu_bring_to_front(ctx, cnt);
-                        cnt->rect = mu_rect((settings.window_width - 400) / 2, 280, 400, 130);
+                        cnt->rect = mu_rect((settings.window_width - dlg_w) / 2, hud_ui_len(280.0F), dlg_w, dlg_h);
                         mu_layout_row(ctx, 1, (int[]) {-1}, -ctx->text_height(ctx->style->font) * 1.5F);
                         mu_text(ctx, "Enter new name for the demo file:");
                         mu_layout_row(ctx, 1, (int[]) {-1}, 0);
@@ -8748,7 +8792,7 @@ static void hud_controls_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
 
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
 
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "ControlsContent");
@@ -8902,7 +8946,7 @@ static void hud_macros_render(mu_Context* ctx, float scalex, float scaley) {
         if(mu_begin_window_ex(ctx, "Main", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
                 hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
@@ -9000,7 +9044,7 @@ static void hud_recording_render(mu_Context* ctx, float scalex, float scaley) {
         if(mu_begin_window_ex(ctx, "Main", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
                 hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
@@ -9009,7 +9053,7 @@ static void hud_recording_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_text(ctx, "Video Recording");
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
 
-                int label_w = 120;
+                int label_w = hud_ui_len(120.0F);
                 mu_layout_row(ctx, 2, (int[]) {label_w, -1}, 0);
 
                 mu_label(ctx, "Recording FPS:");
@@ -9089,7 +9133,7 @@ static void hud_replay_render(mu_Context* ctx, float scalex, float scaley) {
         if(mu_begin_window_ex(ctx, "Main", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
                 hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
@@ -9098,7 +9142,7 @@ static void hud_replay_render(mu_Context* ctx, float scalex, float scaley) {
                 mu_text(ctx, "Replay Settings");
                 mu_layout_row(ctx, 1, (int[]) {-1}, 0);
 
-                int label_w = 120;
+                int label_w = hud_ui_len(120.0F);
                 mu_layout_row(ctx, 2, (int[]) {label_w, -1}, 0);
 
                 mu_label(ctx, "Replay Buffer:");
@@ -9220,7 +9264,7 @@ static void hud_singleplayer_render(mu_Context* ctx, float scalex, float scaley)
         if(mu_begin_window_ex(ctx, "Main", frame, MU_OPT_NOFRAME | MU_OPT_NOTITLE | MU_OPT_NORESIZE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 cnt->rect = frame;
-                hud_common_sidebar(ctx, scalex, scaley);
+                hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
                 hud_entrance(ctx, 0.0F, 0.160F, 4.0F, 0.75F);
                 mu_begin_panel(ctx, "Content");
                 hud_entrance(ctx, 0.020F, 0.165F, 7.0F, 0.65F);
@@ -9229,7 +9273,7 @@ static void hud_singleplayer_render(mu_Context* ctx, float scalex, float scaley)
                 mu_text(ctx, "Singleplayer");
                 mu_text(ctx, "A match on this computer, against bots.");
 
-                int label_w = 150;
+                int label_w = hud_ui_len(150.0F);
                 mu_layout_row(ctx, 2, (int[]) {label_w, -1}, 0);
 
                 mu_label(ctx, "Mode:");
@@ -9404,5 +9448,5 @@ void hud_common_render_for_chatlog(mu_Context* ctx) {
 }
 
 void hud_common_sidebar_for_chatlog(mu_Context* ctx, float scalex, float scaley) {
-        hud_common_sidebar(ctx, scalex, scaley);
+        hud_common_sidebar(ctx, scalex * hud_ui_scale(), scaley);
 }

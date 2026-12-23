@@ -112,7 +112,7 @@ int main(void) {
     assert(gamestate.team_2.red == 26 && gamestate.team_2.green == 255 && !gamestate.team_2.blue);
     assert(map_height_at(c, c) == 5 && map_height_at(0, 0) == 5);
     assert(map_height_at(254, 251) == 0);
-    assert(players[0].pos.y == 8.25F && players[0].pos.z < 249.F);
+    assert(players[0].pos.x == (float)c && players[0].pos.z == (float)c && players[0].pos.y == 8.25F);
     for(int id = 1; id <= 16; ++id) {
         struct Player* p = &players[id];
         assert(p->alive && p->connected && p->team == TEAM_2 && p->held_item == TOOL_SPADE);
@@ -135,8 +135,13 @@ int main(void) {
         aimtrainer_tick(1.F/60.F);
     }
     assert(players[1].alive && players[0].pos.x == c + 30.F);
-    assert(players[2].orientation.x * (players[0].pos.x - players[2].pos.x) +
-           players[2].orientation.z * (players[0].pos.z - players[2].pos.z) > 0.F);
+    /* Targets seek the fixed map centre, not the moved player. */
+    {
+        float cx = (float)c - players[2].pos.x, cz = (float)c - players[2].pos.z;
+        float cd = hypotf(cx, cz);
+        assert(cd > 1.F);
+        assert((players[2].orientation.x * cx + players[2].orientation.z * cz) / cd > 0.99F);
+    }
     players[0].pos = spot;
     assert(aimtrainer_command("/medium") && players[25].alive && !players[26].alive);
     assert(players[25].input.keys.sprint);

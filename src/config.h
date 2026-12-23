@@ -93,6 +93,7 @@ extern struct RENDER_OPTIONS {
         int disable_raw_input;
         int ui_spacing;
         int ui_padding;
+        int ui_scale;                 /* menu/HUD text and control scale in percent (100..200) */
         int esp_in_spec;
         float ao_multiplier;
         int shadow_quality;

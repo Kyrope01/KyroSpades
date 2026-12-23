@@ -38,7 +38,8 @@
    an absent key keeps the value here. */
 struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login = 1,
                                   .smoke_extension = 1,
-                                  .killfeed_distance = 1, .iron_sight = 0}, settings_tmp;
+                                  .killfeed_distance = 1, .iron_sight = 0,
+                                  .ui_scale = 125}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;
 struct list config_keys;
@@ -380,6 +381,7 @@ void config_save() {
         config_seti("client", "disable_raw_input", settings.disable_raw_input);
         config_seti("client", "ui_spacing", settings.ui_spacing);
         config_seti("client", "ui_padding", settings.ui_padding);
+        config_seti("client", "ui_scale", settings.ui_scale);
         config_setf("client", "ao_multiplier", settings.ao_multiplier);
         config_setf("client", "exposure", settings.exposure);
         config_setf("client", "saturation", settings.saturation);
@@ -575,6 +577,7 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.disable_raw_input, disable_raw_input, atoi(value));
                 IMPORT_SETTING(settings.ui_spacing, ui_spacing, atoi(value));
                 IMPORT_SETTING(settings.ui_padding, ui_padding, atoi(value));
+                IMPORT_SETTING(settings.ui_scale, ui_scale, max(100, min(200, atoi(value))));
                 IMPORT_SETTING(settings.ao_multiplier, ao_multiplier, fmaxf(0.0F, fminf(5.0F, atof(value))));
                 IMPORT_SETTING(settings.shadow_quality, shadow_quality, atoi(value));
                 IMPORT_SETTING(settings.shadow_intensity, shadow_intensity, fmaxf(0.0F, fminf(1.0F, atof(value))));
@@ -834,6 +837,11 @@ static void config_label_msaa(char* buffer, size_t length, int value, size_t ind
         } else {
                 snprintf(buffer, length, "%ix MSAA", value);
         }
+}
+
+static void config_label_percent(char* buffer, size_t length, int value, size_t index) {
+        (void)index;
+        snprintf(buffer, length, "%i%%", value);
 }
 
 void config_reload() {
@@ -1816,6 +1824,24 @@ void config_reload() {
                                  .max = 32,
                                  .help = "Added padding for UI elements",
                                  .name = "UI Padding",
+                                 .category = "HUD/UI Settings",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.ui_scale,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 100,
+                                 .max = 200,
+                                 .help = "Scales menu text and controls for your screen: 125% default, 200% largest",
+                                 .name = "UI Scale",
+                                 .defaults = 100,
+                                 110,
+                                 125,
+                                 150,
+                                 175,
+                                 200,
+                                 .defaults_length = 6,
+                                 .label_callback = config_label_percent,
                                  .category = "HUD/UI Settings",
                          });
         list_add(&config_settings,

@@ -195,6 +195,8 @@ typedef struct {
   int corner_radius;
 } mu_Style;
 
+#define MU_ANIM_SLOTS 16
+
 struct mu_Context {
   /* callbacks */
   int (*text_width)(mu_Font font, const char *str, int len);
@@ -216,6 +218,18 @@ struct mu_Context {
   float previous_time, dt;
   float entrance_start, local_start;
   int entrance_active, local_active, reduced_motion, smooth_scroll;
+  mu_Id anim_id;                 /* last control whose hover tint was eased */
+  int anim_target;               /* 0 rest, 1 hover, 2 focus */
+  float anim_from, anim_level;   /* blended tint level and its curve start */
+  float anim_time;
+  /* One eased tint per control so sweeping the pointer across a list lets the
+     control just left fade out while the new one fades in. */
+  mu_Id anim_ids[MU_ANIM_SLOTS];
+  int anim_targets[MU_ANIM_SLOTS];
+  float anim_froms[MU_ANIM_SLOTS], anim_times[MU_ANIM_SLOTS];
+  int anim_frames[MU_ANIM_SLOTS]; /* frame the slot last advanced, so a control
+                                     drawn twice (slider base + thumb) eases once */
+  int anim_cursor;
   int stop_scroll;
   mu_Id local_id;
   float paint_offset_y;

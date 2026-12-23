@@ -992,7 +992,20 @@ void window_keyname(int keycode, char* output, size_t length) {
 }
 
 float window_time() {
-	return ((double)SDL_GetTicks()) / 1000.0F;
+	/* SDL_GetTicks only advances once per millisecond, so an animation that
+	   samples time each frame sees a staircase of 1ms jumps; against a 144Hz
+	   frame time that looks like stutter. The performance counter is
+	   high-resolution and monotonic, so durations stay smooth. The origin is
+	   cached once so the returned value keeps its "seconds since start"
+	   meaning instead of growing into a range that loses float precision. */
+	static Uint64 origin = 0;
+	static double freq = 0.0;
+	if(origin == 0) {
+		origin = SDL_GetPerformanceCounter();
+		freq = (double)SDL_GetPerformanceFrequency();
+		if(freq <= 0.0) freq = 1000.0;
+	}
+	return (float)((double)(SDL_GetPerformanceCounter() - origin) / freq);
 }
 
 int window_pressed_keys[WINDOW_KEY_COUNT] = {0};
