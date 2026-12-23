@@ -39,7 +39,7 @@
 struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login = 1,
                                   .smoke_extension = 1,
                                   .killfeed_distance = 1, .iron_sight = 0,
-                                  .ui_scale = 125}, settings_tmp;
+                                  .ui_scale = 125, .muzzle_flash = 1}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;
 struct list config_keys;
@@ -401,6 +401,7 @@ void config_save() {
         config_setf("client", "dynamic_light_intensity", settings.dynamic_light_intensity);
         config_seti("client", "show_live_player_count", settings.show_live_player_count);
         config_seti("client", "ads_zoom_animation", settings.ads_zoom_animation);
+        config_seti("client", "muzzle_flash", settings.muzzle_flash);
         config_seti("client", "auto_demo_recording", settings.auto_demo_recording);
         config_seti("client", "blood_marks", settings.blood_marks);
         config_seti("client", "damage_numbers", settings.damage_numbers);
@@ -614,6 +615,7 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                                fmaxf(1.0F, fminf(10.0F, atof(value))));
                 IMPORT_SETTING(settings.show_live_player_count, show_live_player_count, atoi(value));
                 IMPORT_SETTING(settings.ads_zoom_animation, ads_zoom_animation, atoi(value));
+                IMPORT_SETTING(settings.muzzle_flash, muzzle_flash, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.auto_demo_recording, auto_demo_recording, atoi(value));
                 IMPORT_SETTING(settings.blood_marks, blood_marks, atoi(value));
                 IMPORT_SETTING(settings.damage_numbers, damage_numbers, atoi(value));
@@ -1852,6 +1854,16 @@ void config_reload() {
                                  .max = 1,
                                  .help = "Enable zoom animation when aiming down sights (ADS)",
                                  .name = "ADS zoom animation",
+                                 .category = "Weapon Settings",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.muzzle_flash,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .help = "Show muzzle flashes for all players and muzzle smoke for your own gun",
+                                 .name = "Muzzle flash",
                                  .category = "Weapon Settings",
                          });
         list_add(&config_settings,

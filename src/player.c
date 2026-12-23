@@ -48,6 +48,7 @@
 #include "bloodmarks.h"
 #include "damagenumbers.h"
 #include "lighting.h"
+#include "muzzleflash.h"
 #include "flashlight_ext.h"
 #include "vr_presence_ext.h"
 #include "smoke_ext.h"
@@ -2498,22 +2499,27 @@ void player_render(struct Player* p, int id) {
 			break;
 		case TOOL_GUN:
 			if(!hide_ads_viewmodel) {
+				struct kv6_t* gun_model = NULL;
 				switch(p->weapon) {
 					case WEAPON_RIFLE: {
 						struct kv6_t* dress = id == local_player_id
 							? smoke_ext_store_dress(0) : NULL;
-						kv6_render(dress ? dress : &model_semi, p->team);
+						gun_model = dress ? dress : &model_semi;
 					} break;
 					case WEAPON_SMG: {
 						struct kv6_t* dress = id == local_player_id
 							? smoke_ext_store_dress(1) : NULL;
-						kv6_render(dress ? dress : &model_smg, p->team);
+						gun_model = dress ? dress : &model_smg;
 					} break;
 					case WEAPON_SHOTGUN: {
 						struct kv6_t* dress = id == local_player_id
 							? smoke_ext_store_dress(2) : NULL;
-						kv6_render(dress ? dress : &model_shotgun, p->team);
+						gun_model = dress ? dress : &model_shotgun;
 					} break;
+				}
+				if(gun_model) {
+					kv6_render(gun_model, p->team);
+					muzzleflash_render(p, id, gun_model);
 				}
 			}
 			break;
