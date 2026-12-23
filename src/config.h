@@ -110,6 +110,7 @@ extern struct RENDER_OPTIONS {
         int water_wave_tile_size;
         int show_live_player_count;
         int ads_zoom_animation;
+        int muzzle_flash;              /* muzzle flash + local muzzle smoke */
         float rifle_ads_fov;
         float shotgun_ads_fov;
         float smg_ads_fov;

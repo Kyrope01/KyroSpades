@@ -5079,11 +5079,13 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                                 }
                         }
 
-                        if(!aimtrainer_active() && screen_current == SCREEN_NONE) {
-                                if(key == WINDOW_KEY_CHANGETEAM) {
+                        if(screen_current == SCREEN_NONE) {
+                                if(!aimtrainer_active() && key == WINDOW_KEY_CHANGETEAM) {
                                         screen_current = SCREEN_TEAM_SELECT;
                                         return;
                                 }
+                                /* Aim trainer keeps the normal gun-select key: the
+                                   offline screen below swaps the gun directly. */
                                 if(key == WINDOW_KEY_CHANGEWEAPON) {
                                         screen_current = SCREEN_GUN_SELECT;
                                         return;
@@ -5153,6 +5155,14 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                                         case WINDOW_KEY_SELECT3: new_gun = WEAPON_SHOTGUN; break;
                                 }
                                 if(new_gun < 255) {
+                                        if(aimtrainer_active()) {
+                                                players[local_player_id].weapon = new_gun;
+                                                players[local_player_id].held_item = TOOL_GUN;
+                                                weapon_set(false);
+                                                player_on_held_item_change(players + local_player_id);
+                                                screen_current = SCREEN_NONE;
+                                                return;
+                                        }
                                         if(network_logged_in) {
                                                 struct PacketChangeWeapon p;
                                                 p.player_id = local_player_id;
