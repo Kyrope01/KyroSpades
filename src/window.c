@@ -793,10 +793,12 @@ void window_poll() {
 			gamepad_translate_key(&state, &joystick_state, GLFW_GAMEPAD_BUTTON_LEFT_BUMPER, WINDOW_KEY_SPRINT);
 			gamepad_translate_key(&state, &joystick_state, GLFW_GAMEPAD_BUTTON_X, WINDOW_KEY_RELOAD);
 
-			window_pressed_keys[WINDOW_KEY_UP] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] < -0.25F;
-			window_pressed_keys[WINDOW_KEY_DOWN] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] > 0.25F;
-			window_pressed_keys[WINDOW_KEY_LEFT] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_X] < -0.25F;
-			window_pressed_keys[WINDOW_KEY_RIGHT] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_X] > 0.25F;
+			float gy = state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y];
+			float gx = state.axes[GLFW_GAMEPAD_AXIS_LEFT_X];
+			if(gy < -0.25F) window_pressed_keys[WINDOW_KEY_UP] = 1;
+			else if(gy > 0.25F) window_pressed_keys[WINDOW_KEY_DOWN] = 1;
+			if(gx < -0.25F) window_pressed_keys[WINDOW_KEY_LEFT] = 1;
+			else if(gx > 0.25F) window_pressed_keys[WINDOW_KEY_RIGHT] = 1;
 
 			joystick_mouse[0] += state.axes[GLFW_GAMEPAD_AXIS_RIGHT_X] * 15.0F;
 			joystick_mouse[1] += state.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y] * 15.0F;
@@ -1095,6 +1097,10 @@ static void window_dispatch_key(int sym, int action, int mod) {
 	}
 }
 
+#ifdef USE_SDL
+static SDL_GLContext window_glcontext = NULL;
+#endif
+
 void window_init() {
 	static struct window_instance i;
 	hud_window = &i;
@@ -1186,6 +1192,7 @@ retry_context:
 						   win_flags);
 
 	ctx = SDL_GL_CreateContext(hud_window->impl);
+	if(ctx) window_glcontext = ctx;
 	if(!ctx) {
 #ifdef OPENGL_ES
 		if(context_major == 2) {
@@ -1330,6 +1337,10 @@ static int window_aim_zone(float x, float y) {
 void window_deinit() {
         if(window_clipboard_cache) SDL_free(window_clipboard_cache);
         window_clipboard_cache = NULL;
+	if(window_glcontext) {
+		SDL_GL_DeleteContext(window_glcontext);
+		window_glcontext = NULL;
+	}
 	SDL_DestroyWindow(hud_window->impl);
 	SDL_Quit();
 }
@@ -1382,7 +1393,8 @@ void window_poll() {
 		switch(event.type) {
 			case SDL_QUIT: quit = 1; break;
 			case SDL_KEYDOWN:
-				window_dispatch_key(event.key.keysym.sym, WINDOW_PRESS,
+				window_dispatch_key(event.key.keysym.sym,
+									 event.key.repeat ? WINDOW_REPEAT : WINDOW_PRESS,
 									 event.key.keysym.mod & (KMOD_CTRL | KMOD_GUI));
 				break;
 			case SDL_KEYUP:
@@ -1733,6 +1745,14 @@ void window_open_url(const char* url) {
 }
 
 int window_cpucores() {
+#if defined(OS_APPLE)
+	long n = sysconf(_SC_NPROCESSORS_ONLN);
+	return n > 0 ? (int)n : 1;
+#endif
+#if defined(OS_APPLE)
+	long n = sysconf(_SC_NPROCESSORS_ONLN);
+	return n > 0 ? (int)n : 1;
+#endif
 #ifdef OS_LINUX
 #ifdef USE_TOUCH
 	long count = sysconf(_SC_NPROCESSORS_ONLN);

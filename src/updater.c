@@ -893,13 +893,17 @@ static int updater_copy_tree(const char* source, const char* destination) {
 				continue;
 			}
 			MoveFileExA(to, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-			if(updater_copy_file(from, to) != 0)
+			if(updater_copy_file(from, to) != 0) {
+				/* Restore the file we moved aside if the copy failed. */
+				if(GetFileAttributesA(backup) != INVALID_FILE_ATTRIBUTES)
+					MoveFileExA(backup, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 				result = -1;
-			else
+			} else {
 				/* The old file is not needed any more. A file the
 				   running client still has open cannot be deleted,
 				   and it is replaced by the next update. */
 				DeleteFileA(backup);
+			}
 		}
 	} while(FindNextFileA(handle, &data));
 	FindClose(handle);
@@ -1057,8 +1061,7 @@ static int updater_staged_root(const char* staging, char* out, size_t out_size) 
 		return 0;
 	}
 
-	snprintf(out, out_size, "%s", staging);
-	return 0;
+	return -1;
 }
 
 /* Removes a directory tree. Reports whether it really went away: a file
@@ -1156,9 +1159,19 @@ static int updater_install_windows(const char* staged, char* err, size_t err_siz
 		snprintf(err, err_size, "the installation path is too long");
 		return -1;
 	}
-	MoveFileExA(running, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+	char staged_client[1024];
+	if(updater_join_path(staged_client, sizeof(staged_client), staged, "client.exe") != 0
+	   || GetFileAttributesA(staged_client) == INVALID_FILE_ATTRIBUTES) {
+		snprintf(err, err_size, "the downloaded build has no client executable");
+		return -1;
+	}
+	if(!MoveFileExA(running, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		snprintf(err, err_size, "could not rename the running client");
+		return -1;
+	}
 
 	if(updater_copy_tree(staged, install_dir) != 0) {
+		MoveFileExA(backup, running, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 		snprintf(err, err_size, "could not copy the new build into '%s'", install_dir);
 		return -1;
 	}
@@ -1173,6 +1186,7 @@ static int updater_install_windows(const char* staged, char* err, size_t err_siz
 	PROCESS_INFORMATION process;
 	memset(&process, 0, sizeof(process));
 	if(!CreateProcessA(running, command, NULL, NULL, FALSE, 0, NULL, install_dir, &startup, &process)) {
+		MoveFileExA(backup, running, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 		snprintf(err, err_size, "could not start the updated client");
 		return -1;
 	}
@@ -1200,6 +1214,16 @@ static int updater_install_linux(const char* staged, char* err, size_t err_size)
 	char install_dir[1024];
 	if(updater_install_directory(install_dir, sizeof(install_dir)) != 0) {
 		snprintf(err, err_size, "could not find the installation directory");
+		return -1;
+	}
+	if(access(executable, X_OK) != 0) {
+		snprintf(err, err_size, "the installed client cannot be executed");
+		return -1;
+	}
+	char staged_client[1024];
+	if(updater_join_path(staged_client, sizeof(staged_client), staged, "client") != 0
+	   || access(staged_client, X_OK) != 0) {
+		snprintf(err, err_size, "the downloaded build has no runnable client");
 		return -1;
 	}
 
@@ -1259,13 +1283,16 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 	   bundle next to the old one, swaps them, signs the new bundle and
 	   starts it. $1 is the bundle, $2 is the staged copy. */
 	static const char* script =
-		"sleep 5\n"
+		"while kill -0 \"$3\" 2>/dev/null; do sleep 1; done\n"
 		"rm -rf \"$1.new\"\n"
 		"if /usr/bin/ditto \"$2\" \"$1.new\"; then\n"
 		"  rm -rf \"$1.old\"\n"
-		"  mv \"$1\" \"$1.old\"\n"
-		"  mv \"$1.new\" \"$1\"\n"
-		"  /usr/bin/codesign --force --deep --sign - --timestamp=none \"$1\"\n"
+		"  if mv \"$1\" \"$1.old\" && mv \"$1.new\" \"$1\"; then\n"
+		"    /usr/bin/codesign --force --deep --sign - --timestamp=none \"$1\" || true\n"
+		"    rm -rf \"$1.old\"\n"
+		"  else\n"
+		"    [ -e \"$1\" ] || mv \"$1.old\" \"$1\"\n"
+		"  fi\n"
 		"fi\n"
 		"/usr/bin/open \"$1\"\n";
 
@@ -1288,7 +1315,9 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 				close(null_fd);
 		}
 
-		char* argv[7];
+		char pid_text[32];
+		snprintf(pid_text, sizeof(pid_text), "%ld", (long)getpid());
+		char* argv[8];
 		argv[0] = (char*) "/bin/sh";
 		argv[1] = (char*) "-c";
 		argv[2] = (char*) script;
@@ -1302,7 +1331,8 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 			argv[5] = staged_absolute;
 		else
 			argv[5] = (char*) staged;
-		argv[6] = NULL;
+		argv[6] = pid_text;
+		argv[7] = NULL;
 
 		execv("/bin/sh", argv);
 		_exit(127);
@@ -1366,8 +1396,17 @@ static void updater_run_update(void) {
 	/* The archive is downloaded next to the other writable game
 	   directories. On Android that directory is also the one the system
 	   installer can read the file from. */
+	if(!release.asset_name[0] || strstr(release.asset_name, "..")
+	   || strchr(release.asset_name, '/') || strchr(release.asset_name, '\\')) {
+		updater_set_state(UPDATER_FAILED, "the release asset name is invalid");
+		return;
+	}
 	char archive_path[1024];
-	snprintf(archive_path, sizeof(archive_path), "%s/%s", UPDATER_STAGING_DIR, release.asset_name);
+	int archive_length = snprintf(archive_path, sizeof(archive_path), "%s/%s", UPDATER_STAGING_DIR, release.asset_name);
+	if(archive_length < 0 || (size_t)archive_length >= sizeof(archive_path)) {
+		updater_set_state(UPDATER_FAILED, "the update download path is too long");
+		return;
+	}
 
 	/* The staging area does not exist yet on the first run. */
 	if(updater_make_directory_tree(UPDATER_STAGING_DIR) != 0) {
@@ -1439,7 +1478,10 @@ static void updater_run_update(void) {
 	}
 
 	char staged[1024];
-	updater_staged_root(staging, staged, sizeof(staged));
+	if(updater_staged_root(staging, staged, sizeof(staged)) != 0) {
+		updater_set_state(UPDATER_FAILED, "the downloaded archive has an unexpected layout");
+		return;
+	}
 
 	int install_result = -1;
 #ifdef _WIN32

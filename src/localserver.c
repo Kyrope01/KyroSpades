@@ -283,17 +283,31 @@ static bool ls_log_has(const char* text) {
 		return false;
 	char buf[4096];
 	bool found = false;
-	size_t got;
-	/* the log is small while it starts; read it in pieces, a line never spans two */
-	while(!found && (got = fread(buf, 1, sizeof buf - 1, f)) > 0) {
-		buf[got] = 0;
+	size_t got, carry = 0;
+	while(!found && (got = fread(buf + carry, 1, sizeof(buf) - 1 - carry, f)) > 0) {
+		buf[carry + got] = 0;
 		found = strstr(buf, text) != NULL;
+		if(found) break;
+		size_t len = carry + got;
+		size_t keep = strlen(text) > 1 ? strlen(text) - 1 : 0;
+		if(keep > len) keep = len;
+		if(keep) memmove(buf, buf + len - keep, keep);
+		carry = keep;
 	}
 	fclose(f);
 	return found;
 }
 
 enum localserver_state localserver_poll(void) {
+	if(ls_state == LOCALSERVER_READY && ls_pid) {
+		int status = 0;
+		pid_t dead = waitpid(ls_pid, &status, WNOHANG);
+		if(dead == ls_pid) {
+			ls_pid = 0;
+			ls_fail("The local server stopped unexpectedly");
+		}
+		return ls_state;
+	}
 	if(ls_state != LOCALSERVER_STARTING)
 		return ls_state;
 	int status = 0;
@@ -318,11 +332,15 @@ void localserver_stop(void) {
 		kill(ls_pid, SIGTERM);
 		double until = ls_now() + 3.0;
 		int status;
-		while(waitpid(ls_pid, &status, WNOHANG) == 0 && ls_now() < until)
+		pid_t r = 0;
+		while(ls_now() < until) {
+			r = waitpid(ls_pid, &status, WNOHANG);
+			if(r != 0) break;
 			usleep(20000);
-		if(waitpid(ls_pid, &status, WNOHANG) == 0) {
+		}
+		if(r == 0) {
 			kill(ls_pid, SIGKILL);
-			waitpid(ls_pid, &status, 0);
+			while(waitpid(ls_pid, &status, 0) < 0 && errno == EINTR) {}
 		}
 		ls_pid = 0;
 	}

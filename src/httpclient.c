@@ -483,17 +483,13 @@ static httpclient_socket httpclient_connect(const char* host, const char* port, 
 				continue;
 			}
 
-			fd_set write_set;
-			FD_ZERO(&write_set);
-			FD_SET(sock, &write_set);
-
-			/* The waiting is done in slices, so that a transfer
-			   that is not wanted any more is given up quickly
-			   instead of waiting for the whole timeout. */
 			time_t deadline = time(NULL) + timeout_ms / 1000;
 			int connected = 0;
 			int cancelled = 0;
 			while(1) {
+				fd_set write_set;
+				FD_ZERO(&write_set);
+				FD_SET(sock, &write_set);
 				struct timeval timeout;
 				timeout.tv_sec = HTTPCLIENT_ABORT_SLICE_MS / 1000;
 				timeout.tv_usec = (HTTPCLIENT_ABORT_SLICE_MS % 1000) * 1000;
@@ -687,12 +683,18 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 
 	mbedtls_ssl_set_bio(&tls->ssl, &tls->fd, httpclient_tls_send, httpclient_tls_recv, NULL);
 
+	time_t handshake_deadline = time(NULL) + timeout_ms / 1000;
 	while(1) {
 		ret = mbedtls_ssl_handshake(&tls->ssl);
 		if(ret == 0)
 			break;
-		if(ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE)
+		if(ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+			if(time(NULL) >= handshake_deadline) {
+				httpclient_set_error(err, err_size, "the TLS handshake timed out");
+				goto fail;
+			}
 			continue;
+		}
 		httpclient_tls_error(err, err_size, "the TLS handshake", ret);
 		goto fail;
 	}
@@ -747,10 +749,14 @@ static int httpclient_tls_send(void* ctx, const unsigned char* buf, size_t len) 
 	return sent;
 }
 
+static int httpclient_wait_readable(httpclient_socket fd, int slice_ms);
+
 static int httpclient_tls_recv(void* ctx, unsigned char* buf, size_t len) {
 	httpclient_socket fd = *(httpclient_socket*) ctx;
 	int received = 0;
 	while(received < (int) len) {
+		if(httpclient_wait_readable(fd, HTTPCLIENT_ABORT_SLICE_MS) == 0)
+			return MBEDTLS_ERR_SSL_WANT_READ;
 		int n = (int) recv(fd, (char*) buf + received, (int) (len - received), 0);
 		if(n < 0) {
 			int err = httpclient_socket_errno();
@@ -1127,6 +1133,7 @@ static int httpclient_read_headers(httpclient_conn* conn, httpclient_headers* he
 	char* line = NULL;
 	size_t line_length = 0;
 	size_t line_capacity = 0;
+	size_t total_header_bytes = 0;
 
 	if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0) {
 		/* The buffer grows with every line; a failed read must release it
@@ -1150,6 +1157,12 @@ static int httpclient_read_headers(httpclient_conn* conn, httpclient_headers* he
 		if(httpclient_read_line(conn, &line, &line_length, &line_capacity, err, err_size) != 0) {
 			/* The buffer grows with every line; a failed read must release it
 			   like the success paths below do. */
+			free(line);
+			return -1;
+		}
+		total_header_bytes += line_length + 1;
+		if(total_header_bytes > 256 * 1024) {
+			httpclient_set_error(err, err_size, "the response headers are too large");
 			free(line);
 			return -1;
 		}

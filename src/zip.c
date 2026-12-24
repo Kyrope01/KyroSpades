@@ -408,6 +408,13 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 		unsigned int local_name_length = zip_read_u16(local_header + 26);
 		unsigned int local_extra_length = zip_read_u16(local_header + 28);
 		long data_offset = (long) local_offset + 30 + local_name_length + local_extra_length;
+		if(local_offset > (unsigned long) file_size || data_offset < 30
+		   || (unsigned long) data_offset > (unsigned long) file_size
+		   || (unsigned long) compressed_size > (unsigned long) file_size - (unsigned long) data_offset) {
+			zip_set_error(err, err_size, "the archive entry '%s' runs past the end of the archive", name);
+			result = -1;
+			break;
+		}
 
 		if(compressed_size > ZIP_MAX_ENTRY_SIZE || uncompressed_size > ZIP_MAX_ENTRY_SIZE) {
 			zip_set_error(err, err_size, "the archive entry '%s' is too large", name);

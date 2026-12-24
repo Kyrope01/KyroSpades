@@ -283,6 +283,10 @@ static int ipc_rx_feed(const unsigned char* bytes, uint32_t count) {
                         if(!ipc_rx_payload)
                                 return -1;
                         ipc_rx_have_payload = 0;
+                        if(ipc_rx_want_payload == 0) {
+                                ipc_dispatch(ipc_load_u32le(ipc_rx_header), ipc_rx_payload, 0);
+                                ipc_rx_reset();
+                        }
                 } else {
                         uint32_t need = ipc_rx_want_payload - ipc_rx_have_payload;
                         uint32_t take = count < need ? count : need;
