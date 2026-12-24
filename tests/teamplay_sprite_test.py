@@ -8,7 +8,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'src/teamplay_draw.c').read_text()
-sprite = source[source.index('static void ping_sprite('):source.index('static void begin(void)')]
+sprite = source[source.index('static void ping_sprite('):source.index('static GLboolean teamplay_depth_was_on;')]
 assert 'ping_sprite(id,p,px,py,size,alpha)' in source
 assert 'ping_sprite(id,p,x,y,size,fade(p))' in source
 assert 'p->remaining' not in sprite  # the server, not animation, determines expiry
@@ -21,6 +21,7 @@ check = r'''
 #include <stdint.h>
 #include <stdio.h>
 #define GL_BLEND 1
+typedef int GLboolean;
 #define GL_TEXTURE0 2
 #define GL_TEXTURE_2D 3
 #define TEAM_1 0

@@ -672,6 +672,7 @@ void sound_deinit(void) {
         rain_playing = rain_fade_state = 0;
         rain_gain = 0.0F;
         room_head = room_filled = 0;
+        sound_enabled = 0;
         if(sound_context) {
                 alcMakeContextCurrent(NULL);
                 alcDestroyContext(sound_context);
@@ -713,11 +714,12 @@ void sound_update() {
         alListenerfv(AL_ORIENTATION, orientation);
 
         if(efx_ok) {
-                sound_room_probe();
-                /* integrating 128 samples + 9 effect params every frame is
-                 * pointless; 10 Hz is plenty for a room that changes as you walk */
-                if((sound_frame % 6) == 0)
+                /* 10 Hz is plenty for a room that changes as you walk; probe
+                   and apply together so the raycasts are not paid every frame. */
+                if((sound_frame % 6) == 0) {
+                        sound_room_probe();
                         sound_room_apply();
+                }
         }
 
         entitysys_iterate(&sound_sources, NULL, sound_update_single);

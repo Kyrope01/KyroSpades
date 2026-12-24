@@ -738,11 +738,13 @@ static bool water_buffers_ensure(void) {
                 free(wr.render_cache);
                 free(wr.render_state);
                 free(wr.dirty_rows);
+                free(wr.seabed_cache);
                 wr.cache = NULL;
                 wr.state = NULL;
                 wr.render_cache = NULL;
                 wr.render_state = NULL;
                 wr.dirty_rows = NULL;
+                wr.seabed_cache = NULL;
                 wr.dirty_row_count = 0;
                 wr.size_x = wr.size_z = 0;
                 wr.render_size_x = wr.render_size_z = 0;

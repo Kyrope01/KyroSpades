@@ -6,6 +6,7 @@ h=r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #define log_error(...) ((void)0)
 #define ENET_EVENT_TYPE_RECEIVE 1
 #define ENET_EVENT_TYPE_DISCONNECT 2
@@ -17,6 +18,7 @@ void enet_peer_reset(ENetPeer* x){assert(x==&p);resets++;} void enet_peer_discon
 int enet_host_service(ENetHost* x,ENetEvent* e,int t){(void)x;(void)t;if(!event_type)return 0;e->type=event_type;event_type=0;return 1;}
 void enet_packet_destroy(void* x){(void)x;}
 int network_connected,network_logged_in,network_map_transfer_end,network_map_transfer;
+void* compressed_chunk_data; int compressed_chunk_data_size,compressed_chunk_data_offset,compressed_chunk_data_estimate;
 #define NOOP(name) void name(void){}
 NOOP(player_cancel_pending_block) NOOP(teamplay_reset_connection) NOOP(daytime_weather_reset_connection) NOOP(flashlight_ext_reset_connection) NOOP(flashlight_glare_reset) NOOP(edit_mode_reset_connection) NOOP(vr_presence_ext_reset_connection)
 NOOP(pie_menu_ext_reset_connection) NOOP(smoke_ext_reset_connection) NOOP(player_outfit_ext_reset_map) NOOP(client_key_reset_connection) NOOP(lighting_flashlight_reset) NOOP(demo_stop_record)

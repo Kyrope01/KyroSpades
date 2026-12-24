@@ -94,12 +94,18 @@ static void ping_sprite(int id, const TeamplayPing* p, float x, float y, float s
     glEnable(GL_BLEND); /* texture_draw_sector disables blend on legacy GL */
 }
 
+static GLboolean teamplay_depth_was_on;
 static void begin(void) {
+    teamplay_depth_was_on = glIsEnabled(GL_DEPTH_TEST);
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
-static void end(void) { glColor3f(1,1,1); glDisable(GL_BLEND); }
+static void end(void) {
+    glColor3f(1,1,1);
+    glDisable(GL_BLEND);
+    if(teamplay_depth_was_on) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+}
 static void label_color(float x, float y, const char* text, float alpha,
                         uint8_t red, uint8_t green, uint8_t blue) {
     if(!text || !*text) return;

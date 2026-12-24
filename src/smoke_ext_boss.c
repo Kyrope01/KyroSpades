@@ -404,6 +404,10 @@ void smoke_ext_boss_update(float dt) {
     bool seen[SMOKE_BOSS_MAX];
     memset(seen, 0, sizeof seen);
     const int count = smoke_ext_boss_count();
+    if(count == 0) {
+        memset(anims, 0, sizeof anims);
+        return;
+    }
     for(int k = 0; k < count; ++k) {
         const struct smoke_boss* ball = smoke_ext_boss_get(k);
         struct boss_anim* a = NULL;

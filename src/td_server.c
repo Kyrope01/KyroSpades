@@ -2201,7 +2201,7 @@ static void td_spawn_player(void) {
 		return;
 	}
 	td_player.alive = 1;
-	td_player.hp = 100;
+	td_player.hp = 100 + td_max_hp_bonus;
 	td_player.tool = TD_TOOL_WEAPON;
 	memset(&td_player.body, 0, sizeof(td_player.body));
 	td_player.body.pos.x = x;
@@ -4319,7 +4319,7 @@ static int td_store_apply_core(const td_store_item* item) {
 	switch(item->effect) {
 		case TD_STORE_CORE_REPAIR: {
 			int max, hp, heal;
-			if(!td_horde_running())
+			if(!td_horde_running() || td_horde_phase() == TD_HORDE_DEFEAT)
 				return 0;
 			max = td_horde_core_max_hp();
 			hp = td_horde_core_hp();
@@ -4480,26 +4480,42 @@ static int td_store_apply_seat(int seat, int index) {
 	}
 }
 
+static void td_store_reply(int seat, const char* text) {
+	if(seat)
+		td_send_seat_chat(seat, text);
+	else
+		td_send_chat(text);
+}
+
 /* The words for what stands in the store: the three shelves, and what
    each of them carries. */
-static void td_store_shelf_words(void) {
+static void td_store_shelf_words(int seat) {
 	static const char* names[3] = {"Weapons", "Perks", "Core"};
 	char text[1024];
 	size_t pos = 0;
 	pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "The store's shelves: ");
 	for(int cat = 0; cat < 3; ++cat) {
 		int first = 1;
-		pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "%s%s (", cat ? ", " : "", names[cat]);
+		int wrote = snprintf(text + pos, sizeof(text) - pos, "%s%s (", cat ? ", " : "", names[cat]);
+		if(wrote < 0) { text[pos] = 0; break; }
+		pos += (size_t)wrote;
+		if(pos >= sizeof(text)) { pos = sizeof(text) - 1; break; }
 		for(int k = 0; k < TD_STORE_ITEMS && pos < sizeof(text) - 2; ++k) {
 			if(td_store_catalog[k].category != cat)
 				continue;
-			pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "%s%s", first ? "" : " ", td_store_catalog[k].sku);
+			wrote = snprintf(text + pos, sizeof(text) - pos, "%s%s", first ? "" : " ", td_store_catalog[k].sku);
+			if(wrote < 0) break;
+			pos += (size_t)wrote;
+			if(pos >= sizeof(text)) { pos = sizeof(text) - 1; break; }
 			first = 0;
 		}
-		pos += (size_t)snprintf(text + pos, sizeof(text) - pos, ")");
+		if(pos < sizeof(text) - 1) {
+			wrote = snprintf(text + pos, sizeof(text) - pos, ")");
+			if(wrote > 0) pos += (size_t)wrote;
+		}
 	}
 	snprintf(text + pos, sizeof(text) - pos, ". Say /buy <name> for one; a class wears the best dress owned.");
-	td_send_chat(text);
+	td_store_reply(seat, text);
 }
 
 /* The word that buys: /buy <sku> charges the purse, and the answer is
@@ -4516,13 +4532,13 @@ static void td_store_command(const char* line, int seat) {
 
 	if(seat ? !td_seat_alive[seat]
 	        : (!td_player.alive || !td_player.spawned)) {
-		td_send_chat("Spawn in before you buy.");
+		td_store_reply(seat, "Spawn in before you buy.");
 		return;
 	}
 	while(*rest == ' ' || *rest == '\t')
 		++rest;
 	if(!rest[0] || strcmp(rest, "help") == 0) {
-		td_store_shelf_words();
+		td_store_shelf_words(seat);
 		return;
 	}
 	while(rest[n] && rest[n] != ' ' && rest[n] != '\t' && n < sizeof(sku) - 1) {
@@ -4534,7 +4550,7 @@ static void td_store_command(const char* line, int seat) {
 	if(index < 0) {
 		char text[96];
 		snprintf(text, sizeof(text), "No such thing: /buy %s", sku);
-		td_send_chat(text);
+		td_store_reply(seat, text);
 		return;
 	}
 	item = &td_store_catalog[index];
@@ -4556,20 +4572,20 @@ static void td_store_command(const char* line, int seat) {
 	if(item->max_level != TD_STORE_NONE && (int)owned[index] >= (int)item->max_level) {
 		char text[96];
 		snprintf(text, sizeof(text), "Already bought: %s", item->label);
-		td_send_chat(text);
+		td_store_reply(seat, text);
 		return;
 	}
 	if(item->prereq != TD_STORE_NONE && owned[item->prereq] < 1) {
 		char text[96];
 		snprintf(text, sizeof(text), "It needs %s first.", td_store_catalog[item->prereq].label);
-		td_send_chat(text);
+		td_store_reply(seat, text);
 		return;
 	}
 	if(*purse < item->price) {
 		char text[96];
 		snprintf(text, sizeof(text), "Not enough Zedcreds: %d asked, %d in hand.",
 		         item->price, *purse);
-		td_send_chat(text);
+		td_store_reply(seat, text);
 		return;
 	}
 	/* the card is owned the moment the verdict speaks, so the effects
@@ -4605,7 +4621,7 @@ static void td_store_command(const char* line, int seat) {
 		char text[128];
 		snprintf(text, sizeof(text), "%s bought for %d Zedcreds; %d in hand.",
 		         item->label, item->price, *purse);
-		td_send_chat(text);
+		td_store_reply(seat, text);
 	}
 }
 
@@ -9923,8 +9939,12 @@ static void td_spawn_guest(int seat, const unsigned char* data, size_t len) {
 	td_seat_hp[seat] = 100 + td_seat_max_hp_bonus[seat];
 	if(td_seat_hp[seat] > 255)
 		td_seat_hp[seat] = 255;
-	td_seat_grenades[seat] = 3;
-	td_seat_blocks[seat] = 50;
+	/* preserve store-bought pouches across respawns; initialise only when
+	   the seat has never risen before (values reset on disconnect). */
+	if(td_seat_grenades[seat] == 0 && td_seat_blocks[seat] == 0) {
+		td_seat_grenades[seat] = 3;
+		td_seat_blocks[seat] = 50;
+	}
 
 	color[0] = PACKET_SETCOLOR_ID;
 	color[1] = (unsigned char)seat;
@@ -11460,6 +11480,9 @@ static void* td_server_thread(void* arg) {
 							td_store_seat_resend[seat] = 0.0;
 							td_seat_hp[seat] = 0;
 							td_seat_pos_known[seat] = 0;
+							td_seat_max_hp_bonus[seat] = 0;
+							memset(td_seat_gun_damage_bonus[seat], 0,
+							       sizeof(td_seat_gun_damage_bonus[seat]));
 						}
 						/* the table is told the seat stood up: the
 						   avatar leaves the field, it does not
@@ -11722,6 +11745,7 @@ int td_server_start(const char* map_path) {
 				if(!written || !encoded || !written_size) {
 					log_warn("Tower Defense server: could not write the map %s back out", map_path);
 					free(written);
+					td_horde_stop();
 					libvxl_free(&td_world);
 					td_world_valid = 0;
 					free(vxl);
@@ -11732,6 +11756,7 @@ int td_server_start(const char* map_path) {
 					if(!compressor) {
 						log_warn("Tower Defense server: could not allocate the map compressor");
 						free(written);
+						td_horde_stop();
 						libvxl_free(&td_world);
 						td_world_valid = 0;
 						free(vxl);
@@ -11747,6 +11772,7 @@ int td_server_start(const char* map_path) {
 						if(!zlib_size) {
 							log_warn("Tower Defense server: could not compress map %s", map_path);
 							free(zlib_data);
+							td_horde_stop();
 							libvxl_free(&td_world);
 							td_world_valid = 0;
 							return 0;
@@ -11763,6 +11789,7 @@ int td_server_start(const char* map_path) {
 	   calling it again is the library's own idempotent way */
 	if(enet_initialize() != 0) {
 		log_warn("Tower Defense server: could not initialize ENet");
+		td_horde_stop();
 		td_release_map();
 		return 0;
 	}
@@ -11779,6 +11806,7 @@ int td_server_start(const char* map_path) {
 			/* someone else owns the port - an XRspades training host
 			   most likely - and the join that follows may still find it */
 			log_debug("Tower Defense server: port %d is already owned", TD_SERVER_PORT);
+			td_horde_stop();
 			td_release_map();
 			return 0;
 		}
@@ -11855,6 +11883,7 @@ int td_server_start(const char* map_path) {
 		enet_host_destroy(td_host);
 		td_host = NULL;
 		memset(td_seats, 0, sizeof(td_seats));
+		td_horde_stop();
 		td_release_map();
 		return 0;
 	}

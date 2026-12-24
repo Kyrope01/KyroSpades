@@ -959,6 +959,9 @@ void player_local_correct(float nx, float ny, float nz) {
 		p->pos.x = nx;
 		p->pos.y = ny;
 		p->pos.z = nz;
+		p->physics.eye.x = nx;
+		p->physics.eye.y = ny + player_height(p);
+		p->physics.eye.z = nz;
 		player_prev_snap(local_player_id);
 		view_offset.x = view_offset.y = view_offset.z = 0.0F;
 		return;

@@ -296,6 +296,7 @@ static int chunk_collect_draw_calls(float render_distance, bool use_camera_frust
         /* The candidate count grows beyond the old fixed map-sized array at
            large spectator/shadow distances, so size it from the actual scan. */
         int iter = CHUNKS_PER_DIM + 2 * overshoot;
+        if(iter > 2048) return -1;
         int cap = iter * iter;
         if(cap > chunk_draw_buf_cap) {
                 struct chunk_render_call* grown = realloc(chunk_draw_buf,

@@ -185,8 +185,6 @@ static void cameracontroller_update_crouch(struct Player* p, int pressed) {
 }
 
 void cameracontroller_fps(float dt) {
-	players[local_player_id].connected = 1;
-	players[local_player_id].alive = 1;
 
 	int cooldown = 0;
 	/* When a tool runs out (e.g. the 3rd grenade thrown, an empty gun), switch
@@ -287,15 +285,10 @@ void cameracontroller_fps(float dt) {
 		camera_z = players[local_player_id].physics.eye.z;
 	}
 
-	/* Gun lag = the legacy -0.4*vel.y offset... except the engine's
-	   VERTICAL axis is z (jump impulse and landing/fall detection both
-	   use velocity.z; y is a horizontal map-plane axis). The legacy code
-	   lagged a HORIZONTAL axis into the vertical gun offset - authentic
-	   historical bug. Lag the true vertical velocity instead:
-	   +z is down (falling = positive vel.z), so falling gives a positive
-	   offset -> the gun visibly stays up relative to the dropping eye.
-	   Smoothed so it never quantizes to the 60 Hz tick. */
-	gunlag_vel_smooth += (players[local_player_id].physics.velocity.z - gunlag_vel_smooth)
+	/* Stored player coordinates are KyroSpades' render frame after
+	   player_coordsystem_adjust2(): x/z horizontal, +y up. Lag the true
+	   vertical velocity (y) so falling lifts the gun relative to the eye. */
+	gunlag_vel_smooth += (-players[local_player_id].physics.velocity.y - gunlag_vel_smooth)
 						 * fminf(dt * 18.0F, 1.0F);
 	cameracontroller_gunlag_y = 0.4F * gunlag_vel_smooth;
 
@@ -315,9 +308,9 @@ void cameracontroller_fps(float dt) {
 	/* View bob phase advance (render-only effect; applied in
 	   cameracontroller_fps_render so aim rays stay unaffected) */
 	if(settings.view_bob) {
-		/* horizontal plane is x,y -- z is the VERTICAL axis here */
+		/* horizontal plane is x/z, y is up in the stored render frame */
 		float hsp = hypotf(players[local_player_id].physics.velocity.x,
-						   players[local_player_id].physics.velocity.y) * 32.0F;
+						   players[local_player_id].physics.velocity.z) * 32.0F;
 		float target = (!players[local_player_id].physics.airborne && hsp > 0.4F)
 			? fminf(hsp / 8.0F, 1.25F) * 0.8F : 0.0F;
 		cam_bob_strength += (target - cam_bob_strength) * fminf(dt * 8.0F, 1.0F);

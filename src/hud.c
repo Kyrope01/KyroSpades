@@ -6059,11 +6059,13 @@ static void hud_serverlist_load_news(void) {
                 if(current->tile_size <= 0.0F)
                         current->tile_size = 2.0F;
                 current->color = json_object_get_number(s, "color");
-                if(json_object_get_string(s, "image")) {
+                const char* image_name = json_object_get_string(s, "image");
+                if(image_name && !strchr(image_name, '/') && !strchr(image_name, '\\')
+                   && !strchr(image_name, ':') && !strstr(image_name, "..")) {
                         /* the picture is a living file beside the book: a plain
                            PNG in the Banner folder, named in the entry */
                         char path[256];
-                        snprintf(path, sizeof(path), "Banner/%s", json_object_get_string(s, "image"));
+                        snprintf(path, sizeof(path), "Banner/%s", image_name);
                         size_t img_size = 0;
                         unsigned char* img_data = file_load_sized(path, &img_size);
                         if(img_data && img_size) {
@@ -6093,6 +6095,10 @@ static void hud_serverlist_load_news(void) {
 
 void hud_deinit(void) {
         hud_serverlist_request_stop();
+        if(serverlist_news_fetch_started) {
+                pthread_join(serverlist_news_thread, NULL);
+                serverlist_news_fetch_started = 0;
+        }
 #ifdef JENKINS_BUILD
         if(request_version) http_release(request_version);
 #endif
@@ -6179,7 +6185,6 @@ static void hud_serverlist_init() {
                 hud_serverlist_load_news();
         if(!serverlist_news_fetch_started) {
                 if(pthread_create(&serverlist_news_thread, NULL, hud_serverlist_news_fetch, NULL) == 0) {
-                        pthread_detach(serverlist_news_thread);
                         serverlist_news_fetch_started = 1;
                 }
         }

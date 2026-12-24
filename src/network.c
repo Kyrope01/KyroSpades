@@ -176,7 +176,7 @@ static void printJoinMsg(int team, char* name) {
 }
 
 void read_PacketMapChunk(void* data, int len) {
-        if(demo_is_seeking() || len <= 0) return;
+        if(demo_is_seeking() || len <= 0 || !network_map_transfer) return;
 
         /* Map chunks arrive in network-sized pieces, but the old allocator
            grew by exactly 1 MiB. A chunk larger than the remaining capacity
@@ -380,12 +380,11 @@ void read_PacketBlockAction(void* data, int len) {
                                 for(int d = -1; d <= 1; d++) {
                                         int yy = gy + d;
                                         if(yy < min_y || yy >= map_size_y) continue;
+                                        int col = map_get(p->x, yy, p->y);
                                         map_set(p->x, yy, p->y, 0xFFFFFFFF);
                                         if(!edit_mode_any()) map_update_physics(p->x, yy, p->y);
-                                        if(d == 0 && !demo_mute_effects()) {
-                                                int col = map_get(p->x, yy, p->y);
+                                        if(d == 0 && !demo_mute_effects())
                                                 particle_create_block(col, p->x + 0.5F, yy + 0.5F, p->y + 0.5F, 2.5F, 1.0F, 8, 0.1F, 0.25F);
-                                        }
                                 }
                         }
                         break;
@@ -680,7 +679,11 @@ void read_PacketExistingPlayer(void* data, int len) {
                 edit_mode_clear_player(p->player_id);
                 if(!players[p->player_id].connected)
                         printJoinMsg(p->team, p->name);
-                player_save_corpse(p->player_id);
+                if(players[p->player_id].connected && players[p->player_id].alive)
+                        player_save_corpse(p->player_id);
+                flashlight_ext_reset_player(p->player_id, false);
+                vr_presence_ext_reset_player(p->player_id);
+                teamplay_player_spawned(p->player_id);
                 player_reset(&players[p->player_id]);
                 players[p->player_id].connected = 1;
                 players[p->player_id].alive = 1;
@@ -696,6 +699,12 @@ void read_PacketExistingPlayer(void* data, int len) {
                 players[p->player_id].ammo = weapon_ammo(p->weapon);
                 players[p->player_id].ammo_reserved = weapon_ammo_reserved(p->weapon);
                 strcpy(players[p->player_id].name, p->name);
+                player_prev_snap(p->player_id);
+                players[p->player_id].orientation.x = players[p->player_id].orientation_smooth.x
+                        = (p->team == TEAM_1) ? 1.0F : -1.0F;
+                players[p->player_id].orientation.y = players[p->player_id].orientation_smooth.y = 0.0F;
+                players[p->player_id].orientation.z = players[p->player_id].orientation_smooth.z = 0.0F;
+                players[p->player_id].has_network_orientation = 0;
         }
 }
 
@@ -724,7 +733,8 @@ void read_PacketCreatePlayer(void* data, int len) {
                         printJoinMsg(p->team, p->name);
                 flashlight_ext_reset_player(p->player_id, false);
                 vr_presence_ext_reset_player(p->player_id);
-                player_save_corpse(p->player_id);
+                if(players[p->player_id].connected && players[p->player_id].alive)
+                        player_save_corpse(p->player_id);
                 log_debug("Player created: id=%i name=%s team=%i", p->player_id, p->name, p->team);
                 player_reset(&players[p->player_id]);
                 players[p->player_id].connected = 1;
@@ -792,7 +802,8 @@ void read_PacketPlayerLeft(void* data, int len) {
         if(p->player_id < PLAYERS_MAX) {
                 log_debug("Player left: id=%i name=%s", p->player_id, players[p->player_id].name);
                 edit_mode_clear_player(p->player_id);
-                player_save_corpse(p->player_id);
+                if(players[p->player_id].connected && players[p->player_id].alive)
+                        player_save_corpse(p->player_id);
                 teamplay_player_left(p->player_id);
                 flashlight_ext_reset_player(p->player_id, true);
                 vr_presence_ext_reset_player(p->player_id);
@@ -1767,10 +1778,14 @@ static void read_PacketCrushKick(void* data, int len) {
         if(!net_finite_f32(kick[0]) || !net_finite_f32(kick[1]) || !net_finite_f32(kick[2])
            || fabsf(kick[0]) > 1000.0F || fabsf(kick[1]) > 1000.0F || fabsf(kick[2]) > 1000.0F)
                 return;
+        /* Wire velocity is (x, horizontal y, downward z); stored player
+           state is (x, up y, horizontal z). */
         p->physics.velocity.x += kick[0];
-        p->physics.velocity.y += kick[1];
-        /* z is the jump lift: the strongest lift wins. */
-        p->physics.velocity.z = p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2];
+        p->physics.velocity.z += kick[1];
+        /* Wire z is the jump lift; stored +y is up, so wire +z lift maps to
+           stored -y. The strongest lift wins. */
+        p->physics.velocity.y = p->physics.velocity.y > -kick[2]
+                ? p->physics.velocity.y : -kick[2];
 }
 
 /* Client Key (extension 2): the server sends one Challenge, this client answers
@@ -2130,8 +2145,29 @@ unsigned int network_ping() {
         return network_connected && peer ? peer->roundTripTime : 0;
 }
 
+static void network_free_map_transfer(void) {
+        if(compressed_chunk_data) {
+                free(compressed_chunk_data);
+                compressed_chunk_data = NULL;
+        }
+        compressed_chunk_data_size = 0;
+        compressed_chunk_data_offset = 0;
+        compressed_chunk_data_estimate = 0;
+        network_map_transfer = 0;
+        network_map_transfer_end = 0;
+}
+
 void network_disconnect() {
         player_cancel_pending_block();
+        if(compressed_chunk_data) {
+                free(compressed_chunk_data);
+                compressed_chunk_data = NULL;
+        }
+        compressed_chunk_data_size = 0;
+        compressed_chunk_data_offset = 0;
+        compressed_chunk_data_estimate = 0;
+        network_map_transfer = 0;
+        network_map_transfer_end = 0;
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
@@ -2255,6 +2291,7 @@ int network_connect_sub(char* ip, int port, int version) {
 }
 
 int network_connect(char* ip, int port) {
+        if(!network_connected) network_free_map_transfer();
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
@@ -2374,11 +2411,13 @@ static int network_connect_room_sub(const char* code, const char* password, int 
 /* A friend's match by its room code ("HK4M-7TRW"), with the room's password when it has
    one. network_room_needs_password() says the password was missing or wrong. */
 int network_connect_room(const char* code, const char* password) {
+        if(!network_connected) network_free_map_transfer();
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
         flashlight_glare_reset();
         edit_mode_reset_connection();
+        vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
@@ -2543,6 +2582,13 @@ void network_service(void) {
                                    transfer, and the transfer belongs to
                                    this connection: with the connection
                                    gone, the flag goes with it. */
+                                if(compressed_chunk_data) {
+                                        free(compressed_chunk_data);
+                                        compressed_chunk_data = NULL;
+                                }
+                                compressed_chunk_data_size = 0;
+                                compressed_chunk_data_offset = 0;
+                                compressed_chunk_data_estimate = 0;
                                 network_map_transfer = 0;
                                 demo_stop_record();
                                 teamplay_reset_connection();
@@ -2556,6 +2602,7 @@ void network_service(void) {
         damagenumbers_set_server_authoritative(false);
                                 player_outfit_ext_set_negotiated(false);
                                 player_outfit_ext_reset_map();
+                                client_key_reset_connection();
                                 lighting_flashlight_reset();
                                 glowing_blocks_clear();
                                 player_clear_corpses();

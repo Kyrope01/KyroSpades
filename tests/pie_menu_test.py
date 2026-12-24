@@ -304,7 +304,7 @@ static void server_menu_checks(void) {
     /* A command is sent exactly as any other Text is, GLOBAL included. */
     assert(pie_menu_open()); wedge(2); pie_menu_close(true);
     assert(sends == 3 && chat_kind == CHAT_TEAM);
-    assert(!strcmp(last_text, "/place 100.00 20.00 300.00 1.0000 0.0000 0.0000"));
+    assert(!strcmp(last_text, "/place 100.00 300.00 43.00 1.0000 0.0000 0.0000"));
     /* A blank slice cannot be chosen, as the centre cannot -- and a Tooltip
        alone does not make one choosable. */
     assert(pie_menu_open()); wedge(3);

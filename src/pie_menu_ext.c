@@ -56,7 +56,19 @@ static void store(char* dst, size_t cap, const uint8_t* s, size_t n, bool utf8, 
    client takes the menu itself when the menu opens, so an open menu keeps
    reading the pies it was opened on. */
 static PieMenu* menu;
-static PieMenu* retiring;
+/* Menus replaced while a radial menu is open stay alive until close. */
+static PieMenu* retired[64];
+static int retired_count;
+static void pie_menu_retire(PieMenu* old) {
+    if(!old) return;
+    if(retired_count < 64) retired[retired_count++] = old;
+    /* On extreme server spam, intentionally keep the pointer alive rather
+       than free one still referenced by the open menu. */
+}
+static void pie_menu_free_retired(void) {
+    for(int i = 0; i < retired_count; i++) free(retired[i]);
+    retired_count = 0;
+}
 static int menu_count;
 static bool server_owned; /* a Menu has been applied, an empty one included */
 static bool negotiated, frozen;
@@ -66,14 +78,13 @@ void pie_menu_ext_reset_connection(void) {
     server_owned = false;
     menu_count = 0;
     /* The menu belongs to the connection, not to the world and not to a
-       player: only a new connection clears it. */
+       player: only a new connection clears it. If a menu is currently held
+       open by pie_menu.c, retire it and let thaw release it. */
     if(frozen) {
-        free(retiring);
-        retiring = menu;
+        pie_menu_retire(menu);
     } else {
         free(menu);
-        free(retiring);
-        retiring = NULL;
+        pie_menu_free_retired();
     }
     menu = NULL;
 }
@@ -88,8 +99,7 @@ const PieMenu* pie_menu_ext_pie(int index) { return index >= 0 && index < menu_c
 void pie_menu_ext_freeze(void) { frozen = true; }
 void pie_menu_ext_thaw(void) {
     frozen = false;
-    free(retiring);
-    retiring = NULL;
+    pie_menu_free_retired();
 }
 
 bool pie_menu_ext_receive(const uint8_t* data, size_t len) {
@@ -176,8 +186,7 @@ bool pie_menu_ext_receive(const uint8_t* data, size_t len) {
     }
     /* Parsed whole, so from here it is applied whole. */
     if(frozen) {
-        free(retiring);
-        retiring = menu;
+        pie_menu_retire(menu);
     } else {
         free(menu);
     }

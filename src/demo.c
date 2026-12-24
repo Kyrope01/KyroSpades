@@ -18,6 +18,10 @@
 #endif
 
 #include "demo.h"
+#include "damagenumbers.h"
+#include "bloodmarks.h"
+#include "flashlight_glare.h"
+#include "flashlight_ext.h"
 #include "vr_presence_ext.h"
 #include "file.h"
 #include "window.h"
@@ -519,6 +523,7 @@ void demo_playback_close(void) {
     g_is_frozen    = false;
     network_connected  = 0;
     network_logged_in  = 0;
+    network_map_transfer = 0;
 }
 
 /* ── Update (called every frame when demo_is_playing()) ──────────── */
@@ -629,17 +634,23 @@ static struct DemoMapSnapshot* demo_map_for_time(float time) {
    instead of from t=0.  Returns 0 if no snapshot exists. */
 static int demo_reset_world(float time) {
     struct DemoMapSnapshot* m = demo_map_for_time(time);
-    if (!m) return 0;
+    if (!m) return -1;
 
     if(!map_vxl_load(m->data, m->size)) {
         log_warn("Could not restore the map for the seek");
-        return 0;
+        return -1;
     }
     chunk_rebuild_all();
     player_init();
     teamplay_reset_connection();
     /* A backward seek skips MapStart, so its resets happen here. */
+    flashlight_ext_reset_map();
+    flashlight_glare_reset();
     vr_presence_ext_reset_map();
+    player_outfit_ext_reset_map();
+    player_clear_corpses();
+    bloodmarks_clear();
+    damagenumbers_clear();
     /* The Time is per map, so a seek replays it from the packets. */
     daytime_weather_reset_world();
 
@@ -724,8 +735,9 @@ void demo_playback_seek(float time) {
     bool backward = time < DemoPlaybackState.current_time;
 
     if (backward) {
-        demo_reset_world(time); /* restores the map active at `time` */
-        demo_fast_replay_to(0, time);
+        int from = demo_reset_world(time); /* restores the map active at `time` */
+        if(from >= 0)
+            demo_fast_replay_to(from, time);
     } else if (!backward) {
         /* Forward: fast-dispatch the in-between packets exactly as
            demo_playback_update would, just with effects muted.  Map packets

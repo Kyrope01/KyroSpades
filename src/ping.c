@@ -189,7 +189,7 @@ void* ping_update(void* data) {
 
 	while(1) {
 		size_t drain = channel_size(&ping_queue);
-		for(size_t k = 0; (k < drain) || (!pings.size && window_time() - ping_start >= 8.0F); k++) {
+		for(size_t k = 0; k < drain; k++) {
 			struct ping_entry entry;
 			channel_await(&ping_queue, &entry);
 			if(entry.addr.port == 0) {

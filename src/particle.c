@@ -482,6 +482,8 @@ static void particle_fixed_texture_state(bool enabled) {
 }
 
 void particle_render() {
+        GLboolean particle_cull_was_on = glIsEnabled(GL_CULL_FACE);
+        GLboolean particle_blend_was_on = glIsEnabled(GL_BLEND);
         tesselator_clear(&particle_tesselator);
         tesselator_clear(&anim_tesselator);
         for(int i = 0; i < 3; i++)
@@ -550,7 +552,8 @@ void particle_render() {
                 glBindTexture(GL_TEXTURE_2D, 0);
                 glDisable(GL_BLEND);
                 particle_fixed_texture_state(false);
-                glEnable(GL_CULL_FACE);
+                if(particle_cull_was_on) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+                if(particle_blend_was_on) glEnable(GL_BLEND); else glDisable(GL_BLEND);
         }
 }
 
@@ -762,7 +765,12 @@ void particle_create_wisp(unsigned int color, float x, float y, float z, float r
 }
 
 void particle_create_rain(void) {
-        rain_timer += 0.016F;
+        static double rain_last_time = -1.0;
+        double rain_now = window_time();
+        float rain_dt = rain_last_time < 0.0 ? 0.016F : (float)(rain_now - rain_last_time);
+        rain_last_time = rain_now;
+        if(!(rain_dt >= 0.0F) || rain_dt > 0.25F) rain_dt = 0.016F;
+        rain_timer += rain_dt;
         if(rain_timer < 0.05F) {
                 return;
         }
@@ -775,6 +783,7 @@ void particle_create_rain(void) {
                 player_y = camera_y;
                 player_z = camera_z;
         } else {
+                if(local_player_id >= PLAYERS_MAX) return;
                 struct Player* local = &players[local_player_id];
                 if(!local || !local->connected) {
                         return;
@@ -838,7 +847,12 @@ void particle_create_rain(void) {
 }
 
 void particle_create_snow(void) {
-        snow_timer += 0.016F;
+        static double snow_last_time = -1.0;
+        double snow_now = window_time();
+        float snow_dt = snow_last_time < 0.0 ? 0.016F : (float)(snow_now - snow_last_time);
+        snow_last_time = snow_now;
+        if(!(snow_dt >= 0.0F) || snow_dt > 0.25F) snow_dt = 0.016F;
+        snow_timer += snow_dt;
         if(snow_timer < 0.05F) {
                 return;
         }
@@ -851,6 +865,7 @@ void particle_create_snow(void) {
                 player_y = camera_y;
                 player_z = camera_z;
         } else {
+                if(local_player_id >= PLAYERS_MAX) return;
                 struct Player* local = &players[local_player_id];
                 if(!local || !local->connected) {
                         return;

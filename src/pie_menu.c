@@ -128,12 +128,13 @@ static void take_aim(PieAim* out) {
     float l = sqrtf(vx * vx + vy * vy + vz * vz);
     if(l > 1e-6f) { vx /= l; vy /= l; vz /= l; }
     else { vx = vy = 0; vz = -1.f; }
+    /* PieAim is in AoS wire coordinates: x, horizontal y, downward z. */
     out->ray_x = camera_x;
-    out->ray_y = camera_y;
-    out->ray_z = camera_z;
+    out->ray_y = camera_z;
+    out->ray_z = 63.0F - camera_y;
     out->dir_x = vx;
-    out->dir_y = vy;
-    out->dir_z = vz;
+    out->dir_y = vz;
+    out->dir_z = (vy == 0.0F) ? 0.0F : -vy;
     int* cell = camera_terrain_pickEx(1, camera_x, camera_y, camera_z, vx, vy, vz);
     if(cell) {
         out->has_block = true;

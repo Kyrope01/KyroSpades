@@ -285,7 +285,7 @@ int main(void) {
     pkt[m++] = 0; pkt[m++] = 0; pkt[m++] = 0;
     pkt[m++] = 40; pkt[m++] = 0;  /* hp */
     pkt[m++] = 9;                 /* never named: shelved, not fatal */
-    for(int f = 0; f < 9; ++f) pkt[m++] = 0;
+    for(int f = 0; f < 10; ++f) pkt[m++] = 0;
     assert(smoke_ext_receive(pkt, m));
     assert(smoke_ext_boss_count() == 2);
     assert(smoke_ext_boss_get(0)->x == 8.0f && smoke_ext_boss_get(0)->z == 2.0f);
@@ -1996,7 +1996,8 @@ assert '#define PACKET_CRUSH_KICK_ID 40' in network_c
 assert 'static void read_PacketCrushKick' in network_c
 assert 'packets[PACKET_CRUSH_KICK_ID] = read_PacketCrushKick;' in network_c
 assert 'p->physics.velocity.x += kick[0];' in network_c
-assert 'p->physics.velocity.z < kick[2] ? p->physics.velocity.z : kick[2]' in network_c
+assert 'p->physics.velocity.z += kick[1];' in network_c
+assert 'p->physics.velocity.y > -kick[2]' in network_c
 cmake4 = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext_outfits.c' in cmake4
 dev2 = (root / 'dev.sh').read_text()
@@ -3034,7 +3035,7 @@ assert 'raw.githubusercontent.com/TheRealSerius/KyroSpades_TD/main/resources/Ban
 assert '#include "httpclient.h"' in hud_c12
 assert 'httpclient_download(url, "Banner/news.json", &opts, &res, err, sizeof(err)) == 0' in hud_c12
 assert 'pthread_create(&serverlist_news_thread, NULL, hud_serverlist_news_fetch, NULL)' in hud_c12
-assert 'pthread_detach(serverlist_news_thread)' in hud_c12
+assert 'pthread_join(serverlist_news_thread, NULL)' in hud_c12
 assert 'opts.user_agent = "KyroSpades";' in hud_c12
 assert 'opts.connect_timeout_ms = 5000;' in hud_c12
 assert 'opts.io_timeout_ms = 10000;' in hud_c12
@@ -3722,7 +3723,7 @@ assert 'td_seat_blocks[seat] = 50;' in td_c30
 # the seed sits in td_spawn_guest, not the host's own spawn: the
 # guest's colour line names the seat, the host's names zero, and the
 # CI broke the day the seed landed on the wrong one
-assert 'td_seat_hp[seat] = 100 + td_seat_max_hp_bonus[seat];\n\tif(td_seat_hp[seat] > 255)\n\t\ttd_seat_hp[seat] = 255;\n\ttd_seat_grenades[seat] = 3;\n\ttd_seat_blocks[seat] = 50;\n\n\tcolor[0] = PACKET_SETCOLOR_ID;\n\tcolor[1] = (unsigned char)seat;' in td_c30
+assert 'if(td_seat_grenades[seat] == 0 && td_seat_blocks[seat] == 0)' in td_c30
 assert td_c30.count('buf[0] = PACKET_SETHP_ID;') == 8  # the host's, the seat's, the guest's own, the crush's, the acid's, the blast's, the burst's and the boomer's
 # the world update says every seat at its own id: the walkers' first
 # id stays four, the seats below it, the wire's own order kept

@@ -537,8 +537,11 @@ void muzzleflash_render(const struct Player* p, int id, const struct kv6_t* mode
 	GLboolean depth_mask_was = GL_TRUE;
 	glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask_was);
 	GLint blend_src = GL_SRC_ALPHA, blend_dst = GL_ONE_MINUS_SRC_ALPHA;
-	glGetIntegerv(GL_BLEND_SRC_ALPHA, &blend_src);
-	glGetIntegerv(GL_BLEND_DST_ALPHA, &blend_dst);
+	GLint blend_src_a = GL_SRC_ALPHA, blend_dst_a = GL_ONE_MINUS_SRC_ALPHA;
+	glGetIntegerv(GL_BLEND_SRC_RGB, &blend_src);
+	glGetIntegerv(GL_BLEND_DST_RGB, &blend_dst);
+	glGetIntegerv(GL_BLEND_SRC_ALPHA, &blend_src_a);
+	glGetIntegerv(GL_BLEND_DST_ALPHA, &blend_dst_a);
 
 	matrix_push(matrix_model);
 	matrix_identity(matrix_model);
@@ -583,7 +586,7 @@ void muzzleflash_render(const struct Player* p, int id, const struct kv6_t* mode
 #endif
 	}
 
-	glBlendFunc((GLenum)blend_src, (GLenum)blend_dst);
+	glBlendFuncSeparate((GLenum)blend_src, (GLenum)blend_dst, (GLenum)blend_src_a, (GLenum)blend_dst_a);
 	if(!blend_was)
 		glDisable(GL_BLEND);
 	if(cull_was)
@@ -593,4 +596,19 @@ void muzzleflash_render(const struct Player* p, int id, const struct kv6_t* mode
 	glDepthMask(depth_mask_was);
 	matrix_pop(matrix_model);
 	matrix_upload();
+}
+
+void muzzleflash_deinit(void) {
+	if(tess_ready) {
+		tesselator_free(&cube_tess);
+		tesselator_free(&smoke_tess);
+		tess_ready = 0;
+	}
+	if(flash_glow_ready) {
+		/* flash_glow samples a static pixel buffer, so do not free it. */
+		if(flash_glow.texture_id)
+			glDeleteTextures(1, &flash_glow.texture_id);
+		memset(&flash_glow, 0, sizeof(flash_glow));
+		flash_glow_ready = 0;
+	}
 }

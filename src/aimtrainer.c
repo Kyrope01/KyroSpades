@@ -19,6 +19,16 @@
 static bool active;
 static struct GameState saved_gamestate;
 static float saved_fog[4];
+static struct {
+    int local_player_id;
+    int camera_mode;
+    float camera_x, camera_y, camera_z;
+    float rot_x, rot_y, cross_x, cross_y, muzzle_x, muzzle_y;
+    struct Position view_offset;
+    int health, blocks, grenades;
+    unsigned char lasttool;
+    int button_map[3];
+} saved_view;
 enum Difficulty { EASY, MEDIUM, HARD, PRO, DIFFICULTY_COUNT };
 static const struct DifficultyConfig {
     const char* name;
@@ -97,6 +107,18 @@ bool aimtrainer_start(void) {
         return false;
     saved_gamestate = gamestate;
     memcpy(saved_fog, fog_color, sizeof(saved_fog));
+    saved_view.local_player_id = local_player_id;
+    saved_view.camera_mode = camera_mode;
+    saved_view.camera_x = camera_x; saved_view.camera_y = camera_y; saved_view.camera_z = camera_z;
+    saved_view.rot_x = camera_rot_x; saved_view.rot_y = camera_rot_y;
+    saved_view.cross_x = camera_crosshair_rot_x; saved_view.cross_y = camera_crosshair_rot_y;
+    saved_view.muzzle_x = camera_muzzle_rot_x; saved_view.muzzle_y = camera_muzzle_rot_y;
+    saved_view.view_offset = view_offset;
+    saved_view.health = local_player_health;
+    saved_view.blocks = local_player_blocks;
+    saved_view.grenades = local_player_grenades;
+    saved_view.lasttool = local_player_lasttool;
+    memcpy(saved_view.button_map, button_map, sizeof saved_view.button_map);
     memset(&gamestate, 0, sizeof(gamestate));
     gamestate.gamemode_type = GAMEMODE_TC; /* No bases, flags or objectives. */
     gamestate.team_1 = (struct Team){"Trainee", 255, 255, 255};
@@ -146,7 +168,18 @@ void aimtrainer_stop(void) {
     player_init();
     gamestate = saved_gamestate;
     memcpy(fog_color, saved_fog, sizeof(saved_fog));
-    camera_mode = CAMERAMODE_SPECTATOR;
+    local_player_id = saved_view.local_player_id;
+    camera_mode = saved_view.camera_mode;
+    camera_x = saved_view.camera_x; camera_y = saved_view.camera_y; camera_z = saved_view.camera_z;
+    camera_rot_x = saved_view.rot_x; camera_rot_y = saved_view.rot_y;
+    camera_crosshair_rot_x = saved_view.cross_x; camera_crosshair_rot_y = saved_view.cross_y;
+    camera_muzzle_rot_x = saved_view.muzzle_x; camera_muzzle_rot_y = saved_view.muzzle_y;
+    view_offset = saved_view.view_offset;
+    local_player_health = saved_view.health;
+    local_player_blocks = saved_view.blocks;
+    local_player_grenades = saved_view.grenades;
+    local_player_lasttool = saved_view.lasttool;
+    memcpy(button_map, saved_view.button_map, sizeof button_map);
 }
 
 static int parse_difficulty(const char* name) {

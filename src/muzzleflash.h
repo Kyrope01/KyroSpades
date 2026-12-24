@@ -10,5 +10,6 @@ struct kv6_t;
    that player (stock or store/skin variant) so the flash sits on its muzzle.
    Call while matrix_model still holds that model's transform. */
 void muzzleflash_render(const struct Player* p, int id, const struct kv6_t* model);
+void muzzleflash_deinit(void);
 
 #endif

@@ -369,9 +369,9 @@ static bool parse_boss_full(const uint8_t* body, size_t len) {
 static bool parse_boss_move(const uint8_t* body, size_t len) {
     if(len < 1) return false;
     const int count = body[0];
-    if(len < 1 + 10 * (size_t)count) return false;
+    if(len < 1 + 11 * (size_t)count) return false;
     for(int k = 0; k < count; ++k) {
-        const uint8_t* q = body + 1 + 10 * (size_t)k;
+        const uint8_t* q = body + 1 + 11 * (size_t)k;
         const uint8_t id = q[0];
         for(int s = 0; s < SMOKE_BOSS_MAX; ++s) {
             if(!boss_live[s] || bosses[s].id != id) continue;

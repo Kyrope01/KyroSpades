@@ -69,6 +69,7 @@
 #include "lighting.h"
 #include "flashlight_ext.h"
 #include "flashlight_glare.h"
+#include "muzzleflash.h"
 #include "edit_mode.h"
 #include "glowing_blocks.h"
 #include "smoke_ext.h"
@@ -2296,6 +2297,7 @@ void deinit() {
         hud_deinit();
         map_deinit();
         particle_deinit();
+        muzzleflash_deinit();
         duststorm_deinit();
         snowstorm_deinit();
         tracer_deinit();

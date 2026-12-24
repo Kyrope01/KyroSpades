@@ -259,6 +259,7 @@ void smoke_ext_turrets_reset(void) {
         /* the shells fly over the old world too */
         memset(casings, 0, sizeof casings);
         casings_next = 0;
+        memset(anims, 0, sizeof anims);
 }
 
 /* The pillar's own colour by tier, the reference's own greens: the

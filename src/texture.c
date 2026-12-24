@@ -213,7 +213,12 @@ int texture_create_buffer(struct texture* t, int width, int height, unsigned cha
 void texture_delete(struct texture* t) {
         if(t->pixels)
                 free(t->pixels);
-        glDeleteTextures(1, &t->texture_id);
+        if(t->texture_id)
+                glDeleteTextures(1, &t->texture_id);
+        t->pixels = NULL;
+        t->texture_id = 0;
+        t->width = 0;
+        t->height = 0;
 }
 
 #define texture_emit_rotated(tx, ty, x, y, a) cos(a) * (x)-sin(a) * (y) + (tx), sin(a) * (x) + cos(a) * (y) + (ty)
