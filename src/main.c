@@ -1562,7 +1562,7 @@ void display() {
                                                 glUniform1f(postproc.uni_flare_sun_brightness, fl_sun_brightness);
                                                 glUniform1f(postproc.uni_flare_strength, 1.0F);
                                                 glUniform1f(glx_uniform_location(postproc.flare_shader, "useCloudMask"),
-                                                            sky_drawn && (settings.sky_clouds || settings.enhanced_visuals) ? 1.0F : 0.0F);
+                                                            sky_drawn && settings.sky_clouds ? 1.0F : 0.0F);
 
                                                 if(postproc.flare_applied) {
                                                         glUniform1f(postproc.uni_flare_include_scene, 0.0F);

@@ -33,7 +33,8 @@ assert 'SKY_OUT = vec4(color, 1.0 - cloud_opacity)' in sky
 assert main.count('uniform float useCloudMask;') == 2
 assert main.count('texture2D(rendered, clamp(sunUV') == 1
 assert main.count('texture2D(rendered,clamp(sunUV') == 1
-assert 'sky_drawn && (settings.sky_clouds || settings.enhanced_visuals) ? 1.0F : 0.0F' in main
+assert 'sky_drawn && settings.sky_clouds ? 1.0F : 0.0F' in main
+assert '(settings.sky_clouds || enhanced_sky)' not in (root / 'src/sky.c').read_text()
 assert 'step(1.0, sunDepth)' in main and 'step(1.0,sunDepth)' in main
 assert 'flashlight_beams_render' not in main
 assert not (root / 'src/flashlight_beams.c').exists()
