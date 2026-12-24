@@ -64,7 +64,7 @@ build_dep() { # dir [extra cmake args...]
 	local dir="$1"; shift
 	echo ">> building $dir for $IOS_SYSROOT/$IOS_ARCH"
 	cmake -S "$SRC/$dir" -B "$BUILD/$dir" -G "$GEN" "${TC_ARGS[@]}" "$@"
-	cmake --build "$BUILD/$dir" --config Release
+	cmake --build "$BUILD/$dir" --config Release --parallel "$(sysctl -n hw.logicalcpu)"
 	cmake --install "$BUILD/$dir" --config Release
 }
 
@@ -92,13 +92,22 @@ build_dep libdeflate \
 	-DLIBDEFLATE_BUILD_GZIP=OFF
 
 # ── The app itself ────────────────────────────────────────────────────────────
+ENET_LIB="$PREFIX/lib/libenet.a"
+[ -f "$ENET_LIB" ] || ENET_LIB="$PREFIX/lib/static/libenet.a"
+if [ ! -f "$ENET_LIB" ]; then
+	echo "!! could not find installed libenet.a under $PREFIX" >&2
+	exit 1
+fi
+
 echo ">> configuring KyroSpades"
 cmake -S "$ROOT" -B "$BUILD/app" -G "$GEN" "${TC_ARGS[@]}" \
 	-DENABLE_SDL=ON -DENABLE_OPENGLES=ON -DENABLE_TOUCH=ON -DENABLE_SOUND=ON \
+	-DENABLE_VIDEO_RECORDING=OFF \
+	-DSDL2_DIR="$PREFIX/lib/cmake/SDL2" \
 	-DOPENAL_INCLUDE_DIR="$PREFIX/include" \
 	-DOPENAL_LIBRARY="$PREFIX/lib/libopenal.a" \
 	-Denet_INCLUDE_DIR="$PREFIX/include" \
-	-Denet_LIBRARY="$PREFIX/lib/static/libenet.a" \
+	-Denet_LIBRARY="$ENET_LIB" \
 	-Ddeflate_INCLUDE_DIR="$PREFIX/include" \
 	-Ddeflate_LIBRARY="$PREFIX/lib/libdeflate.a"
 
@@ -106,7 +115,7 @@ echo ">> building KyroSpades"
 # Overlays can preserve archive mtimes older than an earlier object file.
 # Clean the build outputs rather than touching tracked source timestamps:
 # this ensures the staged overlay is recompiled on every bundle build.
-cmake --build "$BUILD/app" --config Release --clean-first
+cmake --build "$BUILD/app" --config Release --clean-first --parallel "$(sysctl -n hw.logicalcpu)"
 
 # ── Assemble the (unsigned) .app bundle ───────────────────────────────────────
 # The CMake target writes the executable + a full resource payload (resources/,

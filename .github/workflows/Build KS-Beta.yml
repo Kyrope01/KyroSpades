@@ -208,6 +208,7 @@ jobs:
         run: |
           set -euo pipefail
           DEPS="$GITHUB_WORKSPACE/deps-prefix"
+          JOBS="$(sysctl -n hw.logicalcpu)"
           mkdir -p "$DEPS/lib" "$DEPS/include"
           COMMON="-DCMAKE_BUILD_TYPE=Release \
                   -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
@@ -220,7 +221,7 @@ jobs:
             curl -L -o glew.tgz https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.tgz
             tar xzf glew.tgz
             cmake -S glew-2.2.0/build/cmake -B glew-build $COMMON -DBUILD_SHARED_LIBS=OFF -DBUILD_UTILS=OFF
-            cmake --build glew-build
+            cmake --build glew-build --parallel "$JOBS"
             cmake --install glew-build
           fi
 
@@ -229,7 +230,7 @@ jobs:
             curl -L -o enet.tar.gz https://github.com/lsalzman/enet/archive/refs/tags/v1.3.18.tar.gz
             tar xzf enet.tar.gz
             cmake -S enet-1.3.18 -B enet-build $COMMON
-            cmake --build enet-build
+            cmake --build enet-build --parallel "$JOBS"
             cp enet-build/libenet.a "$DEPS/lib/"
             cp -r enet-1.3.18/include/enet "$DEPS/include/"
           fi
@@ -242,7 +243,7 @@ jobs:
                   -DLIBDEFLATE_BUILD_SHARED_LIB=OFF \
                   -DLIBDEFLATE_BUILD_STATIC_LIB=ON \
                   -DLIBDEFLATE_BUILD_GZIP=OFF
-            cmake --build libdeflate-build
+            cmake --build libdeflate-build --parallel "$JOBS"
             cmake --install libdeflate-build
           fi
 
@@ -268,9 +269,9 @@ jobs:
           cd build/KyroSpades
           mkdir -p lib
           set -e
-          for lib in avcodec avformat avutil swresample swscale; do
+          for lib in avcodec avformat avutil swresample swscale SDL2; do
             path=$(otool -L client | awk -v l="lib$lib" '$1 ~ l {print $1}')
-            [ -n "$path" ] && cp -n "$path" lib/
+            [ -n "$path" ] && [ -f "$path" ] && cp -n "$path" lib/
           done
           changed=1
           while [ "$changed" = "1" ]; do
@@ -290,17 +291,33 @@ jobs:
           done
           for f in lib/*.dylib; do
             name=$(basename "$f")
-            install_name_tool -id "@loader_path/lib/$name" "$f" 2>/dev/null || true
+            install_name_tool -id "@loader_path/$name" "$f" 2>/dev/null || true
             for dep in $(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}'); do
               case "$dep" in
                 /usr/lib/*|/System/*|@loader_path/*|@rpath/*) ;;
                 *)
                   dylib=$(basename "$dep")
-                  [ -f "lib/$dylib" ] && install_name_tool -change "$dep" "@loader_path/lib/$dylib" "$f"
+                  [ -f "lib/$dylib" ] && install_name_tool -change "$dep" "@loader_path/$dylib" "$f"
                   ;;
               esac
             done
           done
+          for dep in $(otool -L client | tail -n +2 | awk '{print $1}'); do
+            case "$dep" in
+              /usr/lib/*|/System/*|@loader_path/*|@rpath/*) ;;
+              *)
+                dylib=$(basename "$dep")
+                [ -f "lib/$dylib" ] && install_name_tool -change "$dep" "@loader_path/lib/$dylib" client
+                ;;
+            esac
+          done
+          leftover=$(otool -L client | tail -n +2 | awk '{print $1}' \
+                     | grep -Ev '^(/usr/lib/|/System/|@loader_path/|@rpath/)' || true)
+          if [ -n "$leftover" ]; then
+            echo "::error::client still references unbundled absolute dylib paths:"
+            echo "$leftover"
+            exit 1
+          fi
 
       - name: Verify macOS binary arch + min OS (macOS)
         if: matrix.platform == 'macos'
@@ -385,7 +402,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-android/deps-install
-          key: android-arm64-api21-enet1.3.18-libdeflate1.20-openal1.23.1
+          key: android-v4-arm64-v8a-api21-enet1.3.18-libdeflate1.20-openal1.23.1
 
       - name: Build native deps (enet + libdeflate)
         run: |
@@ -500,6 +517,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Sync upstream KyroSpades
+        uses: ./.github/actions/upstream-sync
 
       - name: Select Xcode (iPhoneOS SDK)
         run: |
