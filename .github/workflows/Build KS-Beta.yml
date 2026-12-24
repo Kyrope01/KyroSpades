@@ -1,8 +1,6 @@
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ci/beta-build, main]
 
 jobs:
   build:
