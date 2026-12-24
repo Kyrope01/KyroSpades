@@ -432,7 +432,13 @@ if(ENABLE_SOUND)
         endif()
         if(IOS)
                 # Static openal-soft on iOS uses the CoreAudio backend and is C++.
-                target_link_libraries(${KS_TARGET} "-framework AudioToolbox" "-framework CoreAudio" c++)
+                # AudioUnit is its own framework on iOS and exports the
+                # AudioComponent/AudioUnit symbols used by the backend.
+                target_link_libraries(${KS_TARGET} "-framework AudioToolbox" "-framework CoreAudio" "-framework AudioUnit" c++)
+        elseif(APPLE)
+                # macOS also builds openal-soft statically from source; link the
+                # C++ runtime explicitly because the game target is pure C.
+                target_link_libraries(${KS_TARGET} c++)
         endif()
         target_compile_definitions(${KS_TARGET} PRIVATE USE_SOUND)
 endif()

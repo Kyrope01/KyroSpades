@@ -1749,10 +1749,6 @@ int window_cpucores() {
 	long n = sysconf(_SC_NPROCESSORS_ONLN);
 	return n > 0 ? (int)n : 1;
 #endif
-#if defined(OS_APPLE)
-	long n = sysconf(_SC_NPROCESSORS_ONLN);
-	return n > 0 ? (int)n : 1;
-#endif
 #ifdef OS_LINUX
 #ifdef USE_TOUCH
 	long count = sysconf(_SC_NPROCESSORS_ONLN);

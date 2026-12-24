@@ -169,7 +169,19 @@ jobs:
           key: macos-x86_64-target11-glew2.2.0-sdl2.30.10-enet1.3.18-libdeflate1.19
       - name: Install build tools (macOS)
         if: matrix.platform == 'macos'
-        run: brew install cmake pkg-config ffmpeg
+        timeout-minutes: 10
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          set -euo pipefail
+          # Only install the lightweight tools. Installing ffmpeg with Homebrew
+          # pulls in a huge dependency tree and can stall for 30+ minutes on
+          # hosted macOS runners. If ffmpeg/libavcodec is already present CMake
+          # uses it; otherwise video recording is disabled cleanly.
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
       - name: Build dependencies from source (macOS)
         if: matrix.platform == 'macos'
         env:
@@ -559,7 +571,12 @@ jobs:
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
           xcrun --sdk iphoneos --show-sdk-version
       - name: Install ninja
-        run: brew install ninja || true
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
       - name: Cache iOS native deps
         uses: actions/cache@v4
         with:
@@ -570,7 +587,7 @@ jobs:
             build-ios/openal-soft
             build-ios/enet
             build-ios/libdeflate
-          key: ios-arm64-sdl2.30.10-openal1.23.1-enet1.3.18-libdeflate1.20
+          key: ios-arm64-v2-sdl2.30.10-openal1.23.1-enet1.3.18-libdeflate1.20
       - name: Build unsigned .app
         run: |
           chmod +x build_ios.sh
