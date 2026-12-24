@@ -8,6 +8,11 @@ are available for Android, Windows, MacOS, and Linux (glibc).
 
 KyroSpades has a [Discord server](https://discord.gg/FM7vSxtug4).
 
+For contributors and AI coding agents, start with
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
+[`docs/AI_WORKFLOW.md`](docs/AI_WORKFLOW.md) and
+[`docs/TESTING.md`](docs/TESTING.md).
+
 ## Singleplayer and friends by code
 <dl>
 <dt>Singleplayer
