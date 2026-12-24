@@ -513,7 +513,7 @@ jobs:
 
   build-ios:
     name: Build for iOS
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     # Same hosted-macOS capacity story as the macos-15-intel leg above: the
     # run stays green when the runner never shows up, the job keeps its own
