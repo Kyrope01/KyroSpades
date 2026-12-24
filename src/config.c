@@ -39,7 +39,7 @@
 struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login = 1,
                                   .smoke_extension = 1,
                                   .killfeed_distance = 1, .iron_sight = 0,
-                                  .ui_scale = 125, .muzzle_flash = 1}, settings_tmp;
+                                  .ui_scale = 125, .muzzle_flash = 1, .enhanced_visuals = 1}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;
 struct list config_keys;
@@ -393,7 +393,7 @@ void config_save() {
         config_seti("client", "chromatic_aberration", settings.chromatic_aberration);
         config_setf("client", "chromatic_aberration_strength", settings.chromatic_aberration_strength);
         config_seti("client", "color_correction", settings.color_correction);
-        config_seti("client", "vibrant_colors", settings.vibrant_colors);
+        config_seti("client", "enhanced_visuals", settings.enhanced_visuals);
         config_seti("client", "dynamic_lights", settings.dynamic_lights);
         config_seti("client", "all_player_flashlights", settings.all_player_flashlights);
         config_seti("client", "flash_lights", settings.flash_lights);
@@ -414,6 +414,8 @@ void config_save() {
         config_seti("client", "player_technical_stats", settings.player_technical_stats);
         config_seti("client", "rain", settings.rain);
         config_seti("client", "snow", settings.snow);
+        config_seti("client", "snow_storm", settings.snow_storm);
+        config_seti("client", "dust_storm", settings.dust_storm);
         config_seti("client", "rain_snow_3d", settings.rain_snow_3d);
         config_seti("client", "particle_animations", settings.particle_animations);
         config_setf("client", "rifle_ads_fov", settings.rifle_ads_fov);
@@ -606,7 +608,7 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.chromatic_aberration_strength, chromatic_aberration_strength,
                                fmaxf(0.0F, fminf(10.0F, atof(value))));
                 IMPORT_SETTING(settings.color_correction, color_correction, atoi(value) ? 1 : 0);
-                IMPORT_SETTING(settings.vibrant_colors, vibrant_colors, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.enhanced_visuals, enhanced_visuals, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.dynamic_lights, dynamic_lights, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.all_player_flashlights, all_player_flashlights, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.flash_lights, flash_lights, atoi(value) ? 1 : 0);
@@ -628,6 +630,8 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.player_technical_stats, player_technical_stats, atoi(value));
                 IMPORT_SETTING(settings.rain, rain, atoi(value));
                 IMPORT_SETTING(settings.snow, snow, atoi(value));
+                IMPORT_SETTING(settings.snow_storm, snow_storm, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.dust_storm, dust_storm, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.rain_snow_3d, rain_snow_3d, atoi(value));
                 IMPORT_SETTING(settings.particle_animations, particle_animations, atoi(value));
                 IMPORT_SETTING(settings.rifle_ads_fov, rifle_ads_fov, fmaxf(5.0F, fminf(atof(value), CAMERA_DEFAULT_FOV)));
@@ -2131,6 +2135,26 @@ void config_reload() {
                                  .name = "Snow",
                                  .category = "Weather",
                          });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.snow_storm,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .help = "Fast wind-driven snow storm with steep slanted flakes",
+                                 .name = "Snow storm",
+                                 .category = "Weather",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.dust_storm,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .help = "Blowing dust with dynamic swirls and dust devils",
+                                 .name = "Dust storm",
+                                 .category = "Weather",
+                         });
 
         list_add(&config_settings,
                          &(struct config_setting) {
@@ -2138,8 +2162,8 @@ void config_reload() {
                                  .type = CONFIG_TYPE_INT,
                                  .min = 0,
                                  .max = 1,
-                                 .help = "Enable 3D rain and snow (full cube rendering)",
-                                 .name = "3D Rain & Snow",
+                                 .help = "Render all weather particles as 3D cubes instead of billboards",
+                                 .name = "3D Particles",
                                  .category = "Weather",
                          });
 
@@ -2181,12 +2205,12 @@ void config_reload() {
 
         list_add(&config_settings,
                          &(struct config_setting) {
-                                 .value = &settings_tmp.vibrant_colors,
+                                 .value = &settings_tmp.enhanced_visuals,
                                  .type = CONFIG_TYPE_INT,
                                  .min = 0,
                                  .max = 1,
-                                 .help = "Richer, more vivid colours with gentle contrast (off by default)",
-                                 .name = "Vibrant Colors",
+                                 .help = "Bundles the richer colour grade with the sky gradient and clouds",
+                                 .name = "Enhanced Visuals",
                                  .category = "Graphic Settings",
                                  .subcategory = "Color",
                          });

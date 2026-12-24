@@ -141,12 +141,13 @@ bool pie_menu_ext_receive(const uint8_t* data, size_t len) {
                 free(fresh);
                 return false;
             }
-            /* A Text is sent as the client sends chat, so it is kept exactly
-               as the server encoded it; Label and Tooltip are drawn only. */
+            /* Text is sent as the client normally sends chat: decode Code
+               Page 437 to UTF-8 so network_send_chat's 0xff prefix is truthful
+               and every non-ASCII slice survives the trip. */
             const uint8_t* text_bytes = bytes;
             size_t text_n = n;
             slice->text_utf8 = utf8;
-            store(slice->text, sizeof slice->text, bytes, n, utf8, false);
+            store(slice->text, sizeof slice->text, bytes, n, utf8, true);
             if(!read_string(data, len, &pos, &bytes, &n, &utf8)) {
                 log_warn("Pie Menu refused: the label of slice %d of pie %u is not a string", s, i);
                 free(fresh);

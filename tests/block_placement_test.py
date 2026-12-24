@@ -4,7 +4,7 @@ import subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 player=(root/'src/player.c').read_text()
 geometry=player[player.index('int overlaps_with_player('):player.index('\nint button_map[3];')]
-logic=player[player.index('static bool pending_block;'):player.index('\n#define FALL_DAMAGE_VELOCITY')]
+logic=player[player.index('static bool pending_block;'):player.index('static void player_edit_view_hit')]
 stub=r'''
 #include <stdbool.h>
 #include <assert.h>
@@ -13,6 +13,7 @@ stub=r'''
 #define PLAYERS_MAX 256
 #define PLAYER_ID_SERVER 255
 #define CAMERAMODE_FPS 1
+#define CAMERAMODE_SPECTATOR 2
 #define TEAM_SPECTATOR 255
 #define TOOL_BLOCK 1
 #define SCREEN_NONE 0
@@ -40,8 +41,11 @@ struct smoke_store;
 const struct smoke_store* smoke_ext_store(void) {return 0;}
 bool map_isair(int x,int y,int z) {return !((neighbor && x==solid_x && y==solid_y && z==solid_z) || (occupied && x==pos[0] && y==pos[1] && z==pos[2]));}
 int* camera_terrain_pick_local(int mode) {(void)mode;return pick_valid ? pos : 0;}
+int* camera_terrain_pick(int mode) {(void)mode;return pick_valid ? pos : 0;}
 void network_sync_build_state(void) {synced++;}
 void network_send(int id, void* data, int n) {(void)n;assert(id==13);last=*(struct PacketBlockAction*)data;sent++;}
+int edit_mode_local(void) {return 0;}
+int edit_mode_player(int id) {(void)id;return 0;}
 '''
 checks=r'''
 int main(void) {
@@ -129,6 +133,9 @@ void particle_create_block(int c,float x,float y,float z,float a,float b,int n,f
 void glowing_blocks_confirm_local_build(int x,int y,int z){(void)x;(void)y;(void)z;}
 void sound_create(int t,void* s,float x,float y,float z){(void)t;(void)s;(void)x;(void)y;(void)z;}
 int map_cube_line(int x,int y,int z,int x2,int y2,int z2,struct Point* out){(void)y2;(void)z2;int n=x2-x+1;for(int i=0;i<n;i++) if(out) out[i]=(struct Point){x+i,y,z};return n;}
+int map_cube_line_full(int x,int y,int z,int x2,int y2,int z2,struct Point* out){return map_cube_line(x,y,z,x2,y2,z2,out);}
+int edit_mode_player(unsigned char id){(void)id;return 0;}
+int edit_mode_any(void){return 0;}
 '''
 packet_checks=r'''
 int main(void){

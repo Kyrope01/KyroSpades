@@ -78,6 +78,7 @@ extern float tactical_sprint_amount;
 #include "pie_menu.h"
 #include "teamplay.h"
 #include "teamplay_draw.h"
+#include "edit_mode.h"
 #include "demo.h"
 #include "rpc.h"
 #include "map.h"
@@ -4264,7 +4265,8 @@ static void hud_ingame_scroll(double yoffset) {
                 }
                 return; /* Do not switch weapons while inspecting the scoreboard. */
         }
-        if(camera_mode == CAMERAMODE_FPS && yoffset != 0.0F) {
+        if((camera_mode == CAMERAMODE_FPS
+            || (camera_mode == CAMERAMODE_SPECTATOR && edit_mode_local())) && yoffset != 0.0F) {
                 int h = players[local_player_id].held_item;
                 if(!players[local_player_id].items_show)
                         local_player_lasttool = h;
@@ -4279,7 +4281,7 @@ static void hud_ingame_scroll(double yoffset) {
                         if(h < 0) h = 3;
                         if(h > 3) h = 0;
                         int empty = 0;
-                        if(h == TOOL_BLOCK && local_player_blocks == 0) empty = 1;
+                        if(h == TOOL_BLOCK && local_player_blocks == 0 && !edit_mode_local()) empty = 1;
                         if(h == TOOL_GUN && local_player_ammo + local_player_ammo_reserved == 0) empty = 1;
                         if(h == TOOL_GRENADE && local_player_grenades == 0) empty = 1;
                         if(!empty) break;
@@ -4446,13 +4448,14 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                         }
                 }
                 if(local_player_drag_active && action == WINDOW_RELEASE && players[local_player_id].held_item == TOOL_BLOCK) {
-                        int* pos = camera_terrain_pick_local(0);
-                        if(pos != NULL && pos[1] > 1
-                           && player_block_in_range(pos[0], pos[1], pos[2])
-                           && !overlaps_with_player(pos[0], pos[1], pos[2])) {
-                                int amount = map_cube_line(local_player_drag_x, local_player_drag_z, 63 - local_player_drag_y, pos[0],
+                        bool edit_local = edit_mode_local();
+                        int* pos = player_block_pick();
+                        if(pos != NULL && pos[1] >= (edit_local ? 1 : 2)
+                           && (edit_local || (player_block_in_range(pos[0], pos[1], pos[2])
+                                              && !overlaps_with_player(pos[0], pos[1], pos[2])))) {
+                                int amount = map_cube_line_full(local_player_drag_x, local_player_drag_z, 63 - local_player_drag_y, pos[0],
                                                                                    pos[2], 63 - pos[1], NULL);
-                                if(amount > 0 && amount <= local_player_blocks) {
+                                if(amount > 0 && (edit_local || amount <= local_player_blocks)) {
                                         struct PacketBlockLine line;
                                         line.player_id = local_player_id;
                                         line.sx = local_player_drag_x;
@@ -4463,22 +4466,22 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                                         line.ez = 63 - pos[1];
                                         network_sync_build_state();
                                         network_send(PACKET_BLOCKLINE_ID, &line, sizeof(line));
-                                        /* Predict the line cost locally; the
-                                           server's PlayerProperties already
-                                           accounts for it, so the echo handler
-                                           must not subtract these again. */
-                                        local_player_blocks -= amount;
+                                        /* Predict the line cost locally; Edit Mode
+                                           never spends blocks. */
+                                        if(!edit_local)
+                                                local_player_blocks -= amount;
                                 }
                                 players[local_player_id].item_showup = window_time();
                         }
                 }
                 local_player_drag_active = 0;
+                bool edit_local = edit_mode_local();
                 if(action == WINDOW_PRESS && players[local_player_id].held_item == TOOL_BLOCK
-                   && window_time() - players[local_player_id].item_showup >= 0.5F) {
-                        int* pos = camera_terrain_pick_local(0);
-                        if(pos != NULL && pos[1] > 1
-                           && player_block_in_range(pos[0], pos[1], pos[2])
-                           && !overlaps_with_player(pos[0], pos[1], pos[2])) {
+                   && (edit_local || window_time() - players[local_player_id].item_showup >= 0.5F)) {
+                        int* pos = player_block_pick();
+                        if(pos != NULL && pos[1] >= (edit_local ? 1 : 2)
+                           && (edit_local || (player_block_in_range(pos[0], pos[1], pos[2])
+                                              && !overlaps_with_player(pos[0], pos[1], pos[2])))) {
                                 local_player_drag_active = 1;
                                 local_player_drag_x = pos[0];
                                 local_player_drag_y = pos[1];
@@ -4511,7 +4514,9 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
         }
         if(button == WINDOW_MOUSE_RMB && action == WINDOW_PRESS) {
                 players[local_player_id].input.buttons.rmb_start = window_time();
-                if(camera_mode == CAMERAMODE_BODYVIEW || camera_mode == CAMERAMODE_SPECTATOR) {
+                if((camera_mode == CAMERAMODE_BODYVIEW || camera_mode == CAMERAMODE_SPECTATOR)
+                   && !(edit_mode_local() && (players[local_player_id].held_item == TOOL_BLOCK
+                                              || players[local_player_id].held_item == TOOL_SPADE))) {
                         if(camera_mode == CAMERAMODE_SPECTATOR)
                                 cameracontroller_bodyview_mode = 1;
                         int found = 0;
@@ -4596,7 +4601,9 @@ void hud_ingame_mouseclick(double x, double y, int button, int action, int mods)
                         }
                 }
 
-                if(camera_mode == CAMERAMODE_BODYVIEW || camera_mode == CAMERAMODE_SPECTATOR) {
+                if((camera_mode == CAMERAMODE_BODYVIEW || camera_mode == CAMERAMODE_SPECTATOR)
+                   && !(edit_mode_local() && (players[local_player_id].held_item == TOOL_BLOCK
+                                              || players[local_player_id].held_item == TOOL_SPADE))) {
                         if(camera_mode == CAMERAMODE_SPECTATOR)
                                 cameracontroller_bodyview_mode = 1;
                         int found = 0;
@@ -5032,7 +5039,9 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                                 hud_switch_next_player();
                         }
 
-                        if(!aimtrainer_active() && screen_current == SCREEN_NONE && camera_mode == CAMERAMODE_FPS) {
+                        if(!aimtrainer_active() && screen_current == SCREEN_NONE
+                           && (camera_mode == CAMERAMODE_FPS
+                               || (camera_mode == CAMERAMODE_SPECTATOR && edit_mode_local()))) {
                                 unsigned char tool_switch = 0;
                                 switch(key) {
                                         case WINDOW_KEY_TOOL1:

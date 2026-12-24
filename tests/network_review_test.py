@@ -70,8 +70,10 @@ int main(void){
  unsigned char shortchat[]={255,CHAT_BIG}; read_PacketChatMessage(shortchat,2); assert(!strcmp(shown,""));
  unsigned char popup[]={255,CHAT_INFO,'a','b'}; read_PacketChatMessage(popup,4); assert(!strcmp(shown,"ab"));
  bytes[0]=255;bytes[1]=CHAT_SYSTEM; read_PacketChatMessage(bytes,2000); assert(strlen(network_custom_reason)==252 && chats==1); /* the mode's voice stands in the chat too */
- bytes[0]=0;bytes[1]=CHAT_ALL; read_PacketChatMessage(bytes,2000); assert(chats==2 && strlen(shown)<=255);
- bytes[1]=200; read_PacketChatMessage(bytes,2000); assert(chats==2);
+ unsigned char ureason[]={255,CHAT_SYSTEM,0xff,'H',0xc3,0xa9}; read_PacketChatMessage(ureason,6); assert(!strcmp(network_custom_reason,"H\xc3\xa9"));
+ unsigned char creason[]={255,CHAT_SYSTEM,0x82,'t',0x82}; read_PacketChatMessage(creason,5); assert(!strcmp(network_custom_reason,"\xc3\xa9t\xc3\xa9"));
+ bytes[0]=0;bytes[1]=CHAT_ALL; read_PacketChatMessage(bytes,2000); assert(chats==4 && strlen(shown)<=255);
+ bytes[1]=200; read_PacketChatMessage(bytes,2000); assert(chats==4);
  char ip[32];int port;
  assert(network_identifier_split("aos://4294967295:32887",ip,&port) && !strcmp(ip,"255.255.255.255"));
  assert(!network_identifier_split("aos://4294967296",ip,&port));

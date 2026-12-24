@@ -62,24 +62,12 @@ static void diamond(float x, float y, float r, uint8_t red, uint8_t green, uint8
     glColor4f(1,1,1,alpha*(.12f+.72f*blink));
     glx_draw_vertices_3d(rim,24,GL_TRIANGLES);
 }
-/* Use the sender's team colour (or our team's colour for server-owned
- * waypoints); keep the server colour if the team is unknown. */
-static void ping_color(int id, const TeamplayPing* p, uint8_t* red, uint8_t* green, uint8_t* blue) {
-    *red = p->red; *green = p->green; *blue = p->blue;
-    int team = id != 255 && players[id].connected ? players[id].team : players[local_player_id].team;
-    if(team == TEAM_1) {
-        *red = gamestate.team_1.red; *green = gamestate.team_1.green; *blue = gamestate.team_1.blue;
-    } else if(team == TEAM_2) {
-        *red = gamestate.team_2.red; *green = gamestate.team_2.green; *blue = gamestate.team_2.blue;
-    }
-}
-
 /* Same frame grid and 24-fps playback as the block-debris particles, but
  * screen-facing and larger so it stays legible at waypoint distances.
  * The half-texel inset prevents GL_LINEAR bleeding adjacent atlas frames. */
 static void ping_sprite(int id, const TeamplayPing* p, float x, float y, float size, float alpha) {
-    uint8_t red, green, blue;
-    ping_color(id, p, &red, &green, &blue);
+    uint8_t red = p->red, green = p->green, blue = p->blue;
+    (void)id;
     struct texture* t = &texture_particle_anim;
     if(!t->texture_id || t->width <= 0 || t->height <= 0) {
         diamond(x, y, size * .3f, red, green, blue, alpha, p->age);
@@ -187,7 +175,11 @@ void teamplay_draw_world(void) {
         char line[110];
         snprintf(line, sizeof(line), "%s%s%s", m->show_name ? players[id].name : "",
                  m->show_name && *m->reason ? ": " : "", m->reason);
-        if(*line) label_color(px, py + 20.f, line, 1.f, m->red, m->green, m->blue);
+        if(*line) {
+            uint8_t red, green, blue;
+            teamplay_mark_color(id, m, &red, &green, &blue);
+            label_color(px, py + 20.f, line, 1.f, red, green, blue);
+        }
     }
     if(teamplay_overlay_opacity() > 0.f && camera_mode == CAMERAMODE_FPS
        && players[local_player_id].team != TEAM_SPECTATOR) {
@@ -237,9 +229,11 @@ void teamplay_draw_map(float left,float top,float width,float height,float origi
         float r=fminf(6.f,fmaxf(3.f,height*.01f));
         if(x<left+r || x>left+width-r || y>top-r || y<top-height+r) continue;
         glEnable(GL_BLEND);
+        uint8_t red, green, blue;
+        teamplay_mark_color(id, m, &red, &green, &blue);
         glColor4f(0,0,0,.85f);
         glx_draw_ring_segment_2d(x,y,0,r+1.f,0,2.f*TP_PI,24);
-        glColor4f(m->red/255.f,m->green/255.f,m->blue/255.f,1.f);
+        glColor4f(red/255.f,green/255.f,blue/255.f,1.f);
         glx_draw_ring_segment_2d(x,y,0,r,0,2.f*TP_PI,24);
     }
     end();

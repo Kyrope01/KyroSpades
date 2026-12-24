@@ -153,21 +153,19 @@ int main(void) {
     assert(!strcmp(pie_menu_ext_pie(0)->slice[0].text, "\xc3\xa9t\xc3\xa9"));
     assert(!strcmp(pie_menu_ext_pie(0)->theme, ""));    /* an empty Theme is none */
 
-    /* A Code Page 437 Label is decoded for drawing, its Text is kept as sent. */
+    /* Code Page 437 Label and Text are both decoded to UTF-8. */
     n = menu_raw(pkt, "\x82t\x82", "\x82t\x82", "");
     assert(pie_menu_ext_receive(pkt, n));
     const PieSlice* cp = &pie_menu_ext_pie(0)->slice[0];
-    assert(!cp->text_utf8 && !strcmp(cp->text, "\x82t\x82"));
+    assert(!cp->text_utf8 && !strcmp(cp->text, "\xc3\xa9t\xc3\xa9"));
     assert(!strcmp(cp->label, "\xc3\xa9t\xc3\xa9"));
 
-    /* An empty Label draws the Text, and the Text is kept as the server sent
-       it -- so the drawn copy must be decoded too, or the same bytes come out
-       as mojibake here and as "été" one slice over. Note the receive above
-       freed the menu `cp` points into, so nothing here may read it. */
+    /* An empty Label draws the Text; both are UTF-8 now. Note the receive
+       above freed the menu `cp` points into, so nothing here may read it. */
     n = menu_raw(pkt, "\x82t\x82", "", "");
     assert(pie_menu_ext_receive(pkt, n));
     const PieSlice* fb = &pie_menu_ext_pie(0)->slice[0];
-    assert(!fb->text_utf8 && !strcmp(fb->text, "\x82t\x82")); /* still sent as sent */
+    assert(!fb->text_utf8 && !strcmp(fb->text, "\xc3\xa9t\xc3\xa9"));
     assert(!strcmp(fb->label, "\xc3\xa9t\xc3\xa9"));          /* but drawn decoded */
 
     /* A Text longer than the client's cap is cut, never mid-codepoint. */

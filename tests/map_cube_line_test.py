@@ -21,8 +21,8 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 source = (root / 'src' / 'map.c').read_text()
 
-start = source.index('int map_cube_line(')
-end = source.index('\n}\n', start) + len('\n}\n')
+start = source.index('static int map_cube_line_capped(')
+end = source.index('\nstatic int lerp', start)
 cube_line = source[start:end]
 
 # Coordinate-convention guard: in this function c.z is protocol height

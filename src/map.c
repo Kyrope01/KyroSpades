@@ -71,6 +71,15 @@ void fog_color_render(float out[3]) {
         out[0] = fog_color[0] * scale;
         out[1] = fog_color[1] * scale;
         out[2] = fog_color[2] * scale;
+        if(settings.dust_storm) {
+                /* The storm loads the air with sunlit sand: blend a warm dust
+                   colour into the fog, breathing a little with the wind. */
+                float pulse = 0.30F + 0.06F * sinf((float)window_time() * 0.23F
+                        + camera_x * 0.015F + camera_z * 0.011F);
+                out[0] += (0.78F * scale - out[0]) * pulse;
+                out[1] += (0.64F * scale - out[1]) * pulse;
+                out[2] += (0.45F * scale - out[2]) * pulse;
+        }
 }
 
 struct damaged_voxel {
@@ -906,7 +915,8 @@ void map_set(int x, int y, int z, unsigned int color) {
 }
 
 // Copyright (c) Mathias Kaerlev 2011-2012 (but might be original code by Ben himself)
-int map_cube_line(int x1, int y1, int z1, int x2, int y2, int z2, struct Point* cube_array) {
+static int map_cube_line_capped(int x1, int y1, int z1, int x2, int y2, int z2,
+                                struct Point* cube_array, int capacity) {
         struct Point c, d;
         long ixi, iyi, izi, dx, dy, dz, dxi, dyi, dzi;
         int count = 0;
@@ -962,11 +972,12 @@ int map_cube_line(int x1, int y1, int z1, int x2, int y2, int z2, struct Point* 
         if(izi >= 0)
                 dz = dzi - dz;
 
+        if(capacity < 1) capacity = 1;
         while(1) {
-                if(cube_array != NULL)
+                if(cube_array != NULL && count < capacity)
                         cube_array[count] = c;
-
-                if(count++ == 63)
+                count++;
+                if(count >= capacity)
                         return count;
 
                 if(c.x == x2 && c.y == y2 && c.z == z2)
@@ -996,6 +1007,16 @@ int map_cube_line(int x1, int y1, int z1, int x2, int y2, int z2, struct Point* 
                         }
                 }
         }
+}
+
+int map_cube_line(int x1, int y1, int z1, int x2, int y2, int z2, struct Point* cube_array) {
+        return map_cube_line_capped(x1, y1, z1, x2, y2, z2, cube_array, 64);
+}
+
+/* Edit Mode Block Lines are not capped at the base protocol's 64 points.
+   A line across the 512x512x64 world has at most 1088 steps. */
+int map_cube_line_full(int x1, int y1, int z1, int x2, int y2, int z2, struct Point* cube_array) {
+        return map_cube_line_capped(x1, y1, z1, x2, y2, z2, cube_array, 1200);
 }
 
 static int lerp(int a, int b, int amt) { // amt from 0 to 8

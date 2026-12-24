@@ -34,6 +34,7 @@
 #include "damagenumbers.h"
 #include "lighting.h"
 #include "smoke_ext_store.h"
+#include "edit_mode.h"
 
 float weapon_reload_start, weapon_last_shot;
 unsigned char weapon_reload_inprogress = 0;
@@ -460,6 +461,18 @@ void weapon_shoot() {
 			case CAMERA_HITTYPE_BLOCK:
 				if(aimtrainer_active())
 					break; /* Keep the arena intact. */
+				if(edit_mode_local()) {
+					if(hit.y >= 1 && hit.y < map_size_y) {
+						struct PacketBlockAction blk;
+						blk.action_type = ACTION_DESTROY;
+						blk.player_id = local_player_id;
+						blk.x = hit.x;
+						blk.y = hit.z;
+						blk.z = 63 - hit.y;
+						network_send(PACKET_BLOCKACTION_ID, &blk, sizeof(blk));
+					}
+					break;
+				}
 				map_damage(hit.x, hit.y, hit.z, weapon_block_damage(players[local_player_id].weapon));
 				if(map_damage_action(hit.x, hit.y, hit.z) && hit.y > 1) {
 					struct PacketBlockAction blk;

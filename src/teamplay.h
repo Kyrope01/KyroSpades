@@ -31,6 +31,10 @@ extern TeamplayMark teamplay_marks[TEAMPLAY_PLAYERS];
 void teamplay_player_spawned(int id);
 void teamplay_apply_pending(void);
 bool teamplay_can_overlay(void);
+/* Colour for an ESP mark on each surface; blinks with team colour while
+   TEAM_ESP also reveals the marked teammate. */
+void teamplay_mark_color(int id, const TeamplayMark* mark,
+                         uint8_t* red, uint8_t* green, uint8_t* blue);
 void teamplay_overlay_hold(bool held);
 float teamplay_overlay_opacity(void);
 

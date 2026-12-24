@@ -123,7 +123,7 @@ assert "scoreboard_scroll_accum -= yoffset * 3.0F;" in HUD
 assert "return; /* Do not switch weapons while inspecting the scoreboard. */" in HUD
 assert HUD.index("static int scoreboard_is_open(void)") < HUD.index("static void hud_ingame_scroll")
 assert HUD.index("if(scoreboard_is_open())", HUD.index("static void hud_ingame_scroll")) < HUD.index(
-    "if(camera_mode == CAMERAMODE_FPS && yoffset != 0.0F)", HUD.index("static void hud_ingame_scroll")
+    "if((camera_mode == CAMERAMODE_FPS", HUD.index("static void hud_ingame_scroll")
 )
 assert "thumb_height" in HUD and "thumb_top" in HUD
 assert "#define SCOREBOARD_BORDER_WIDTH 1.5F" in HEADER.read_text()

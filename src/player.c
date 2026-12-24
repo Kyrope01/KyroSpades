@@ -50,6 +50,7 @@
 #include "lighting.h"
 #include "muzzleflash.h"
 #include "flashlight_ext.h"
+#include "edit_mode.h"
 #include "vr_presence_ext.h"
 #include "smoke_ext.h"
 #include "smoke_ext_outfits.h"
@@ -220,7 +221,7 @@ static float os_sway_x=0, os_sway_y=0, os_last_rot_x=0, os_last_rot_y=0;
 static int os_sway_initialized=0;
 static float os_lerp_smooth(float cur,float tgt,float dt,float p){float f=1.0f-powf(p,dt);return cur+(tgt-cur)*f;}
 
-static void player_draw_esp_box(struct Player* p, unsigned char red, unsigned char green, unsigned char blue);
+static void player_draw_esp_body(struct Player* p, unsigned char red, unsigned char green, unsigned char blue, int filled);
 static void player_esp_team_color(int team, unsigned char* red, unsigned char* green, unsigned char* blue);
 
 struct GameState gamestate;
@@ -308,18 +309,31 @@ static int pending_x, pending_y, pending_z;
 void player_cancel_pending_block(void) { pending_block = false; }
 
 static bool build_context_valid(void) {
+    bool editing = edit_mode_local();
     if(!network_connected || !network_logged_in || network_map_transfer || demo_is_playing() ||
-       local_player_id == PLAYER_ID_SERVER || button_map[1] || camera_mode != CAMERAMODE_FPS || !local_player_blocks || screen_current != SCREEN_NONE ||
+       local_player_id == PLAYER_ID_SERVER || button_map[1] || screen_current != SCREEN_NONE ||
        chat_input_mode != CHAT_NO_INPUT || !hud_active->render_world)
         return false;
     const struct Player* p = &players[local_player_id];
+    if(editing) {
+        bool spectating = p->team == TEAM_SPECTATOR || camera_mode == CAMERAMODE_SPECTATOR;
+        return p->connected && p->held_item == TOOL_BLOCK && !p->input.keys.sprint
+               && (camera_mode == CAMERAMODE_FPS || spectating);
+    }
+    if(camera_mode != CAMERAMODE_FPS || !local_player_blocks)
+        return false;
     return p->connected && p->alive && p->team != TEAM_SPECTATOR &&
            p->held_item == TOOL_BLOCK && !p->input.keys.sprint;
 }
 
 static bool block_target_valid(int x, int y, int z) {
-    if(x < 0 || x >= map_size_x || y <= 1 || y >= map_size_y || z < 0 || z >= map_size_z ||
-       !map_isair(x, y, z) || !player_block_in_range(x, y, z))
+    bool editing = edit_mode_local();
+    if(x < 0 || x >= map_size_x || y < (editing ? 1 : 2) || y >= map_size_y ||
+       z < 0 || z >= map_size_z || !map_isair(x, y, z))
+        return false;
+    if(editing)
+        return true; /* unlimited distance and air building */
+    if(!player_block_in_range(x, y, z))
         return false;
     static const int dirs[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     for(int i = 0; i < 6; ++i) {
@@ -332,8 +346,11 @@ static bool block_target_valid(int x, int y, int z) {
 
 static bool send_block(int x, int y, int z) {
     struct Player* p = &players[local_player_id];
-    if(!build_context_valid() || window_time() - p->item_showup < 0.5F ||
-       !block_target_valid(x,y,z) || overlaps_with_player(x,y,z)) return false;
+    bool editing = edit_mode_local();
+    static double last_edit_build = -1.0;
+    if(editing && last_edit_build == window_time()) return false;
+    if(!build_context_valid() || (!editing && window_time() - p->item_showup < 0.5F) ||
+       !block_target_valid(x,y,z) || (!editing && overlaps_with_player(x,y,z))) return false;
     struct PacketBlockAction blk = {0};
     blk.player_id = local_player_id;
     blk.action_type = ACTION_BUILD;
@@ -344,21 +361,30 @@ static bool send_block(int x, int y, int z) {
        waiting for the echo would make the HUD lag a full round trip. Predict
        the decrement here only -- the echo handlers must not decrement again
        or every build is counted twice and the stock never refills correctly.
-       the tower spends no block: the store's word heard once is the tower's
-       own mark, and the hand it raises stands in a standing fifty, built
-       with and never spent, the same word the wire keeps saying. */
-    if(!smoke_ext_store() && local_player_blocks)
-        local_player_blocks--;
+       In Edit Mode the player never runs out of blocks, so no stock moves.
+       the tower spends no block: its own store (smoke_ext_store) stands down
+       the prediction too. */
+    if(!smoke_ext_store() && local_player_blocks) {
+        if(!editing)
+            local_player_blocks--;
+    }
+    if(editing) last_edit_build = window_time();
     p->item_showup = window_time();
     return true;
 }
 
+int* player_block_pick(void) {
+    return edit_mode_local() ? camera_terrain_pick(0) : camera_terrain_pick_local(0);
+}
+
 bool player_try_place_block(void) {
-    if(!build_context_valid() || pending_block || window_time() - players[local_player_id].item_showup < 0.5F)
+    bool editing = edit_mode_local();
+    if(!build_context_valid() || pending_block ||
+       (!editing && window_time() - players[local_player_id].item_showup < 0.5F))
         return false;
-    int* pos = camera_terrain_pick_local(0);
+    int* pos = player_block_pick();
     if(!pos || !block_target_valid(pos[0],pos[1],pos[2])) return false;
-    if(overlaps_with_player(pos[0],pos[1],pos[2])) {
+    if(!editing && overlaps_with_player(pos[0],pos[1],pos[2])) {
         if(players[local_player_id].physics.airborne) {
             pending_x=pos[0]; pending_y=pos[1]; pending_z=pos[2]; pending_block=true;
         }
@@ -376,6 +402,56 @@ void player_update_pending_block(void) {
     }
     if(!overlaps_with_player(pending_x,pending_y,pending_z) && send_block(pending_x,pending_y,pending_z))
         pending_block = false;
+}
+
+static void player_edit_view_hit(struct Camera_HitType* hit) {
+    float rx, ry, rz;
+    if(settings.free_aim && camera_mode == CAMERAMODE_FPS)
+        camera_vector_from_angles(camera_crosshair_rot_x, camera_crosshair_rot_y, &rx, &ry, &rz);
+    else
+        camera_vector_from_angles(camera_rot_x, camera_rot_y, &rx, &ry, &rz);
+    camera_hit(hit, local_player_id, camera_x, camera_y, camera_z, rx, ry, rz, camera_hit_range());
+}
+
+static bool player_edit_block_action(int action, const struct Camera_HitType* hit) {
+    if(hit->type != CAMERA_HITTYPE_BLOCK) return false;
+    /* Wire z 63 is the indestructible layer; z 62 is Kyro y == 1. */
+    if(hit->y < 1 || hit->y >= map_size_y) return false;
+    struct PacketBlockAction blk = {0};
+    blk.player_id = local_player_id;
+    blk.action_type = action;
+    blk.x = hit->x; blk.y = hit->z; blk.z = 63 - hit->y;
+    network_sync_build_state();
+    network_send(PACKET_BLOCKACTION_ID, &blk, sizeof(blk));
+    return true;
+}
+
+/* Edit Mode lets the local player build and destroy at any distance, with no
+   cooldown, and from the spectator camera when not on a team. */
+void player_edit_mode_update(void) {
+    if(!edit_mode_local() || demo_is_playing() || !network_connected || !network_logged_in
+       || network_map_transfer || screen_current != SCREEN_NONE || chat_input_mode != CHAT_NO_INPUT)
+        return;
+    struct Player* p = &players[local_player_id];
+    if(p->held_item == TOOL_BLOCK) {
+        if(button_map[0]) player_try_place_block();
+        return;
+    }
+    if(p->held_item != TOOL_SPADE || !p->connected) return;
+    if(camera_mode == CAMERAMODE_SELECTION || camera_mode == CAMERAMODE_DEATH) return;
+    struct Camera_HitType hit;
+    if(button_map[0]) {
+        player_edit_view_hit(&hit);
+        if(player_edit_block_action(ACTION_DESTROY, &hit)) {
+            p->spade_use_type = 1; p->spade_used = 1; p->spade_use_timer = game_time();
+        }
+    }
+    if(button_map[1]) {
+        player_edit_view_hit(&hit);
+        if(player_edit_block_action(ACTION_SPADE, &hit)) {
+            p->spade_use_type = 2; p->spade_used = 1; p->spade_use_timer = game_time();
+        }
+    }
 }
 
 #define FALL_DAMAGE_VELOCITY 0.58F
@@ -1088,6 +1164,7 @@ void player_render_all() {
 				players[k].spade_use_timer = 0;
 		}
 		if(players[k].alive && players[k].held_item == TOOL_SPADE
+		   && !(k == local_player_id && edit_mode_local())
 		   && (players[k].input.buttons.lmb || players[k].input.buttons.rmb)
 		   && game_time() - players[k].item_showup >= 0.5F) {
 			// now run a hitscan and see if any block or player is in the way
@@ -1261,7 +1338,7 @@ void player_render_all() {
 			if(player_is_obscured(players + k)) {
 				unsigned char red, green, blue;
 				player_esp_team_color(players[k].team, &red, &green, &blue);
-				player_draw_esp_box(players + k, red, green, blue);
+				player_draw_esp_body(players + k, red, green, blue, 1);
 			}
 		}
 	}
@@ -1282,9 +1359,11 @@ void player_render_all() {
 			if(!marked && !(teammates && p->team == team)) continue;
 			if(!player_in_view(p) || !player_is_obscured(p)) continue;
 			unsigned char red, green, blue;
-			if(marked) { red = mark->red; green = mark->green; blue = mark->blue; }
+			if(marked) teamplay_mark_color(k, mark, &red, &green, &blue);
 			else player_esp_team_color(p->team, &red, &green, &blue);
-			player_draw_esp_box(p, red, green, blue);
+			/* A server ESP mark is a body outline; the client's own TEAM_ESP
+			   pass keeps its filled box. */
+			player_draw_esp_body(p, red, green, blue, !marked);
 		}
 	}
 
@@ -1405,9 +1484,12 @@ static void player_esp_team_color(int team, unsigned char* red, unsigned char* g
 	}
 }
 
-static void player_esp_draw_part(const struct hitbox* box, unsigned char red, unsigned char green, unsigned char blue) {
-	glColor3ub(10, 10, 10);
-	player_esp_draw_hitbox(box, 1);
+static void player_esp_draw_part(const struct hitbox* box, unsigned char red, unsigned char green, unsigned char blue,
+                                 int filled) {
+	if(filled) {
+		glColor3ub(10, 10, 10);
+		player_esp_draw_hitbox(box, 1);
+	}
 	glColor3ub(red, green, blue);
 	player_esp_draw_hitbox(box, 0);
 }
@@ -1545,7 +1627,8 @@ void player_collision(const struct Player* p, Ray* ray, struct player_intersecti
 	matrix_pop(matrix_model);
 }
 
-static void player_draw_esp_box(struct Player* p, unsigned char red, unsigned char green, unsigned char blue) {
+static void player_draw_esp_body(struct Player* p, unsigned char red, unsigned char green, unsigned char blue,
+                                 int filled) {
 	if(!p->alive || p->team == TEAM_SPECTATOR)
 		return;
 
@@ -1609,14 +1692,14 @@ static void player_draw_esp_box(struct Player* p, unsigned char red, unsigned ch
 	matrix_pointAt(matrix_model, ox, oy, oz);
 	matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
 	matrix_upload();
-	player_esp_draw_part(&box_head, red, green, blue);
+	player_esp_draw_part(&box_head, red, green, blue, filled);
 
 	matrix_identity(matrix_model);
 	matrix_translate(matrix_model, p->physics.eye.x, p->physics.eye.y + height, p->physics.eye.z);
 	matrix_pointAt(matrix_model, ox, 0.0F, oz);
 	matrix_rotate(matrix_model, 90.0F, 0.0F, 1.0F, 0.0F);
 	matrix_upload();
-	player_esp_draw_part(torso, red, green, blue);
+	player_esp_draw_part(torso, red, green, blue, filled);
 
 	matrix_push(matrix_model);
 	matrix_translate(matrix_model, torso->size[0] * 0.1F * 0.5F - leg->size[0] * 0.1F * 0.5F,
@@ -1625,7 +1708,7 @@ static void player_draw_esp_box(struct Player* p, unsigned char red, unsigned ch
 	matrix_rotate(matrix_model, 45.0F * foot_function(p) * a, 1.0F, 0.0F, 0.0F);
 	matrix_rotate(matrix_model, 45.0F * foot_function(p) * b, 0.0F, 0.0F, 1.0F);
 	matrix_upload();
-	player_esp_draw_part(leg, red, green, blue);
+	player_esp_draw_part(leg, red, green, blue, filled);
 	matrix_pop(matrix_model);
 
 	matrix_translate(matrix_model, -torso->size[0] * 0.1F * 0.5F + leg->size[0] * 0.1F * 0.5F,
@@ -1634,7 +1717,7 @@ static void player_draw_esp_box(struct Player* p, unsigned char red, unsigned ch
 	matrix_rotate(matrix_model, -45.0F * foot_function(p) * a, 1.0F, 0.0F, 0.0F);
 	matrix_rotate(matrix_model, -45.0F * foot_function(p) * b, 0.0F, 0.0F, 1.0F);
 	matrix_upload();
-	player_esp_draw_part(leg, red, green, blue);
+	player_esp_draw_part(leg, red, green, blue, filled);
 
 	matrix_identity(matrix_model);
 	matrix_translate(matrix_model, p->physics.eye.x, p->physics.eye.y + height, p->physics.eye.z);
@@ -1647,10 +1730,10 @@ static void player_draw_esp_box(struct Player* p, unsigned char red, unsigned ch
 	matrix_rotate(matrix_model, angles[0], 1.0F, 0.0F, 0.0F);
 	matrix_rotate(matrix_model, angles[1], 0.0F, 1.0F, 0.0F);
 	matrix_upload();
-	player_esp_draw_part(&box_arm_left, red, green, blue);
+	player_esp_draw_part(&box_arm_left, red, green, blue, filled);
 	matrix_rotate(matrix_model, -45.0F, 0.0F, 1.0F, 0.0F);
 	matrix_upload();
-	player_esp_draw_part(&box_arm_right, red, green, blue);
+	player_esp_draw_part(&box_arm_right, red, green, blue, filled);
 
 	matrix_pop(matrix_model);
 	glDepthMask(depth_write_was_on);

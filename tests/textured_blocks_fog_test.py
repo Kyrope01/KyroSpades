@@ -48,6 +48,8 @@ void water_render(void) { rec("water_render"); }
 void kv6_calclight(int a, int b, int c) { (void)a; (void)b; (void)c; rec("kv6_calclight"); }
 void matrix_upload(void) { rec("matrix_upload"); }
 void particle_render(void) { rec("particle_render"); }
+void duststorm_render(void) { }
+void snowstorm_render(void) { }
 void tracer_render(void) { rec("tracer_render"); }
 void grenade_render(void) { rec("grenade_render"); }
 void map_damaged_voxels_render(void) { rec("map_damaged_voxels_render"); }

@@ -24,6 +24,7 @@
 #include "network.h"
 #include "daytime_weather.h"
 #include "teamplay.h"
+#include "edit_mode.h"
 #include "map.h"
 #include "player.h"
 #include "chunk.h"
@@ -505,6 +506,7 @@ bool demo_playback_open(const char* filename) {
 
 void demo_playback_close(void) {
     teamplay_reset_connection();
+    edit_mode_reset_connection();
     vr_presence_ext_reset_connection();
     free_packets();
     memset(&DemoPlaybackState, 0, sizeof(DemoPlaybackState));

@@ -375,7 +375,7 @@ static void server_menu_checks(void) {
     int sent = sends, pinged = pings;
     assert(pie_menu_open()); wedge(0); pie_menu_close(true);
     assert(pings == pinged && sends == sent + 1 && chat_kind == CHAT_ALL);
-    assert(!strcmp(last_text, "/pingmark 105.00 300.00 43.00 \x82t\x82"));
+    assert(!strcmp(last_text, "/pingmark 105.00 300.00 43.00 \xc3\xa9t\xc3\xa9"));
     /* An aim that met nothing leaves %h empty and the server to answer. */
     spec_hit = CAMERA_HITTYPE_NONE;
     assert(pie_menu_open()); wedge(1); pie_menu_close(true);
@@ -397,7 +397,7 @@ static void server_menu_checks(void) {
     wedge(0); assert(pie_menu_has_selection()); pie_menu_close(true);
     assert(sends == before + 1);
     /* the held menu stood, its Text sent exactly as the server encoded it */
-    assert(!strcmp(last_text, "/pingmark 105.00 300.00 43.00 \x82t\x82"));
+    assert(!strcmp(last_text, "/pingmark 105.00 300.00 43.00 \xc3\xa9t\xc3\xa9"));
     assert(pie_menu_open()); wedge(0); pie_menu_close(true);
     assert(!strcmp(last_text, "replaced"));
 

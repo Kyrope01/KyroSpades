@@ -59,6 +59,8 @@
 #include "chathistory.h"
 #include "config.h"
 #include "daytime_weather.h"
+#include "duststorm.h"
+#include "snowstorm.h"
 #include "log.h"
 #include "ping.h"
 #include "updater.h"
@@ -66,6 +68,8 @@
 #include "glx.h"
 #include "lighting.h"
 #include "flashlight_ext.h"
+#include "flashlight_glare.h"
+#include "edit_mode.h"
 #include "glowing_blocks.h"
 #include "smoke_ext.h"
 #include "smoke_ext_store.h"
@@ -116,7 +120,7 @@ static struct {
            neutral color correction */
         int uni_pp_ca_strength;
         int uni_pp_cc_enabled;
-        int uni_pp_vibrant_colors;
+        int uni_pp_enhanced_visuals;
         int uni_pp_texel;
         int uni_pp_dmg; /* damage feedback: red edge vignette (0..1) */
         int uni_pp_outlines;
@@ -494,6 +498,8 @@ void drawScene() {
         kv6_calclight(-1, -1, -1);
         matrix_upload();
         particle_render();
+        duststorm_render();
+        snowstorm_render();
         tracer_render();
         grenade_render();
         map_damaged_voxels_render();
@@ -625,7 +631,7 @@ void display() {
                                   || settings.contrast < -0.5F || settings.contrast > 0.5F
                                   || settings.vignette > 0.5F
                                   || settings.lens_flare || settings.chromatic_aberration || settings.color_correction
-                                  || settings.vibrant_colors
+                                  || settings.enhanced_visuals
                                   || outlines_postproc
                                   || damagefx_vignette() > 0.003F));
         if(needs_postproc && postproc.target_failed) {
@@ -820,7 +826,6 @@ void display() {
                                                 "uniform sampler2D depthmap;\n"
                                                 "uniform sampler2D tex;\n"
                                                 COLOR_CORRECTION_GLSL
-                                                VIBRANT_COLORS_GLSL
                                                 "void main(){\n"
                                                 "    vec2 uv = v_TexCoord;\n"
                                                 "    vec2 dd = uv - 0.5;\n"
@@ -838,7 +843,6 @@ void display() {
                                                 "    float g = dot(c, vec3(0.299, 0.587, 0.114));\n"
                                                 "    c = mix(vec3(g), c, pp_sat);\n"
                                                 "    c = c * pp_scale + pp_bias;\n"
-                                                "    c = vibrantColors(c);\n"
                                                 "    c *= clamp(1.0 - pp_vig * r2, 0.0, 1.0);\n"
                                                 "    if(pp_dmg > 0.001){\n"
                                                 "        float dm = smoothstep(0.04, 0.45, r2) * pp_dmg;\n"
@@ -887,7 +891,6 @@ void display() {
                                         "uniform sampler2D depthmap;"
                                         "uniform sampler2D tex;"
                                         COLOR_CORRECTION_GLSL
-                                        VIBRANT_COLORS_GLSL
                                         "void main(){"
                                         "vec2 uv=gl_TexCoord[0].xy;"
                                         "vec2 dd=uv-0.5;"
@@ -903,7 +906,6 @@ void display() {
                                         "float g=dot(c,vec3(0.299,0.587,0.114));"
                                         "c=mix(vec3(g),c,pp_sat);"
                                         "c=c*pp_scale+pp_bias;"
-                                        "c=vibrantColors(c);"
                                         "c*=clamp(1.0-pp_vig*r2,0.0,1.0);"
                                         "if(pp_dmg>0.001){float dm=smoothstep(0.04,0.45,r2)*pp_dmg;c=mix(c,vec3(0.55,0.04,0.04),dm*0.22);c+=vec3(0.42,0.03,0.03)*dm;}"
                                         "if(pp_outlines>0.5){float thick=clamp(pp_outline_thickness,0.5,8.0);float radius=max(thick*0.5,1.0);vec2 st=pp_texel*radius;float d=texture2D(depthmap,uv).r;"
@@ -926,7 +928,7 @@ void display() {
                                         postproc.uni_pp_vig = glx_uniform_location(postproc.shader, "pp_vig");
                                         postproc.uni_pp_ca_strength = glx_uniform_location(postproc.shader, "pp_ca_strength");
                                         postproc.uni_pp_cc_enabled = glx_uniform_location(postproc.shader, "pp_cc_enabled");
-                                        postproc.uni_pp_vibrant_colors = glx_uniform_location(postproc.shader, "pp_vibrant_colors");
+                                        postproc.uni_pp_enhanced_visuals = glx_uniform_location(postproc.shader, "pp_enhanced_visuals");
                                         postproc.uni_pp_texel = glx_uniform_location(postproc.shader, "pp_texel");
                                         postproc.uni_pp_dmg = glx_uniform_location(postproc.shader, "pp_dmg");
                                         postproc.uni_pp_outlines = glx_uniform_location(postproc.shader, "pp_outlines");
@@ -938,7 +940,8 @@ void display() {
                                         GLint scene_sampler = glx_uniform_location(postproc.shader, "tex");
                                         if(postproc.uni_pp_sat < 0 || postproc.uni_pp_scale < 0 || postproc.uni_pp_bias < 0
                                            || postproc.uni_pp_vig < 0 || postproc.uni_pp_ca_strength < 0
-                                           || postproc.uni_pp_cc_enabled < 0 || postproc.uni_pp_vibrant_colors < 0
+                                           || postproc.uni_pp_cc_enabled < 0
+                                           || postproc.uni_pp_enhanced_visuals < 0
                                            || postproc.uni_pp_texel < 0 || postproc.uni_pp_dmg < 0
                                            || postproc.uni_pp_outlines < 0 || postproc.uni_pp_depthmap < 0
                                            || postproc.uni_pp_outline_thickness < 0 || postproc.uni_pp_fog_range < 0
@@ -1160,6 +1163,7 @@ void display() {
 
                 camera_ExtractFrustum();
                 teamplay_draw_capture();
+                flashlight_glare_capture();
 
                 /* Snapshot the camera matrices now, while they still describe
                    the real 3D scene -- everything from here on (view-model
@@ -1186,8 +1190,8 @@ void display() {
 
                         /* Draw the camera-oriented sky before scene geometry. If
                            shaders are unavailable, retain the legacy gradient. */
-                        bool sky_drawn = (settings.sky_gradient || settings.sky_clouds) && sky_render();
-                        if(!sky_drawn && settings.sky_gradient) {
+                        bool sky_drawn = (settings.enhanced_visuals || settings.sky_gradient || settings.sky_clouds) && sky_render();
+                        if(!sky_drawn && (settings.sky_gradient || settings.enhanced_visuals)) {
                                 matrix_push(matrix_projection);
                                 matrix_push(matrix_view);
                                 matrix_push(matrix_model);
@@ -1259,7 +1263,7 @@ void display() {
                                 
                                 /* A held block tool repeats after its cooldown;
                                    the first attempt is handled on mouse press. */
-                                if(players[local_player_id].input.buttons.lmb)
+                                if(players[local_player_id].input.buttons.lmb && !edit_mode_local())
                                         player_try_place_block();
                                 if(players[local_player_id].input.buttons.lmb && players[local_player_id].held_item == TOOL_GRENADE
                                    && window_time() - players[local_player_id].input.buttons.lmb_start > 3.0F) {
@@ -1289,9 +1293,9 @@ void display() {
                         float pick_ox = camera_x, pick_oy = camera_y, pick_oz = camera_z;
                         switch(players[local_id].held_item) {
                                 case TOOL_BLOCK:
-                                        if(!players[local_id].input.keys.sprint && render_fpv) {
+                                        if(!players[local_id].input.keys.sprint && (render_fpv || (is_local && edit_mode_local()))) {
                                                 if(is_local) {
-                                                        pos = camera_terrain_pick_local(0);
+                                                        pos = player_block_pick();
                                                 } else
                                                         pos = camera_terrain_pickEx(
                                                                 0, camera_x, camera_y, camera_z, players[local_id].orientation_smooth.x,
@@ -1300,20 +1304,20 @@ void display() {
                                         break;
                                 default: pos = NULL;
                         }
-                        if(pos != NULL && pos[1] > 1
-                           && (is_local ? player_block_in_range(pos[0], pos[1], pos[2])
-                                        : chebyshev(pos[0] - pick_ox, pos[1] - pick_oy, pos[2] - pick_oz) < 3.0F)
-                           && !overlaps_with_player(pos[0], pos[1], pos[2])) {
+                        bool edit_local = is_local && edit_mode_local();
+                        if(pos != NULL && pos[1] >= (edit_local ? 1 : 2)
+                           && (edit_local || (is_local ? player_block_in_range(pos[0], pos[1], pos[2])
+                                        : chebyshev(pos[0] - pick_ox, pos[1] - pick_oy, pos[2] - pick_oz) < 3.0F))
+                           && (edit_local || !overlaps_with_player(pos[0], pos[1], pos[2]))) {
                                 matrix_upload();
                                 glDisable(GL_DEPTH_TEST);
                                 glDepthMask(GL_FALSE);
-                                struct Point cubes[64];
+                                struct Point cubes[1200];
                                 int amount = 0;
                                 if(is_local && local_player_drag_active && players[local_player_id].input.buttons.rmb
                                    && players[local_player_id].held_item == TOOL_BLOCK) {
-                                        amount = map_cube_line(local_player_drag_x, local_player_drag_z, 63 - local_player_drag_y, pos[0],
+                                        amount = map_cube_line_full(local_player_drag_x, local_player_drag_z, 63 - local_player_drag_y, pos[0],
                                                                        pos[2], 63 - pos[1], cubes);
-                                        if(amount > 64) amount = 64; /* guard against cubes[64] overflow */
                                         local_player_drag_amount = amount;
                                 } else {
                                         amount = 1;
@@ -1323,7 +1327,7 @@ void display() {
                                 }
                                 float drag_active_f = (float)local_player_drag_active;
                                 int line_invalid = 0;
-                                if(amount > local_player_blocks) {
+                                if(!edit_local && amount > local_player_blocks) {
                                         line_invalid = 1;
                                 }
                                 float r, g, b;
@@ -1558,7 +1562,7 @@ void display() {
                                                 glUniform1f(postproc.uni_flare_sun_brightness, fl_sun_brightness);
                                                 glUniform1f(postproc.uni_flare_strength, 1.0F);
                                                 glUniform1f(glx_uniform_location(postproc.flare_shader, "useCloudMask"),
-                                                            sky_drawn && settings.sky_clouds ? 1.0F : 0.0F);
+                                                            sky_drawn && (settings.sky_clouds || settings.enhanced_visuals) ? 1.0F : 0.0F);
 
                                                 if(postproc.flare_applied) {
                                                         glUniform1f(postproc.uni_flare_include_scene, 0.0F);
@@ -1646,7 +1650,7 @@ void display() {
                                                     use_cc ? 1.0F : 0.0F);
                                         /* One scalar uniform selects the optional grade. It adds no
                                            texture reads and no second post-process pass. */
-                                        glUniform1f(postproc.uni_pp_vibrant_colors, settings.vibrant_colors ? 1.0F : 0.0F);
+                                        glUniform1f(postproc.uni_pp_enhanced_visuals, settings.enhanced_visuals ? 1.0F : 0.0F);
                                         glUniform2f(postproc.uni_pp_texel, 1.0F / settings.window_width, 1.0F / settings.window_height);
                                         glUniform1f(postproc.uni_pp_dmg, damagefx_vignette()); // pp_dmg
                                         glUniform1f(postproc.uni_pp_outlines,
@@ -1718,10 +1722,12 @@ void display() {
                 }
         }
 
-	if(hud_active->render_3D)
+	if(hud_active->render_3D) {
+		flashlight_glare_render(dt_float);
 		/* (interpolated render positions were already swapped in before the
 		   local player block; see above) */
 		hud_active->render_3D();
+	}
 	player_render_interpolate_end();
 
         glDisable(GL_DEPTH_TEST);
@@ -2290,6 +2296,8 @@ void deinit() {
         hud_deinit();
         map_deinit();
         particle_deinit();
+        duststorm_deinit();
+        snowstorm_deinit();
         tracer_deinit();
         grenade_deinit();
         sound_deinit();
@@ -2413,12 +2421,13 @@ static void main_apply_perf_preset_bs(void) {
         settings.contrast = 0.0F;
         settings.vignette = 0.0F;
         settings.color_correction = 0;
-        settings.vibrant_colors = 0;
         settings.chromatic_aberration = 0;
         settings.object_outlines = 0;
         settings.lens_flare = 0;
         settings.sky_gradient = 0;
+        settings.muzzle_flash = 1;
         settings.sky_clouds = 0;
+        settings.enhanced_visuals = 0;
 
         /* Upstream terrain is fixed-function with baked vertex colours. */
         settings.dynamic_lights = 0;
@@ -2499,6 +2508,7 @@ int main(int argc, char** argv) {
         settings.sky_gradient = 0;
         settings.sky_gradient_intensity = 0.5F;
         settings.sky_clouds = 0;
+        settings.enhanced_visuals = 1;
         settings.sky_cloud_coverage = 0.5F;
         settings.water_waves = 1;
         settings.water_wave_intensity = 2.0F;
@@ -2568,10 +2578,7 @@ int main(int argc, char** argv) {
         settings.object_outline_thickness = 0.7F; /* kept for anyone who turns outlines back on */
         settings.chromatic_aberration = 0; /* off by default; user can enable it */
         settings.chromatic_aberration_strength = 1.5F;
-        /* Use the neutral grade by default. Vibrant Colors is strictly an
-           opt-in look: existing installs keep their current colours. */
         settings.color_correction = 1;
-        settings.vibrant_colors = 0;
         settings.dynamic_lights = 1;
         settings.all_player_flashlights = 0; /* Opt-in: never alter remote visuals on upgrade. */
         settings.flash_lights = 1;
@@ -2940,6 +2947,8 @@ int main(int argc, char** argv) {
                         if(settings.snow) {
                                 particle_create_snow();
                         }
+                        duststorm_update(step);
+                        snowstorm_update(step);
 
                         static int rain_sound_active = 0;
                         if(settings.rain && !rain_sound_active) {
@@ -2977,6 +2986,7 @@ int main(int argc, char** argv) {
                 /* Pending jump builds must be checked even after a short click
                    is released, and outside the render/interpolation pass. */
                 player_update_pending_block();
+                player_edit_mode_update();
 
                 /* Damage-feedback vignette fades out every frame, including
                    while a menu is open over the world. */

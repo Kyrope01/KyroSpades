@@ -105,6 +105,29 @@ void teamplay_set_negotiated(bool enabled) { negotiated = enabled; }
 bool teamplay_negotiated(void) { return negotiated; }
 bool teamplay_can_ping(void) { return negotiated && (teamplay_features & TEAMPLAY_FEATURE_PING); }
 bool teamplay_can_overlay(void) { return negotiated && (teamplay_features & TEAMPLAY_FEATURE_ESP); }
+void teamplay_mark_color(int id, const TeamplayMark* mark,
+                         uint8_t* red, uint8_t* green, uint8_t* blue) {
+    if(!mark || !red || !green || !blue) return;
+    *red = mark->red; *green = mark->green; *blue = mark->blue;
+    if(!(teamplay_features & TEAMPLAY_FEATURE_ESP)
+       || id < 0 || id >= TEAMPLAY_PLAYERS || id == local_player_id)
+        return;
+    int local_team = players[local_player_id].team;
+    if(local_team == TEAM_SPECTATOR || !players[id].connected || !players[id].alive
+       || players[id].team != local_team)
+        return;
+    /* Both colours are true: blink between the mark colour and the team
+       colour, about one second per full cycle. */
+    float phase = game_time();
+    if(!(phase >= 0.f) || !(phase < 1.0e9f)) phase = 0.f;
+    phase -= floorf(phase);
+    if(phase < .5f) return;
+    if(local_team == TEAM_1) {
+        *red = gamestate.team_1.red; *green = gamestate.team_1.green; *blue = gamestate.team_1.blue;
+    } else if(local_team == TEAM_2) {
+        *red = gamestate.team_2.red; *green = gamestate.team_2.green; *blue = gamestate.team_2.blue;
+    }
+}
 void teamplay_overlay_hold(bool held) { overlay_held = held; }
 float teamplay_overlay_opacity(void) { return teamplay_can_overlay() ? overlay_alpha : 0.f; }
 void teamplay_player_spawned(int id) {

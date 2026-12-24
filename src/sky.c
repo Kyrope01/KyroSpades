@@ -139,8 +139,9 @@ bool sky_render(void) {
         glUniform3f(glx_uniform_location(sky_program, "u_FogColor"), fog[0], fog[1], fog[2]);
         glUniform1f(glx_uniform_location(sky_program, "u_Daylight"), lighting_sunlight_scale());
         glUniform3f(glx_uniform_location(sky_program, "u_SunDirection"), sun_dir[0], sun_dir[1], sun_dir[2]);
-        glUniform1f(glx_uniform_location(sky_program, "u_Gradient"), settings.sky_gradient ? settings.sky_gradient_intensity : 0.0F);
-        glUniform1f(glx_uniform_location(sky_program, "u_CloudCoverage"), settings.sky_clouds ? settings.sky_cloud_coverage : 0.0F);
+        int enhanced_sky = settings.enhanced_visuals != 0;
+        glUniform1f(glx_uniform_location(sky_program, "u_Gradient"), (settings.sky_gradient || enhanced_sky) ? settings.sky_gradient_intensity : 0.0F);
+        glUniform1f(glx_uniform_location(sky_program, "u_CloudCoverage"), (settings.sky_clouds || enhanced_sky) ? settings.sky_cloud_coverage : 0.0F);
         glUniform1f(glx_uniform_location(sky_program, "u_CloudOffset"), (float)fmod(window_time() * 0.05, 1280.0));
 #ifdef GLX_PROGRAMMABLE
         glx_draw_screen_quad();

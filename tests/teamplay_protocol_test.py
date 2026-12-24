@@ -21,10 +21,15 @@ stubs = r'''
 #include <string.h>
 #include <assert.h>
 #include "teamplay.h"
+#define TEAM_1 0
+#define TEAM_2 1
 #define TEAM_SPECTATOR 255
 #define SOUND_LOCAL 0
 struct player_test { int connected, alive, team; char name[17]; };
 struct player_test players[256];
+struct {struct {int red,green,blue;} team_1,team_2;} gamestate;
+static float game_now;
+float game_time(void) { return game_now; }
 int local_player_id, network_connected, network_logged_in;
 int sound_beep1;
 static int sounds, chats, sends, last_packet, last_length;
@@ -163,6 +168,25 @@ int main(void) {
     assert(last_data[18]==0 && last_data[19]==0 && last_data[22]==0);
     assert(!memcmp(last_data+23,"Hi",2));
     assert(!teamplay_send_ping(NAN,2,3,"Hi"));
+    /* A mark on a teammate blinks between mark and team colour while TEAM_ESP
+       also reveals that teammate; enemies never blink. */
+    players[1].connected=1; players[1].alive=1; players[1].team=0;
+    players[2].connected=1; players[2].alive=1; players[2].team=0;
+    players[3].connected=1; players[3].alive=1; players[3].team=1;
+    local_player_id=1; gamestate.team_1.red=11; gamestate.team_1.green=22; gamestate.team_1.blue=33;
+    teamplay_features=TEAMPLAY_FEATURE_ESP;
+    TeamplayMark blink={.active=1,.red=200,.green=100,.blue=50};
+    uint8_t r,g,b;
+    game_now=0.1f; teamplay_mark_color(2,&blink,&r,&g,&b);
+    assert(r==200 && g==100 && b==50);
+    game_now=0.6f; teamplay_mark_color(2,&blink,&r,&g,&b);
+    assert(r==11 && g==22 && b==33);
+    game_now=1.6f; teamplay_mark_color(2,&blink,&r,&g,&b);
+    assert(r==11 && g==22 && b==33);
+    game_now=0.6f; teamplay_mark_color(3,&blink,&r,&g,&b);
+    assert(r==200 && g==100 && b==50); /* enemy: mark colour only */
+    teamplay_features=0; teamplay_mark_color(2,&blink,&r,&g,&b);
+    assert(r==200 && g==100 && b==50);
     teamplay_reset_connection(); assert(!teamplay_can_ping() && !teamplay_pings[4].active);
     puts("Teamplay protocol/state tests passed");
     return 0;

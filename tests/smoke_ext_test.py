@@ -2131,7 +2131,7 @@ network_c3 = (root / 'src/network.c').read_text()
 chat_sys = network_c3[network_c3.index('case CHAT_SYSTEM:'):]
 chat_sys = chat_sys[:chat_sys.index('case CHAT_ALL:')]
 assert '// dont add message to chat' not in network_c3
-assert 'network_custom_reason[msg_len] = 0;' in chat_sys
+assert 'network_custom_reason[reason_len] = 0;' in chat_sys
 assert 'return;' not in chat_sys
 
 # The boss phase: the wire's balls drawn as their parts. The parse rides

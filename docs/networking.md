@@ -34,15 +34,16 @@ Code Page 437, which is decoded to the UTF-8 the font takes
 | 0 | Player Properties | Parsed (health, blocks, grenades, ammo, score) |
 | `0x20` | [Damage Markers](https://github.com/zerospades/aosprotocol/blob/master/extensions/damage-markers.md) | Parsed; drives the floating numbers. Offered by the server, answered; while it is negotiated the client's own weapon-table estimate is suppressed |
 | 2 | [Client Key](https://github.com/zerospades/aosprotocol/pull/24) (open PR) | Challenge answered once per connection with an Ed25519 signature; see `docs/client-key-test.md` |
-| 48 | [Teamplay](https://github.com/zerospades/aosprotocol/blob/master/extensions/teamplay.md) | Config, Ping (send and receive) and ESP marks |
+| 48 | [Teamplay](https://github.com/zerospades/aosprotocol/blob/master/extensions/teamplay.md) | Config, Ping (send and receive), server colours, body-outline ESP marks and marked-teammate colour blink |
 | `0x31` | [Pie Menu](https://github.com/zerospades/aosprotocol/blob/master/extensions/pie-menu.md) | Parses a Menu whole or not at all; see `docs/pie-menu-v1.md` |
-| `0x32` | [Flashlight](https://github.com/zerospades/aosprotocol/blob/master/extensions/flashlight.md) | Light, Light State and Light Config including Flicker; see `docs/flashlight-v1-test.md` |
+| `0x32` | [Flashlight](https://github.com/zerospades/aosprotocol/blob/master/extensions/flashlight.md) | Light, Light State and Light Config including Flicker, plus the lamp glare with Beam/Lens/Distance/Fog, visibility, fade and night adaptation; see `docs/flashlight-v1-test.md` |
 | `0x33` | [Daytime and Weather](https://github.com/zerospades/aosprotocol/blob/master/extensions/daytime-weather.md) | The `Sky` sub-packet's day/night flag; night is full darkness. See below |
+| `0x36` | [Edit Mode](https://github.com/zerospades/aosprotocol/blob/master/extensions/edit-mode.md) | Edit Mode state and Block Batch; unlimited blocks/distance/air placement, z 62, no build/spade delay, spectator editing, unlimited Block Lines, and falling suppression while any player edits |
 | `0x35` | [Player Outfit](https://github.com/zerospades/aosprotocol/pull/14) (open PR) | Set Outfit with its Colour byte, and Team Outfits |
 | `0x3A` | [VR Presence](https://github.com/Detank2002/xrspades/blob/xrspades/Sources/Client/VRNetProtocol.h) (XRSpades) | Receive only: a VR player's tracked head, hands and held tool are drawn on their body, eased between poses; back to the usual animation a second after the last pose. `src/vr_presence_ext.c` |
 | 192 | Player Limit | Advertised; 255 players |
 | 193 | Message Types | Advertised; chat types 3-6 are drawn |
-| 194 | Kick Reason | Advertised; the reason is taken from a CHAT_SYSTEM line from player 255 |
+| 194 | Kick Reason | Advertised; the reason is taken from a CHAT_SYSTEM line from player 255 and decoded through the UTF-8/CP437 chat path |
 | none | UTF-8 Chat | Both directions, see above |
 
 Negotiation is the flow in
@@ -119,7 +120,7 @@ either server.
 
 ## Not implemented
 
-Nothing here at the moment. Every extension in the table above is parsed.
+Every extension in the registry table above is negotiated and parsed.
 
 ## Harness
 

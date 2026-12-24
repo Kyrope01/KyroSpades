@@ -76,3 +76,22 @@ for channel in ('red', 'green', 'blue'):
     assert f'beam.{channel} / 255.0F' in lighting
 assert 'color_intensity[i * 4 + 1] = 0.70F' not in lighting
 print('Negotiated RGB intensity is not overridden by local flashlight multipliers')
+
+
+# Flashlight V1 lamp glare: screen-space additive Glow/Core profile, captured
+# from the real scene matrices, visibility-tested and faded in/out.
+glare = (root / 'src/flashlight_glare.c').read_text()
+cmake = (root / 'src/CMakeLists.txt').read_text()
+assert 'flashlight_glare.c' in cmake
+assert '#include "flashlight_glare.h"' in main
+assert 'flashlight_glare_capture();' in main
+assert 'flashlight_glare_render(dt_float);' in main
+assert 'camera_hit_mask(&hit, local_player_id' in glare
+assert 'lamp_visible(i, pos, d)' in glare
+assert '1.0F - expf(-2.0F * q * q * edge * edge)' in glare
+assert 'sh * 0.4F * amount' in glare and 'sh * 0.12F * amount' in glare
+assert 'beam_term, 0.0F), 1.5F' in glare and '0.05F * lens' in glare
+assert '0.2F * lens' in glare and 'dark_adapt = 1.0F + 7.0F' in glare
+assert 'glBlendFunc(GL_SRC_ALPHA, GL_ONE)' in glare
+assert 'flashlight_ext_dark((unsigned int)i, now)' in glare
+print('Flashlight V1 lamp glare rendering checks passed')

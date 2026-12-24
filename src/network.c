@@ -43,6 +43,8 @@
 #include "network.h"
 #include "teamplay.h"
 #include "flashlight_ext.h"
+#include "flashlight_glare.h"
+#include "edit_mode.h"
 #include "vr_presence_ext.h"
 #include "pie_menu_ext.h"
 #include "particle.h"
@@ -227,37 +229,44 @@ void read_PacketChatMessage(void* data, int len) {
         struct PacketChatMessage* p = (struct PacketChatMessage*)data;
         size_t body_len = (size_t)len - header;
         if(body_len > sizeof(p->message)) body_len = sizeof(p->message);
-        char popup[sizeof(p->message) + 1];
-        memcpy(popup, p->message, body_len);
-        popup[body_len] = 0;
+
+        /* UTF-8 Chat: a body behind 0xff is UTF-8, everything else is Code
+           Page 437. Decode once before popups, kick reasons and chat all use
+           the same string. */
+        const unsigned char* raw = (const unsigned char*)p->message;
+        size_t raw_len = body_len;
+        char body[3 * sizeof(p->message) + 1];
+        if(raw_len && raw[0] == CHARSET_UTF8_PREFIX) {
+                raw++;
+                raw_len--;
+                if(raw_len > sizeof(body) - 1) raw_len = sizeof(body) - 1;
+                memcpy(body, raw, raw_len);
+                body[raw_len] = 0;
+        } else {
+                charset_cp437_to_utf8(body, sizeof body, raw, raw_len);
+        }
+
         char n[32] = {0};
         char m[256] = {0};
         switch(p->chat_type) {
                 case CHAT_ERROR: sound_create(SOUND_LOCAL, &sound_beep2, 0.0F, 0.0F, 0.0F);
-                case CHAT_BIG: chat_showpopup(popup, 5.0F, rgb(255, 0, 0)); return;
-                case CHAT_INFO: chat_showpopup(popup, 5.0F, rgb(255, 255, 255)); return;
+                case CHAT_BIG: chat_showpopup(body, 5.0F, rgb(255, 0, 0)); return;
+                case CHAT_INFO: chat_showpopup(body, 5.0F, rgb(255, 255, 255)); return;
                 case CHAT_WARNING:
                         sound_create(SOUND_LOCAL, &sound_beep1, 0.0F, 0.0F, 0.0F);
-                        chat_showpopup(popup, 5.0F, rgb(255, 255, 0));
+                        chat_showpopup(body, 5.0F, rgb(255, 255, 0));
                         return;
                 case CHAT_SYSTEM:
-                        // try to determine gamemode
-
                         if(p->player_id == PLAYER_ID_SERVER) {
-                                /* KickReason extension: a system chat packet from
-                                   the server pseudo-player can be sent at any connection
-                                   stage to carry a human-readable disconnect reason.
-                                   Keep up to the max chat payload (252 bytes), not
-                                   the old 16-byte name-sized buffer. */
-                                int msg_len = (int)body_len;
-                                if(msg_len > NETWORK_CUSTOM_REASON_MAX) msg_len = NETWORK_CUSTOM_REASON_MAX;
-                                memcpy(network_custom_reason, p->message, msg_len);
-                                network_custom_reason[msg_len] = 0;
-                                /* The word also stands in the chat: the
-                                   mode's own voice - the store's
-                                   verdicts, the waves' own telling -
-                                   rides the same packet, and a kick's
-                                   reason is only the last of it. */
+                                /* KickReason carries the human-readable
+                                   disconnect reason as a system chat from the
+                                   server pseudo-player. It is already decoded
+                                   from UTF-8/CP437 above. */
+                                size_t reason_len = strlen(body);
+                                if(reason_len > NETWORK_CUSTOM_REASON_MAX)
+                                        reason_len = NETWORK_CUSTOM_REASON_MAX;
+                                memcpy(network_custom_reason, body, reason_len);
+                                network_custom_reason[reason_len] = 0;
                         }
                         m[0] = 0;
                         break;
@@ -281,23 +290,8 @@ void read_PacketChatMessage(void* data, int len) {
                 default: return;
         }
 
-        /* UTF-8 Chat (aosprotocol extensions/utf-8-chat.md): a body that starts
-           with 0xff is UTF-8, everything else is Code Page 437 and is decoded
-           so the font, which takes UTF-8, draws it. Bytes below 0x80 are kept
-           as they are either way, so the inline colour codes survive. */
-        const unsigned char* body = (const unsigned char*)p->message;
-        if(body_len && body[0] == CHARSET_UTF8_PREFIX) {
-                body++;
-                body_len--;
-                if(body_len > sizeof(m) - 1 - strlen(m))
-                        body_len = sizeof(m) - 1 - strlen(m);
-                strncat(m, (const char*)body, body_len);
-        } else {
-                char decoded[3 * sizeof(p->message) + 1];
-                charset_cp437_to_utf8(decoded, sizeof(decoded), body, body_len);
-                size_t m_remaining = sizeof(m) - 1 - strlen(m);
-                strncat(m, decoded, m_remaining);
-        }
+        size_t room = sizeof(m) - 1 - strlen(m);
+        strncat(m, body, room);
 
         unsigned int color;
         switch(p->chat_type) {
@@ -352,14 +346,17 @@ void read_PacketBlockAction(void* data, int len) {
         if(p->x < 0 || p->x >= map_size_x || p->y < 0 || p->y >= map_size_z ||
            p->z < 0 || p->z >= map_size_y) return;
         switch(p->action_type) {
-                case ACTION_DESTROY:
-                        if((63 - p->z) > 0) {
-                                int col = map_get(p->x, 63 - p->z, p->y);
-                                map_set(p->x, 63 - p->z, p->y, 0xFFFFFFFF);
-                                map_update_physics(p->x, 63 - p->z, p->y);
-                                if(!demo_mute_effects()) particle_create_block(col, p->x + 0.5F, 63 - p->z + 0.5F, p->y + 0.5F, 2.5F, 1.0F, 8, 0.1F, 0.25F);
+                case ACTION_DESTROY: {
+                        int gy = 63 - (int)p->z;
+                        bool editing = edit_mode_player(p->player_id);
+                        if(gy >= (editing ? 1 : 2) && gy < map_size_y) {
+                                int col = map_get(p->x, gy, p->y);
+                                map_set(p->x, gy, p->y, 0xFFFFFFFF);
+                                if(!edit_mode_any()) map_update_physics(p->x, gy, p->y);
+                                if(!demo_mute_effects()) particle_create_block(col, p->x + 0.5F, gy + 0.5F, p->y + 0.5F, 2.5F, 1.0F, 8, 0.1F, 0.25F);
                         }
                         break;
+                }
                 case ACTION_GRENADE:
                         {
                                 int gy = 63 - (int)p->z;
@@ -370,7 +367,7 @@ void read_PacketBlockAction(void* data, int len) {
                                                 for(int x = (int)p->x - 1; x <= (int)p->x + 1; x++) {
                                                         if(x < 0 || x >= map_size_x) continue;
                                                         map_set(x, y, z, 0xFFFFFFFF);
-                                                        map_update_physics(x, y, z);
+                                                        if(!edit_mode_any()) map_update_physics(x, y, z);
                                                 }
                                         }
                                 }
@@ -379,11 +376,12 @@ void read_PacketBlockAction(void* data, int len) {
                 case ACTION_SPADE:
                         {
                                 int gy = 63 - (int)p->z;
+                                int min_y = edit_mode_player(p->player_id) ? 1 : 2;
                                 for(int d = -1; d <= 1; d++) {
                                         int yy = gy + d;
-                                        if(yy < 2 || yy >= map_size_y) continue;
+                                        if(yy < min_y || yy >= map_size_y) continue;
                                         map_set(p->x, yy, p->y, 0xFFFFFFFF);
-                                        map_update_physics(p->x, yy, p->y);
+                                        if(!edit_mode_any()) map_update_physics(p->x, yy, p->y);
                                         if(d == 0 && !demo_mute_effects()) {
                                                 int col = map_get(p->x, yy, p->y);
                                                 particle_create_block(col, p->x + 0.5F, yy + 0.5F, p->y + 0.5F, 2.5F, 1.0F, 8, 0.1F, 0.25F);
@@ -393,20 +391,23 @@ void read_PacketBlockAction(void* data, int len) {
                         break;
                 case ACTION_BUILD:
                         if(p->player_id < PLAYERS_MAX) {
+                                int gy = 63 - (int)p->z;
+                                bool editing = edit_mode_player(p->player_id);
+                                if(gy < (editing ? 1 : 2) || gy >= map_size_y) break;
                                 if(settings.player_stats && p->player_id == local_player_id) {
                                         player_stats_blocks_placed++;
                                 }
-                                bool play_sound = map_isair(p->x, 63 - p->z, p->y);
+                                bool play_sound = map_isair(p->x, gy, p->y);
                                 uint32_t color = players[p->player_id].block.red
                                         | (players[p->player_id].block.green << 8)
                                         | (players[p->player_id].block.blue << 16);
 
-                                map_set(p->x, 63 - p->z, p->y, color);
+                                map_set(p->x, gy, p->y, color);
                                 if(p->player_id == local_player_id)
-                                        glowing_blocks_confirm_local_build(p->x, 63 - p->z, p->y);
+                                        glowing_blocks_confirm_local_build(p->x, gy, p->y);
 
                                 if(play_sound)
-                                        if(!demo_mute_effects()) sound_create(SOUND_WORLD, &sound_build, p->x + 0.5F, 63 - p->z + 0.5F, p->y + 0.5F);
+                                        if(!demo_mute_effects()) sound_create(SOUND_WORLD, &sound_build, p->x + 0.5F, gy + 0.5F, p->y + 0.5F);
                         }
                         break;
         }
@@ -421,49 +422,39 @@ void read_PacketBlockLine(void* data, int len) {
         if(p->sx < 0 || p->sx >= map_size_x || p->ex < 0 || p->ex >= map_size_x ||
            p->sy < 0 || p->sy >= map_size_z || p->ey < 0 || p->ey >= map_size_z ||
            p->sz < 0 || p->sz >= map_size_y || p->ez < 0 || p->ez >= map_size_y) return;
-        /* Bound the line length to avoid buffer overflow in map_cube_line
-           (which writes up to 64 points into struct Point blocks[64]). */
-        int line_length = abs(p->ex - p->sx) > abs(p->ey - p->sy) ? abs(p->ex - p->sx) : abs(p->ey - p->sy);
-        if(abs(p->ez - p->sz) > line_length) line_length = abs(p->ez - p->sz);
-        if(line_length >= 64) {
-                log_warn("PacketBlockLine: line length %d exceeds 64-block limit", line_length);
-                return;
-        }
         if(p->player_id >= PLAYERS_MAX) {
                 return;
         }
-        if(settings.player_stats && p->player_id == local_player_id) {
-                if(p->sx == p->ex && p->sy == p->ey && p->sz == p->ez) {
-                        player_stats_blocks_placed++;
-                } else {
-                        struct Point blocks[64];
-                        int blen = map_cube_line(p->sx, p->sy, p->sz, p->ex, p->ey, p->ez, blocks);
-                        player_stats_blocks_placed += blen;
-                }
-        }
+        bool editing = edit_mode_player(p->player_id);
         uint32_t color = players[p->player_id].block.red
                 | (players[p->player_id].block.green << 8)
                 | (players[p->player_id].block.blue << 16);
         if(p->sx == p->ex && p->sy == p->ey && p->sz == p->ez) {
                 int yy = 63 - (int)p->sz;
-                if(yy >= 0 && yy < map_size_y) {
+                if(yy >= (editing ? 1 : 2) && yy < map_size_y) {
+                        if(settings.player_stats && p->player_id == local_player_id)
+                                player_stats_blocks_placed++;
                         map_set(p->sx, yy, p->sy, color);
                         if(p->player_id == local_player_id)
                                 glowing_blocks_confirm_local_build(p->sx, yy, p->sy);
                 }
         } else {
-                struct Point blocks[64];
-                int len = map_cube_line(p->sx, p->sy, p->sz, p->ex, p->ey, p->ez, blocks);
-                while(len > 0) {
-                        int x = blocks[len - 1].x;
-                        int y = 63 - blocks[len - 1].z;
-                        int z = blocks[len - 1].y;
-                        if(map_isair(x, y, z)) {
+                /* Edit Mode Block Lines may be any length; the full map line
+                   has at most 512 steps, well below the buffer. */
+                struct Point blocks[1200];
+                int blen = map_cube_line_full(p->sx, p->sy, p->sz, p->ex, p->ey, p->ez, blocks);
+                if(settings.player_stats && p->player_id == local_player_id)
+                        player_stats_blocks_placed += blen;
+                while(blen > 0) {
+                        int x = blocks[blen - 1].x;
+                        int y = 63 - blocks[blen - 1].z;
+                        int z = blocks[blen - 1].y;
+                        if(y >= (editing ? 1 : 2) && y < map_size_y && map_isair(x, y, z)) {
                                 map_set(x, y, z, color);
                                 if(p->player_id == local_player_id)
                                         glowing_blocks_confirm_local_build(x, y, z);
                         }
-                        len--;
+                        blen--;
                 }
         }
         if(!demo_mute_effects()) sound_create(SOUND_WORLD, &sound_build, (p->sx + p->ex) * 0.5F + 0.5F, (63 - p->sz + 63 - p->ez) * 0.5F + 0.5F,
@@ -686,6 +677,7 @@ void read_PacketExistingPlayer(void* data, int len) {
         if(name_bytes > sizeof(p->name)) name_bytes = sizeof(p->name);
         ((char*)p->name)[name_bytes - 1] = 0;
         if(p->player_id < PLAYER_COUNT_MAX) {
+                edit_mode_clear_player(p->player_id);
                 if(!players[p->player_id].connected)
                         printJoinMsg(p->team, p->name);
                 player_save_corpse(p->player_id);
@@ -727,6 +719,7 @@ void read_PacketCreatePlayer(void* data, int len) {
         if(name_bytes > sizeof(p->name)) name_bytes = sizeof(p->name);
         ((char*)p->name)[name_bytes - 1] = 0;
         if(p->player_id < PLAYER_COUNT_MAX) {
+                edit_mode_clear_player(p->player_id);
                 if(!players[p->player_id].connected)
                         printJoinMsg(p->team, p->name);
                 flashlight_ext_reset_player(p->player_id, false);
@@ -798,6 +791,7 @@ void read_PacketPlayerLeft(void* data, int len) {
         struct PacketPlayerLeft* p = (struct PacketPlayerLeft*)data;
         if(p->player_id < PLAYERS_MAX) {
                 log_debug("Player left: id=%i name=%s", p->player_id, players[p->player_id].name);
+                edit_mode_clear_player(p->player_id);
                 player_save_corpse(p->player_id);
                 teamplay_player_left(p->player_id);
                 flashlight_ext_reset_player(p->player_id, true);
@@ -822,6 +816,7 @@ void read_PacketMapStart(void* data, int len) {
         }
         /* Seeking skips map decompression, not the extension's state reset. */
         flashlight_ext_reset_map();
+        flashlight_glare_reset();
         vr_presence_ext_reset_map();
         player_outfit_ext_reset_map();
         if(demo_is_seeking()) return;
@@ -1635,20 +1630,16 @@ static void send_version_enhanced(const unsigned char* props, int prop_count) {
         unsigned char payload[480];
         int pos = 0;
         versioninfo_put_u8(payload, &pos, (unsigned char)'x');
+        bool known[3] = {false, false, false};
+        for(int i = 0; i < prop_count; i++)
+                if(props[i] < 3) known[props[i]] = true;
 
-        for(int i = 0; i < prop_count && pos < (int)sizeof(payload) - 16; i++) {
-                unsigned char prop = props[i];
-                int duplicate = 0;
-                for(int j = 0; j < i; j++) {
-                        if(props[j] == prop) {
-                                duplicate = 1;
-                                break;
-                        }
-                }
-                if(duplicate)
-                        continue;
-
-                versioninfo_put_u8(payload, &pos, prop);
+        /* Known properties are emitted once and ordered by id; unknown or
+           duplicate ids in the request are ignored. */
+        for(int prop = 0; prop < 3; prop++) {
+                if(!known[prop]) continue;
+                if(pos >= (int)sizeof(payload) - 16) break;
+                versioninfo_put_u8(payload, &pos, (unsigned char)prop);
                 int len_pos = pos;
                 versioninfo_put_u8(payload, &pos, 0);
                 int begin = pos;
@@ -1660,12 +1651,14 @@ static void send_version_enhanced(const unsigned char* props, int prop_count) {
                                 versioninfo_put_u8(payload, &pos, (unsigned char)KYROSPADES_PATCH);
                                 versioninfo_put_string(payload, &pos, "KyroSpades", min((int)sizeof(payload), begin + 255));
                                 break;
-                        case 1: { /* UserLocale */
+                        case 1: { /* UserLocale, lowercase language[_country] */
                                 char locale_buf[32];
                                 const char* lang = versioninfo_locale();
                                 int n = 0;
                                 while(lang[n] && lang[n] != '.' && n < (int)sizeof(locale_buf) - 1) {
-                                        locale_buf[n] = (lang[n] == '-') ? '_' : lang[n];
+                                        char c = (lang[n] == '-') ? '_' : lang[n];
+                                        if(c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                                        locale_buf[n] = c;
                                         n++;
                                 }
                                 locale_buf[n] = 0;
@@ -1673,14 +1666,7 @@ static void send_version_enhanced(const unsigned char* props, int prop_count) {
                                 break;
                         }
                         case 2: /* ClientFeatureFlags1 */
-                                /* Bit 0 is Unicode support in the draft.  The chat/HUD path
-                                   is UTF-8 aware, so advertise it. */
                                 versioninfo_put_u32le(payload, &pos, 1u);
-                                break;
-                        default:
-                                /* Unknown property: reply with an empty payload, as the
-                                   prototype does, so the server can see it was understood
-                                   syntactically but has no client-side value. */
                                 break;
                 }
 
@@ -1851,6 +1837,11 @@ void read_PacketExtInfo(void* data, int len) {
                 for(int k = 0; k < p->length; k++)
                         if(p->entries[k].id == PIE_MENU_EXT_ID && p->entries[k].version >= 1)
                                 supports_pie_menu = true;
+                bool supports_edit_mode = false;
+                for(int k = 0; k < p->length; k++)
+                        if(p->entries[k].id == EDIT_MODE_EXT_ID && p->entries[k].version >= 1)
+                                supports_edit_mode = true;
+                edit_mode_set_negotiated(supports_edit_mode);
                 /* Damage Markers: the server reports the damage it applied, so
                    the client stops estimating it from the weapon table. */
                 bool supports_damage_markers = false;
@@ -1883,6 +1874,7 @@ void read_PacketExtInfo(void* data, int len) {
                 struct PacketExtInfo reply;
                 reply.length = 4 + (supports_teamplay ? 1 : 0) + (supports_flashlight ? 1 : 0)
                         + (supports_player_outfit ? 1 : 0) + (supports_pie_menu ? 1 : 0)
+                        + (supports_edit_mode ? 1 : 0)
                         + (supports_damage_markers ? 1 : 0) + (supports_client_key ? 1 : 0)
                         + (supports_daytime_weather ? 1 : 0) + (supports_smoke ? 1 : 0) + (supports_vr_presence ? 1 : 0);
                 reply.entries[0] = (struct PacketExtInfoEntry) {
@@ -1912,6 +1904,8 @@ void read_PacketExtInfo(void* data, int len) {
                    PR #11, so it answers with the v1 it implements. */
                 if(supports_pie_menu)
                         reply.entries[next_entry++] = (struct PacketExtInfoEntry){ PIE_MENU_EXT_ID, 1 };
+                if(supports_edit_mode)
+                        reply.entries[next_entry++] = (struct PacketExtInfoEntry){ EDIT_MODE_EXT_ID, EDIT_MODE_VERSION };
                 if(supports_damage_markers)
                         reply.entries[next_entry++] = (struct PacketExtInfoEntry){ EXT_DAMAGE_MARKERS, 1 };
                 if(supports_client_key)
@@ -2141,6 +2135,8 @@ void network_disconnect() {
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
+        flashlight_glare_reset();
+        edit_mode_reset_connection();
         vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         smoke_ext_reset_connection();
@@ -2262,6 +2258,8 @@ int network_connect(char* ip, int port) {
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
+        flashlight_glare_reset();
+        edit_mode_reset_connection();
         vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         smoke_ext_reset_connection();
@@ -2379,6 +2377,8 @@ int network_connect_room(const char* code, const char* password) {
         teamplay_reset_connection();
         daytime_weather_reset_connection();
         flashlight_ext_reset_connection();
+        flashlight_glare_reset();
+        edit_mode_reset_connection();
         pie_menu_ext_reset_connection();
         smoke_ext_reset_connection();
         damagenumbers_set_server_authoritative(false);
@@ -2548,6 +2548,8 @@ void network_service(void) {
                                 teamplay_reset_connection();
                                 daytime_weather_reset_connection();
                                 flashlight_ext_reset_connection();
+                                flashlight_glare_reset();
+                                edit_mode_reset_connection();
                                 vr_presence_ext_reset_connection();
                                 pie_menu_ext_reset_connection();
                                 smoke_ext_reset_connection();
@@ -2687,6 +2689,56 @@ int network_status() {
         return network_connected;
 }
 
+static int32_t edit_mode_le32(const uint8_t* p) {
+        uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+                   | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+        return (int32_t)v;
+}
+
+static void read_PacketBlockBatch(const uint8_t* data, size_t len) {
+        if(len < 3 + 12 || data[0] != EDIT_MODE_SUB_BATCH) return;
+        size_t blocks_bytes = len - 3;
+        if(blocks_bytes % 12 != 0) return;
+        int player_id = data[1];
+        int action = data[2];
+        if(player_id < 0 || player_id >= PLAYER_COUNT_MAX) return;
+        if(action != EDIT_MODE_BLOCK_BUILD && action != EDIT_MODE_BLOCK_DESTROY) return;
+        bool editing = edit_mode_player(player_id);
+        uint32_t color = players[player_id].block.red
+                | (players[player_id].block.green << 8)
+                | (players[player_id].block.blue << 16);
+        for(size_t off = 3; off <= len - 12; off += 12) {
+                int x = edit_mode_le32(data + off);
+                int y = edit_mode_le32(data + off + 4);
+                int z = edit_mode_le32(data + off + 8);
+                if(x < 0 || x >= map_size_x || y < 0 || y >= map_size_z
+                   || z < 0 || z >= map_size_y) continue;
+                int gy = 63 - z;
+                if(gy < 1 || gy >= map_size_y) continue; /* z 63 never changes */
+                if(action == EDIT_MODE_BLOCK_BUILD) {
+                        if(gy == 1 && !editing) continue;
+                        if(map_isair(x, gy, y)) {
+                                map_set(x, gy, y, color);
+                                if(player_id == local_player_id)
+                                        glowing_blocks_confirm_local_build(x, gy, y);
+                        }
+                } else {
+                        if(gy == 1 && !editing) continue;
+                        map_set(x, gy, y, 0xFFFFFFFF);
+                        if(!edit_mode_any()) map_update_physics(x, gy, y);
+                }
+        }
+}
+
+static void read_PacketEditMode(void* data, int len) {
+        if(!data || len <= 0 || !edit_mode_negotiated()) return;
+        const uint8_t* packet = (const uint8_t*)data;
+        if(packet[0] == EDIT_MODE_SUB_STATE)
+                edit_mode_receive_state(packet, (size_t)len);
+        else if(packet[0] == EDIT_MODE_SUB_BATCH)
+                read_PacketBlockBatch(packet, (size_t)len);
+}
+
 static void read_PacketFlashlight(void* data, int len) {
         if(len > 0 && data) flashlight_ext_receive(data, (size_t)len);
 }
@@ -2759,6 +2811,7 @@ void network_init() {
         packets[TEAMPLAY_PACKET_ID] = read_PacketTeamplay;
         packets[FLASHLIGHT_PACKET_ID] = read_PacketFlashlight;
         packets[PIE_MENU_PACKET_ID] = read_PacketPieMenu;
+        packets[EDIT_MODE_PACKET_ID] = read_PacketEditMode;
         packets[VR_PRESENCE_PACKET_ID] = read_PacketVRPresence;
         packets[PACKET_EXT_BASE + EXT_PLAYER_PROPERTIES] = read_PacketPlayerProperties;
         packets[PACKET_EXT_BASE + EXT_PLAYER_OUTFIT] = read_PacketPlayerOutfit;

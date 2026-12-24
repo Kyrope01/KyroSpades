@@ -82,7 +82,7 @@ assert 'teamplay_compass' not in config + (root / 'src/config.h').read_text() + 
 
 # Record the real diamond renderer's vertices/colors at two ages. The three
 # filled layers must be identical; the fourth (border) changes alpha only.
-diamond = draw[draw.index('static void diamond('):draw.index('/* Use the sender')]
+diamond = draw[draw.index('static void diamond('):draw.index('/* Same frame grid')]
 visual = r'''
 #include <assert.h>
 #include <math.h>

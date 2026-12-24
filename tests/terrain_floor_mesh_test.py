@@ -562,8 +562,8 @@ int main(void) {
     libvxl_copy_chunk_destroy(&copy);
 
     /* 4. Frame-1 water_render() BEFORE water_reflection_pass() has ever run:
-          water geometry must render immediately in tile, vertex, and flat modes,
-          and low-camera views must temporarily lift GL_CULL_FACE. */
+          water geometry must render immediately in tile, vertex, and flat modes;
+          waves temporarily lift GL_CULL_FACE so no water face is culled. */
     water_invalidate();
     camera_x = 8.0F;
     camera_y = 10.0F;
@@ -575,7 +575,7 @@ int main(void) {
     water_render();
     assert(draw_calls == 1);
     assert(last_uploaded_vertices > 0);
-    assert(cull_at_water_draw == GL_TRUE);
+    assert(cull_at_water_draw == GL_FALSE); /* waves keep both sides visible */
     assert(cap_cull == GL_TRUE);
 
     settings.water_wave_mode = 0; /* vertex waves */

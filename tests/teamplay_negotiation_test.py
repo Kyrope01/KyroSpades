@@ -33,6 +33,8 @@ stub = r'''
 #define VR_PRESENCE_EXT_ID 0x3A
 #define SMOKE_EXT_ID 0x3F
 #define SMOKE_IMPLEMENTED_VERSION 3
+#define EDIT_MODE_EXT_ID 0x36
+#define EDIT_MODE_VERSION 1
 #pragma pack(push,1)
 struct PacketExtInfoEntry {uint8_t id,version;};
 struct PacketExtInfo {uint8_t length;struct PacketExtInfoEntry entries[256];};
@@ -41,6 +43,8 @@ static bool negotiated, flashlight_negotiated, outfit_negotiated, pie_menu_negot
 static bool damage_markers_negotiated;
 static bool client_key_negotiated, client_key_allowed = true;
 static bool daytime_weather_negotiated, vr_presence_negotiated;
+static bool edit_mode_negotiated;
+static void edit_mode_set_negotiated(bool yes) {edit_mode_negotiated=yes;}
 static int sends, sent_id, sent_len;
 static struct PacketExtInfo reply;
 static void teamplay_set_negotiated(bool yes) {negotiated=yes;}

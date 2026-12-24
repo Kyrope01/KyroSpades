@@ -257,6 +257,8 @@ int overlaps_with_player(int bx, int by, int bz);
 bool player_block_in_range(int bx, int by, int bz);
 /* Attempt one local block build; false if the target/cooldown is invalid. */
 bool player_try_place_block(void);
+int* player_block_pick(void);
+void player_edit_mode_update(void);
 void player_update_pending_block(void);
 void player_cancel_pending_block(void);
 void player_save_corpse(int player_id);

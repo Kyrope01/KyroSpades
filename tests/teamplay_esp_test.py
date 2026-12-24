@@ -40,6 +40,7 @@ static int local_player_id=1, camera_mode=CAMERAMODE_FPS;
 static int network_connected=1,network_logged_in=1,network_map_transfer;
 static float alpha;
 static int draws, last_id;
+static int last_filled;
 static unsigned char last_red, last_green, last_blue;
 static int demo_is_playing(void) {return 0;}
 static float teamplay_overlay_opacity(void) {return alpha;}
@@ -48,8 +49,11 @@ static int player_is_obscured(struct Player* p) {(void)p;return 1;}
 static void player_esp_team_color(int team,unsigned char* r,unsigned char* g,unsigned char* b) {
     assert(team==0); *r=11;*g=22;*b=33;
 }
-static void player_draw_esp_box(struct Player* p,unsigned char r,unsigned char g,unsigned char b) {
-    draws++;last_id=(int)(p-players);last_red=r;last_green=g;last_blue=b;
+static void player_draw_esp_body(struct Player* p,unsigned char r,unsigned char g,unsigned char b,int filled) {
+    draws++;last_id=(int)(p-players);last_red=r;last_green=g;last_blue=b;last_filled=filled;
+}
+static void teamplay_mark_color(int id, const TeamplayMark* m, unsigned char* r, unsigned char* g, unsigned char* b) {
+    (void)id; *r=m->red;*g=m->green;*b=m->blue;
 }
 static void select_esp(void) {
 ''' + selection + r'''
@@ -60,10 +64,10 @@ int main(void) {
     players[3]=(struct Player){1,1,1};
     players[4]=(struct Player){1,1,255};
     select_esp(); assert(draws==0); /* no permission, no unmarked enemies */
-    alpha=1;select_esp();assert(draws==1 && last_id==2 && last_red==11);
+    alpha=1;select_esp();assert(draws==1 && last_id==2 && last_red==11 && last_filled==1);
     teamplay_marks[3]=(TeamplayMark){.active=1,.surfaces=TEAMPLAY_WORLD,.red=201,.green=43,.blue=87};
     alpha=0;draws=0;select_esp();
-    assert(draws==1 && last_id==3 && last_red==201 && last_green==43 && last_blue==87);
+    assert(draws==1 && last_id==3 && last_red==201 && last_green==43 && last_blue==87 && last_filled==0);
     teamplay_marks[3].surfaces=2;draws=0;select_esp();assert(draws==0);
     teamplay_marks[1]=(TeamplayMark){.active=1,.surfaces=TEAMPLAY_WORLD};
     draws=0;select_esp();assert(draws==0); /* never outline local camera */

@@ -1438,10 +1438,12 @@ void water_render(void) {
                 glPolygonOffset(-2.0F, -2.0F);
         }
 
-        float max_crest = WATER_LEVEL + 0.05F
-                + (waves_enabled ? 0.27F * fmaxf(settings.water_wave_intensity, 0.0F) : 0.0F);
+        /* Waves tilt and step the water surface (and tiled waves draw vertical
+           faces at tile edges). Keep culling off while waves are on so no
+           displaced or border face is discarded and seen through as a fog/sky
+           gap by a shoreline or underwater camera. */
         GLboolean cull_was_enabled = glIsEnabled(GL_CULL_FACE);
-        if(cull_was_enabled && camera_y <= max_crest)
+        if(cull_was_enabled && waves_enabled)
                 glDisable(GL_CULL_FACE);
 
         if(rebuild_mesh) {
@@ -1460,7 +1462,7 @@ void water_render(void) {
         }
         glx_displaylist_draw(&wr.dl, GLX_DISPLAYLIST_ENHANCED);
 
-        if(cull_was_enabled && camera_y <= max_crest)
+        if(cull_was_enabled && waves_enabled)
                 glEnable(GL_CULL_FACE);
 
         glPolygonOffset(previous_polygon_factor, previous_polygon_units);

@@ -38,6 +38,9 @@ static float player_height(const struct Player* p) {(void)p;return 1.5f;}
 static bool project(float x,float y,float z,float* px,float* py,float* f) {
     *px=x;*py=y;*f=z;return true;
 }
+static void teamplay_mark_color(int id, const TeamplayMark* m, uint8_t* r, uint8_t* g, uint8_t* b) {
+    (void)id; *r=m->red;*g=m->green;*b=m->blue;
+}
 static void label_color(float x,float y,const char* text,float a,uint8_t r,uint8_t g,uint8_t b) {
     assert(a==1.f);labels++;label_x=x;label_y=y;
     last_red=r;last_green=g;last_blue=b;
