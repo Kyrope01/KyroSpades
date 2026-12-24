@@ -22,8 +22,8 @@ world_bind = main.index("glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo);")
 resolve = main.index("postprocess_msaa_resolve(postproc.fbo);")
 composite = main.index("unsigned int scene_texture =", resolve)
 assert configure < world_bind < resolve < composite
-assert "settings.multisamples, settings.window_width" in main
-assert "settings.window_height, scene_internal_format" in main
+assert "settings.multisamples, render_width" in main
+assert "render_height, scene_internal_format" in main
 assert "GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST" in post
 assert "GL_DEPTH_COMPONENT24, width, height" in post
 

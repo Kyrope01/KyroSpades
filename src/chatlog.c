@@ -223,6 +223,8 @@ enum {
 static int   search_visible    = 0;
 static char  search_query[CHATLOG_SEARCH_QUERY_MAX] = {0};
 static int   search_query_len  = 0;
+static int   search_cursor     = 0;
+static int   search_anchor     = -1;
 /* The match list is a cache of its own: it is rebuilt when the lines it
    indexes are rebuilt, or when the query it answers changes. */
 static int   search_matches_dirty = 1;
@@ -1267,6 +1269,8 @@ static void search_open(void) {
 		   our purposes - we don't have selection in the box. */
 		search_query[0] = 0;
 		search_query_len = 0;
+		search_cursor = 0;
+		search_anchor = -1;
 		search_match_count = 0;
 		search_current = 0;
 		search_nav_request = SEARCH_NAV_NONE;
@@ -1277,6 +1281,8 @@ static void search_open(void) {
 	search_visible = 1;
 	search_query[0] = 0;
 	search_query_len = 0;
+	search_cursor = 0;
+	search_anchor = -1;
 	search_match_count = 0;
 	search_current = 0;
 	search_nav_request = SEARCH_NAV_NONE;
@@ -1292,6 +1298,8 @@ static void search_close(void) {
 	search_visible = 0;
 	search_query[0] = 0;
 	search_query_len = 0;
+	search_cursor = 0;
+	search_anchor = -1;
 	search_match_count = 0;
 	search_current = 0;
 	search_nav_request = SEARCH_NAV_NONE;
@@ -1302,19 +1310,70 @@ static void search_close(void) {
 	search_btn_close = mu_rect(0, 0, 0, 0);
 }
 
+static int search_sel_active(void) {
+	return search_anchor >= 0 && search_anchor != search_cursor;
+}
+
+static void search_sel_range(int* lo, int* hi) {
+	int a = search_anchor, b = search_cursor;
+	if(a < 0) { *lo = *hi = b; return; }
+	if(a <= b) { *lo = a; *hi = b; } else { *lo = b; *hi = a; }
+}
+
+static void search_sel_delete(void) {
+	if(!search_sel_active()) return;
+	int lo, hi;
+	search_sel_range(&lo, &hi);
+	memmove(search_query + lo, search_query + hi, (size_t)(search_query_len - hi));
+	search_query_len -= hi - lo;
+	search_query[search_query_len] = 0;
+	search_cursor = lo;
+	search_anchor = -1;
+	search_matches_dirty = 1;
+	search_nav_request = SEARCH_NAV_LAST;
+}
+
+static int search_prev_char(int pos) {
+	if(pos <= 0) return 0;
+	pos--;
+	while(pos > 0 && ((unsigned char)search_query[pos] & 0xC0) == 0x80) pos--;
+	return pos;
+}
+
+static int search_next_char(int pos) {
+	if(pos >= search_query_len) return search_query_len;
+	pos++;
+	while(pos < search_query_len && ((unsigned char)search_query[pos] & 0xC0) == 0x80) pos++;
+	return pos;
+}
+
+static void search_copy_selection(int cut) {
+	if(!search_sel_active()) return;
+	int lo, hi;
+	search_sel_range(&lo, &hi);
+	char buf[CHATLOG_SEARCH_QUERY_MAX];
+	int n = hi - lo;
+	if(n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+	memcpy(buf, search_query + lo, (size_t)n);
+	buf[n] = 0;
+	window_setclipboard(buf);
+	if(cut) search_sel_delete();
+}
+
 static void search_backspace(void) {
 	if(!search_visible || search_query_len <= 0) return;
-	/* Walk back over UTF-8 continuation bytes (0x80..0xBF) to land on
-	   the start of the previous codepoint. Mirrors the chat input's
-	   backspace behavior. */
-	int i = search_query_len - 1;
-	while(i > 0 && ((unsigned char)search_query[i] & 0xC0) == 0x80) i--;
-	search_query_len = i;
+	if(search_sel_active()) {
+		search_sel_delete();
+		return;
+	}
+	if(search_cursor <= 0) return;
+	int i = search_prev_char(search_cursor);
+	memmove(search_query + i, search_query + search_cursor, (size_t)(search_query_len - search_cursor));
+	search_query_len -= search_cursor - i;
 	search_query[search_query_len] = 0;
+	search_cursor = i;
+	search_anchor = -1;
 	search_matches_dirty = 1;
-	/* On further query edits, jump to the newest hit rather than
-	   sticking to whatever index we were on - the user is steering
-	   the query, not navigating yet. */
 	search_nav_request = SEARCH_NAV_LAST;
 }
 
@@ -1334,11 +1393,19 @@ void chatlog_search_text_input(const char* utf8) {
 		unsigned char c = (unsigned char)utf8[i];
 		if(c < 0x20) return;
 	}
+	if(search_sel_active()) search_sel_delete();
 	int cap = (int)sizeof(search_query) - 1;
-	if(search_query_len + n > cap) n = cap - search_query_len;
+	if(search_query_len + n > cap) {
+		n = cap - search_query_len;
+		while(n > 0 && (((unsigned char)utf8[n] & 0xC0) == 0x80)) n--;
+	}
 	if(n <= 0) return;
-	memcpy(search_query + search_query_len, utf8, n);
+	memmove(search_query + search_cursor + n, search_query + search_cursor,
+	        (size_t)(search_query_len - search_cursor));
+	memcpy(search_query + search_cursor, utf8, (size_t)n);
 	search_query_len += n;
+	search_cursor += n;
+	search_anchor = -1;
 	search_query[search_query_len] = 0;
 	search_matches_dirty = 1;
 	/* See search_backspace: typing also resets focus to the most
@@ -1423,12 +1490,33 @@ static void search_render_bar(mu_Context* ctx, mu_Rect bar) {
 		/* Draw inside a clip rect so an over-long query doesn't bleed
 		   into the buttons. */
 		mu_push_clip_rect(ctx, mu_rect(x, bar.y, query_max_x - x, bar.h));
+		if(search_sel_active()) {
+			int lo, hi;
+			search_sel_range(&lo, &hi);
+			char pre[CHATLOG_SEARCH_QUERY_MAX];
+			int pl = lo < (int)sizeof(pre) ? lo : (int)sizeof(pre) - 1;
+			memcpy(pre, search_query, (size_t)pl);
+			pre[pl] = 0;
+			char mid[CHATLOG_SEARCH_QUERY_MAX];
+			int ml = hi - lo;
+			if(ml >= (int)sizeof(mid)) ml = (int)sizeof(mid) - 1;
+			memcpy(mid, search_query + lo, (size_t)ml);
+			mid[ml] = 0;
+			int sx = x + (int)font_length((float)chatlog_text_height(), pre);
+			int sw = (int)font_length((float)chatlog_text_height(), mid);
+			mu_draw_rect(ctx, mu_rect(sx, bar.y + 4, sw > 0 ? sw : 1, bar.h - 8),
+			             mu_color(55, 115, 210, 255));
+		}
 		mu_draw_text(ctx, ctx->style->font, search_query, search_query_len,
 					 mu_vec2(x, text_y), qc);
-		mu_pop_clip_rect(ctx);
-		float qw = font_length((float)chatlog_text_height(), search_query);
-		int caret_x = x + (int)qw + 1;
+		char cursor_prefix[CHATLOG_SEARCH_QUERY_MAX];
+		int cp_len = search_cursor;
+		if(cp_len >= (int)sizeof(cursor_prefix)) cp_len = (int)sizeof(cursor_prefix) - 1;
+		memcpy(cursor_prefix, search_query, (size_t)cp_len);
+		cursor_prefix[cp_len] = 0;
+		int caret_x = x + (int)font_length((float)chatlog_text_height(), cursor_prefix) + 1;
 		if(caret_x > query_max_x - 2) caret_x = query_max_x - 2;
+		mu_pop_clip_rect(ctx);
 		mu_draw_rect(ctx, mu_rect(caret_x, bar.y + 5, 1, bar.h - 10), fg);
 	} else {
 		/* Empty-state hint, dimmed. The hint and caret share a slot. */
@@ -2077,14 +2165,75 @@ static void hud_chatlog_keyboard(int key, int action, int mods, int internal) {
 	   copies the chat selection, etc.) - this is intentional, the
 	   search bar isn't a modal. */
 	if(search_visible) {
-		/* Ctrl/Cmd+V pastes from clipboard into the query. Mirrors
-		   the chat input's paste path. */
+		if(internal == CHATLOG_KEY_A && (mods || window_super_down())) {
+			search_anchor = 0;
+			search_cursor = search_query_len;
+			return;
+		}
+		if(key == WINDOW_KEY_C && (mods || window_super_down())) {
+			search_copy_selection(0);
+			return;
+		}
+		if(key == WINDOW_KEY_X && (mods || window_super_down())) {
+			search_copy_selection(1);
+			return;
+		}
 		if(key == WINDOW_KEY_V && (mods || window_super_down())) {
 			search_paste_clipboard();
 			return;
 		}
 		if(key == WINDOW_KEY_BACKSPACE) {
 			search_backspace();
+			return;
+		}
+		if(key == WINDOW_KEY_DELETE) {
+			if(search_sel_active()) search_sel_delete();
+			else if(search_cursor < search_query_len) {
+				int nx = search_next_char(search_cursor);
+				memmove(search_query + search_cursor, search_query + nx,
+				        (size_t)(search_query_len - nx));
+				search_query_len -= nx - search_cursor;
+				search_query[search_query_len] = 0;
+				search_anchor = -1;
+				search_matches_dirty = 1;
+				search_nav_request = SEARCH_NAV_LAST;
+			}
+			return;
+		}
+		if(key == WINDOW_KEY_CURSOR_LEFT) {
+			int shift = window_shift_down();
+			if(search_sel_active() && !shift) {
+				int lo, hi; search_sel_range(&lo, &hi);
+				search_cursor = lo; search_anchor = -1;
+			} else {
+				if(shift && search_anchor < 0) search_anchor = search_cursor;
+				search_cursor = search_prev_char(search_cursor);
+				if(!shift) search_anchor = -1;
+			}
+			return;
+		}
+		if(key == WINDOW_KEY_CURSOR_RIGHT) {
+			int shift = window_shift_down();
+			if(search_sel_active() && !shift) {
+				int lo, hi; search_sel_range(&lo, &hi);
+				search_cursor = hi; search_anchor = -1;
+			} else {
+				if(shift && search_anchor < 0) search_anchor = search_cursor;
+				search_cursor = search_next_char(search_cursor);
+				if(!shift) search_anchor = -1;
+			}
+			return;
+		}
+		if(key == WINDOW_KEY_HOME) {
+			if(window_shift_down() && search_anchor < 0) search_anchor = search_cursor;
+			search_cursor = 0;
+			if(!window_shift_down()) search_anchor = -1;
+			return;
+		}
+		if(key == WINDOW_KEY_END) {
+			if(window_shift_down() && search_anchor < 0) search_anchor = search_cursor;
+			search_cursor = search_query_len;
+			if(!window_shift_down()) search_anchor = -1;
 			return;
 		}
 		/* Enter / F3 / arrow-down advance; Shift with any of these
@@ -2112,11 +2261,11 @@ static void hud_chatlog_keyboard(int key, int action, int mods, int internal) {
 		return;
 	}
 
-	if(key == WINDOW_KEY_C && (mods || window_super_down())) {
+	if(!search_visible && key == WINDOW_KEY_C && (mods || window_super_down())) {
 		copy_selection_to_clipboard();
 	}
 
-	if(internal == CHATLOG_KEY_A && (mods || window_super_down())) {
+	if(!search_visible && internal == CHATLOG_KEY_A && (mods || window_super_down())) {
 		select_all_lines();
 	}
 }

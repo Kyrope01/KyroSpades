@@ -46,6 +46,7 @@ extern struct RENDER_OPTIONS {
         int window_width;
         int window_height;
         int multisamples;
+        int render_scale;             /* internal 3D render resolution percent (50..100) */
         int player_arms;
         int camera_movement;
         int fullscreen;

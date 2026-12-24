@@ -90,7 +90,8 @@ enum {
   MU_OPT_AUTOSIZE     = (1 << 9),
   MU_OPT_POPUP        = (1 << 10),
   MU_OPT_CLOSED       = (1 << 11),
-  MU_OPT_EXPANDED     = (1 << 12)
+  MU_OPT_EXPANDED     = (1 << 12),
+  MU_OPT_NOHSCROLL    = (1 << 13)
 };
 
 enum {
@@ -112,7 +113,8 @@ enum {
   MU_KEY_DELETE       = (1 << 9),
   MU_KEY_SELECT_ALL   = (1 << 10),
   MU_KEY_COPY         = (1 << 11),
-  MU_KEY_CUT          = (1 << 12)
+  MU_KEY_CUT          = (1 << 12),
+  MU_KEY_PASTE        = (1 << 13)
 };
 
 
@@ -354,6 +356,7 @@ void mu_label(mu_Context *ctx, const char *text);
 int mu_button_ex(mu_Context *ctx, const char *label, int icon, int opt);
 int mu_checkbox(mu_Context *ctx, const char *label, int *state);
 int mu_textbox_raw(mu_Context *ctx, char *buf, int bufsz, mu_Id id, mu_Rect r, int opt);
+int mu_textbox_active(mu_Context *ctx);
 int mu_textbox_ex(mu_Context *ctx, char *buf, int bufsz, int opt);
 int mu_slider_ex(mu_Context *ctx, mu_Real *value, mu_Real low, mu_Real high, mu_Real step, const char *fmt, int opt);
 int mu_number_ex(mu_Context *ctx, mu_Real *value, mu_Real step, const char *fmt, int opt);

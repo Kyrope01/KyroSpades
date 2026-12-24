@@ -19,7 +19,7 @@ assert 'glx_use_program((GLuint)previous_program)' in sky
 assert 'glDepthMask(depth_mask)' in sky
 for state in ('depth_enabled', 'blend_enabled', 'cull_enabled'):
     assert f'if({state}) glEnable' in sky
-assert 'if(!sky_drawn && (settings.sky_gradient || settings.enhanced_visuals))' in main  # fallback
+assert 'if(!sky_drawn && settings.sky_gradient)' in main  # fallback
 assert main.index('&& sky_render()') < main.index('water_reflection_pass();')
 assert 'sky_deinit();' in main
 assert 'floor(p / 8.0)' in sky and 'smoothstep(threshold - 0.035' in sky
@@ -34,7 +34,7 @@ assert main.count('uniform float useCloudMask;') == 2
 assert main.count('texture2D(rendered, clamp(sunUV') == 1
 assert main.count('texture2D(rendered,clamp(sunUV') == 1
 assert 'sky_drawn && settings.sky_clouds ? 1.0F : 0.0F' in main
-assert '(settings.sky_clouds || enhanced_sky)' not in (root / 'src/sky.c').read_text()
+assert 'enhanced_sky' not in (root / 'src/sky.c').read_text()
 assert 'step(1.0, sunDepth)' in main and 'step(1.0,sunDepth)' in main
 assert 'flashlight_beams_render' not in main
 assert not (root / 'src/flashlight_beams.c').exists()

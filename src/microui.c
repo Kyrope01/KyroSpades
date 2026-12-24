@@ -670,11 +670,18 @@ void mu_input_keyup(mu_Context *ctx, int key) {
 
 void mu_input_text(mu_Context *ctx, const char *text) {
   mu_interrupt_motion(ctx);
-  int len = strlen(ctx->input_text);
+  if (!text) { return; }
+  int len = (int)strlen(ctx->input_text);
   int room = (int)sizeof(ctx->input_text) - len - 1;
-  int size = mu_min(room, (int)strlen(text));
+  int want = (int)strlen(text);
+  int size = mu_min(room, want);
   if (size <= 0) { return; }
-  memcpy(ctx->input_text + len, text, size);
+  /* Never cut a UTF-8 sequence at the input buffer boundary. */
+  if (size < want) {
+    while (size > 0 && (((unsigned char)text[size] & 0xc0) == 0x80)) { size--; }
+  }
+  if (size <= 0) { return; }
+  memcpy(ctx->input_text + len, text, (size_t)size);
   ctx->input_text[len + size] = '\0';
 }
 
@@ -1243,6 +1250,11 @@ static int textbox_cursor_from_x(mu_Context *ctx, const char *buf, int len,
 }
 
 
+int mu_textbox_active(mu_Context *ctx) {
+  return ctx && ctx->focus != 0 && ctx->focus == ctx->textbox_edit;
+}
+
+
 int mu_textbox_raw(mu_Context *ctx, char *buf, int bufsz, mu_Id id, mu_Rect r,
   int opt)
 {
@@ -1359,10 +1371,28 @@ int mu_textbox_raw(mu_Context *ctx, char *buf, int bufsz, mu_Id id, mu_Rect r,
       }
     }
 
+    if ((ctx->key_pressed & MU_KEY_PASTE) && ctx->get_clipboard) {
+      const char *clip = ctx->get_clipboard();
+      if (clip && clip[0]) mu_input_text(ctx, clip);
+    }
+
     /* Typed text and Ctrl/Cmd+V replace the active selection and insert at the
        cursor instead of always appending to the end. */
     if (ctx->input_text[0]) {
       int n;
+      /* Single-line text boxes strip control bytes and turn newlines/tabs
+         into spaces so clipboard text cannot corrupt layout or input. */
+      {
+        int out = 0;
+        for (int i = 0; ctx->input_text[i]; i++) {
+          unsigned char c = (unsigned char)ctx->input_text[i];
+          if (c == '\r') continue;
+          if (c == '\n' || c == '\t') c = ' ';
+          if (c < 0x20 || c == 0x7f) continue;
+          ctx->input_text[out++] = (char)c;
+        }
+        ctx->input_text[out] = '\0';
+      }
       if (textbox_delete_selection(ctx, buf, &len)) { res |= MU_RES_CHANGE; }
       n = mu_min(bufsz - len - 1, (int)strlen(ctx->input_text));
       /* Do not cut a pasted UTF-8 codepoint in half at the field limit. */
@@ -1641,7 +1671,7 @@ void mu_end_treenode(mu_Context *ctx) {
   } while (0)
 
 
-static void scrollbars(mu_Context *ctx, mu_Container *cnt, mu_Rect *body) {
+static void scrollbars(mu_Context *ctx, mu_Container *cnt, mu_Rect *body, int opt) {
   int sz = ctx->style->scrollbar_size;
   mu_Vec2 cs = cnt->content_size;
   cs.x += ctx->style->padding * 2;
@@ -1649,11 +1679,17 @@ static void scrollbars(mu_Context *ctx, mu_Container *cnt, mu_Rect *body) {
   mu_push_clip_rect(ctx, *body);
   /* resize body to make room for scrollbars */
   if (cs.y > cnt->body.h) { body->w -= sz; }
-  if (cs.x > cnt->body.w) { body->h -= sz; }
+  if (!(opt & MU_OPT_NOHSCROLL)) {
+    if (cs.x > cnt->body.w) { body->h -= sz; }
+  }
   /* to create a horizontal or vertical scrollbar almost-identical code is
   ** used; only the references to `x|y` `w|h` need to be switched */
   scrollbar(ctx, cnt, body, cs, x, y, w, h);
-  scrollbar(ctx, cnt, body, cs, y, x, h, w);
+  if (!(opt & MU_OPT_NOHSCROLL)) {
+    scrollbar(ctx, cnt, body, cs, y, x, h, w);
+  } else {
+    cnt->scroll.x = 0;
+  }
   mu_pop_clip_rect(ctx);
 }
 
@@ -1661,7 +1697,7 @@ static void scrollbars(mu_Context *ctx, mu_Container *cnt, mu_Rect *body) {
 static void push_container_body(
   mu_Context *ctx, mu_Container *cnt, mu_Rect body, int opt
 ) {
-  if (~opt & MU_OPT_NOSCROLL) { scrollbars(ctx, cnt, &body); }
+  if (~opt & MU_OPT_NOSCROLL) { scrollbars(ctx, cnt, &body, opt); }
   push_layout(ctx, expand_rect(body, -ctx->style->padding), cnt->scroll);
   cnt->body = body;
 }

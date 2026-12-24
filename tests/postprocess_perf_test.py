@@ -33,7 +33,7 @@ with TemporaryDirectory() as directory:
     run(['cc', '-std=c99', '-Wall', '-Werror', '-x', 'c', '-', '-o', str(exe)],
         input=r'''#include <assert.h>
 static struct { int w, h, target_failed; } postproc = {800, 600, 1};
-static struct { int window_width, window_height; } settings = {800, 600};
+static int render_width = 800, render_height = 600;
 static void postproc_release_targets(void) { postproc.target_failed = 0; }
 static int retry(int needs_postproc) {
 ''' + main[start:end] + r'''
@@ -41,7 +41,7 @@ static int retry(int needs_postproc) {
 }
 int main(void) {
     assert(!retry(1) && postproc.target_failed);
-    settings.window_height = 720;
+    render_height = 720;
     assert(!retry(0) && postproc.target_failed);
     assert(retry(1) && !postproc.target_failed);
     return 0;

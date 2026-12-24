@@ -1158,6 +1158,12 @@ void player_render_all() {
 	for(int k = 0; k < PLAYERS_MAX; k++) {
 		if(!players[k].connected || players[k].team == TEAM_SPECTATOR)
 			continue;
+		/* Skip expensive remote simulation/rendering work offscreen or out of
+		   range before running hitscan, particles, sounds and lights. */
+		if(k != local_player_id
+		   && (!camera_CubeInFrustum(players[k].pos.x, players[k].pos.y, players[k].pos.z, 1.0F, 2.0F)
+		       || distance2D(players[k].pos.x, players[k].pos.z, camera_x, camera_z) > render_dist_sq))
+			continue;
 
 		if(!players[k].input.buttons.lmb && !players[k].input.buttons.rmb) {
 			players[k].spade_used = 0;
@@ -1253,10 +1259,7 @@ void player_render_all() {
 			}
 		}
 		if(k != local_player_id) {
-			int should_render = camera_CubeInFrustum(players[k].pos.x, players[k].pos.y, players[k].pos.z, 1.0F, 2.0F)
-				&& distance2D(players[k].pos.x, players[k].pos.z, camera_x, camera_z) <= render_dist_sq;
-			
-			if(should_render) {
+			{
 				struct player_intersection intersects = {0};
 				player_render(players + k, k);
 				player_collision(players + k, &ray, &intersects);

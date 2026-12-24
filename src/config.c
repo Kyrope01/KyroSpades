@@ -39,7 +39,7 @@
 struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login = 1,
                                   .smoke_extension = 1,
                                   .killfeed_distance = 1, .iron_sight = 0,
-                                  .ui_scale = 125, .muzzle_flash = 1, .enhanced_visuals = 1}, settings_tmp;
+                                  .ui_scale = 125, .render_scale = 100, .muzzle_flash = 1, .enhanced_visuals = 1}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;
 struct list config_keys;
@@ -337,6 +337,7 @@ void config_save() {
         config_setf("client", "free_aim_deadzone_h", settings.free_aim_deadzone_h);
         config_setf("client", "free_aim_deadzone_v", settings.free_aim_deadzone_v);
         config_seti("client", "multisamples", settings.multisamples);
+        config_seti("client", "render_scale", settings.render_scale);
         config_seti("client", "greedy_meshing", settings.greedy_meshing);
         config_seti("client", "vsync", settings.vsync);
         config_setf("client", "mouse_sensitivity", settings.mouse_sensitivity);
@@ -523,6 +524,7 @@ static int config_read_key(void* user, const char* section, const char* name, co
                 IMPORT_SETTING(settings.window_height, yres, atoi(value));
                 IMPORT_SETTING(settings.fullscreen, windowed, !atoi(value));
                 IMPORT_SETTING(settings.multisamples, multisamples, atoi(value));
+                IMPORT_SETTING(settings.render_scale, render_scale, max(50, min(100, atoi(value))));
                 IMPORT_SETTING(settings.greedy_meshing, greedy_meshing, atoi(value));
                 IMPORT_SETTING(settings.vsync, vsync, atoi(value));
                 IMPORT_SETTING(settings.mouse_sensitivity, mouse_sensitivity, atof(value));
@@ -1138,6 +1140,23 @@ void config_reload() {
                                  16,
                                  .defaults_length = 5,
                                  .label_callback = config_label_msaa,
+                                 .category = "Graphic Settings",
+                                 .subcategory = "Display",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.render_scale,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 50,
+                                 .max = 100,
+                                 .name = "Render resolution",
+                                 .help = "Internal 3D render resolution; UI stays at full window resolution",
+                                 .defaults = 100,
+                                 75,
+                                 67,
+                                 50,
+                                 .defaults_length = 4,
+                                 .label_callback = config_label_percent,
                                  .category = "Graphic Settings",
                                  .subcategory = "Display",
                          });

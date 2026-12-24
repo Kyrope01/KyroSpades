@@ -8369,7 +8369,7 @@ static void hud_skins_render(mu_Context* ctx, float scalex, float scaley) {
 
                 /* Preview models are drawn in a separate pass with their own scissors. */
                 mu_paint_reset(ctx);
-                mu_begin_panel(ctx, "Skins");
+                mu_begin_panel_ex(ctx, "Skins", MU_OPT_NOHSCROLL);
                 struct skin_category* cat = &skin_categories[skins_selected_category];
 
                 if(cat->count > 0) {
@@ -8384,7 +8384,8 @@ static void hud_skins_render(mu_Context* ctx, float scalex, float scaley) {
                         }
                         int cell_w = hud_ui_len(140.0F * scalex);
                         int cell_h = hud_ui_len(160.0F * scaley);
-                        int panel_w = mu_get_current_container(ctx)->body.w;
+                        int panel_w = mu_get_current_container(ctx)->body.w - ctx->style->padding * 2;
+                        if(panel_w < 1) panel_w = 1;
                         int cols = panel_w / cell_w;
                         if(cols < 1) cols = 1;
 

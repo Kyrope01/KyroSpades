@@ -612,6 +612,20 @@ void display() {
         window_apply();
         lighting_update_sky_color(fog_color[0], fog_color[1], fog_color[2]);
 
+        /* Internal 3D render resolution. UI and HUD always draw at the full
+           window resolution; only the scene target is scaled. */
+        int render_scale = settings.render_scale;
+        if(render_scale < 50 || render_scale > 100) render_scale = 100;
+#if defined(OS_IOS)
+        /* iOS uses the direct-to-drawable copy path without an off-screen FBO. */
+        render_scale = 100;
+#endif
+        if(!(glx_version || gles_version >= 2)) render_scale = 100;
+        int render_width = (settings.window_width * render_scale + 50) / 100;
+        int render_height = (settings.window_height * render_scale + 50) / 100;
+        if(render_width < 1) render_width = 1;
+        if(render_height < 1) render_height = 1;
+
         /* Treat near-zero slider values as OFF: the on-screen sliders can't
            always land exactly on 0 (touch precision), and a visually-nil
            post-process pass would otherwise keep running. */
@@ -634,9 +648,11 @@ void display() {
                                   || settings.lens_flare || settings.chromatic_aberration || settings.color_correction
                                   || settings.enhanced_visuals
                                   || outlines_postproc
-                                  || damagefx_vignette() > 0.003F));
+                                  || damagefx_vignette() > 0.003F
+                                  || render_width != settings.window_width
+                                  || render_height != settings.window_height));
         if(needs_postproc && postproc.target_failed) {
-                if(postproc.w == settings.window_width && postproc.h == settings.window_height) {
+                if(postproc.w == render_width && postproc.h == render_height) {
                         /* Do not hammer a driver with the same failed allocation
                            every frame. Resizing permits one retry. */
                         needs_postproc = 0;
@@ -680,7 +696,7 @@ void display() {
 #endif
 
                 if(needs_postproc) {
-                        if(postproc.texture && (postproc.w != settings.window_width || postproc.h != settings.window_height))
+                        if(postproc.texture && (postproc.w != render_width || postproc.h != render_height))
                                 postproc_release_targets();
 
                         const GLint scene_internal_format = GL_RGBA;
@@ -689,7 +705,7 @@ void display() {
                                 glGenTextures(1, &postproc.texture);
                                 glBindTexture(GL_TEXTURE_2D, postproc.texture);
                                 glTexImage2D(GL_TEXTURE_2D, 0, scene_internal_format,
-                                             settings.window_width, settings.window_height, 0,
+                                             render_width, render_height, 0,
                                              GL_RGBA, scene_pixel_type, NULL);
                                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -720,7 +736,7 @@ void display() {
 #else
                                         GL_DEPTH_COMPONENT24,
 #endif
-                                        settings.window_width, settings.window_height, 0,
+                                        render_width, render_height, 0,
 #ifdef OPENGL_ES
                                         GL_DEPTH_COMPONENT, GL_UNSIGNED_INT,
 #else
@@ -757,8 +773,8 @@ void display() {
                         unsigned int scene_fbo = postproc.fbo;
                         if(postproc.fbo) {
                                 unsigned int msaa_fbo = postprocess_msaa_configure(
-                                        settings.multisamples, settings.window_width,
-                                        settings.window_height, scene_internal_format);
+                                        settings.multisamples, render_width,
+                                        render_height, scene_internal_format);
                                 if(msaa_fbo)
                                         scene_fbo = msaa_fbo;
                         }
@@ -768,7 +784,7 @@ void display() {
                                 glGenTextures(1, &postproc.flare_tex);
                                 glBindTexture(GL_TEXTURE_2D, postproc.flare_tex);
                                 glTexImage2D(GL_TEXTURE_2D, 0, scene_internal_format,
-                                                settings.window_width, settings.window_height, 0,
+                                                render_width, render_height, 0,
                                                 GL_RGBA, scene_pixel_type, NULL);
                                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -787,8 +803,8 @@ void display() {
                                 glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)live_screen_fbo);
                         }
 
-                        postproc.w = settings.window_width;
-                        postproc.h = settings.window_height;
+                        postproc.w = render_width;
+                        postproc.h = render_height;
 
                         if(!postproc.shader && !postproc.shader_attempted) {
                                 postproc.shader_attempted = 1;
@@ -1104,6 +1120,16 @@ void display() {
                                 glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo);
                 }
 
+                int scene_w = settings.window_width;
+                int scene_h = settings.window_height;
+                if(needs_postproc && postproc.fbo) {
+                        scene_w = render_width;
+                        scene_h = render_height;
+                        glViewport(0, 0, scene_w, scene_h);
+                } else {
+                        glViewport(0, 0, settings.window_width, settings.window_height);
+                }
+
                 glEnable(GL_DEPTH_TEST);
                 glDepthRange(0.0F, 1.0F);
 
@@ -1121,7 +1147,7 @@ void display() {
 
                 matrix_identity(matrix_projection);
                 matrix_perspective(matrix_projection, camera_fov_scaled(dt_float),
-                                                   ((float)settings.window_width) / ((float)settings.window_height), 0.1F,
+                                                   ((float)scene_w) / ((float)scene_h), 0.1F,
                                                    settings.render_distance + CHUNK_SIZE * 4.0F);
                 matrix_upload_p();
 
@@ -1191,14 +1217,14 @@ void display() {
 
                         /* Draw the camera-oriented sky before scene geometry. If
                            shaders are unavailable, retain the legacy gradient. */
-                        bool sky_drawn = (settings.enhanced_visuals || settings.sky_gradient || settings.sky_clouds) && sky_render();
-                        if(!sky_drawn && (settings.sky_gradient || settings.enhanced_visuals)) {
+                        bool sky_drawn = (settings.sky_gradient || settings.sky_clouds) && sky_render();
+                        if(!sky_drawn && settings.sky_gradient) {
                                 matrix_push(matrix_projection);
                                 matrix_push(matrix_view);
                                 matrix_push(matrix_model);
                                 matrix_identity(matrix_projection);
-                                matrix_ortho(matrix_projection, 0.0F, (float)settings.window_width,
-                                             0.0F, (float)settings.window_height, -1.0F, 1.0F);
+                                matrix_ortho(matrix_projection, 0.0F, (float)scene_w,
+                                             0.0F, (float)scene_h, -1.0F, 1.0F);
                                 matrix_identity(matrix_view);
                                 matrix_identity(matrix_model);
                                 matrix_upload_p();
@@ -1213,8 +1239,8 @@ void display() {
 #endif
 #endif
 
-                                float h = (float)settings.window_height;
-                                float w = (float)settings.window_width;
+                                float h = (float)scene_h;
+                                float w = (float)scene_w;
                                 float horizon = h * 0.5F;
                                 float intensity = settings.sky_gradient_intensity;
                                 /* Match the sky gradient horizon to the rendered fog. */
@@ -1409,7 +1435,7 @@ void display() {
                                            && camera_ads_progress > 0.0F) {
                                                 matrix_identity(matrix_projection);
                                                 matrix_perspective(matrix_projection, camera_viewmodel_fov(),
-                                                        (float)settings.window_width / settings.window_height, 0.1F,
+                                                        (float)scene_w / (float)scene_h, 0.1F,
                                                         settings.render_distance + CHUNK_SIZE * 4.0F);
                                         }
                                         matrix_translate(matrix_projection, 0.0F, -0.25F, 0.0F);
@@ -1652,7 +1678,7 @@ void display() {
                                         /* One scalar uniform selects the optional grade. It adds no
                                            texture reads and no second post-process pass. */
                                         glUniform1f(postproc.uni_pp_enhanced_visuals, settings.enhanced_visuals ? 1.0F : 0.0F);
-                                        glUniform2f(postproc.uni_pp_texel, 1.0F / settings.window_width, 1.0F / settings.window_height);
+                                        glUniform2f(postproc.uni_pp_texel, 1.0F / (float)postproc.w, 1.0F / (float)postproc.h);
                                         glUniform1f(postproc.uni_pp_dmg, damagefx_vignette()); // pp_dmg
                                         glUniform1f(postproc.uni_pp_outlines,
                                                     settings.object_outlines && postproc.depth_tex && postproc.fbo ? 1.0F : 0.0F);
@@ -1722,6 +1748,8 @@ void display() {
                         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)live_screen_fbo);
                 }
         }
+
+        glViewport(0, 0, settings.window_width, settings.window_height);
 
 	if(hud_active->render_3D) {
 		flashlight_glare_render(dt_float);
@@ -2051,18 +2079,18 @@ void keys(struct window_instance* window, int key, int scancode, int action, int
                    internal aliases because those keys are also bound to Move
                    Left and Map Zoom respectively. Ctrl and Command both arrive
                    through `mods`, so this works on Windows/Linux/macOS. */
-                if(action == WINDOW_PRESS && mods) {
+                if(action == WINDOW_PRESS && mods && mu_textbox_active(hud_active->ctx)) {
                         if(key == WINDOW_KEY_A)
                                 mu_input_keydown(hud_active->ctx, MU_KEY_SELECT_ALL);
-                        if(key == WINDOW_KEY_C)
+                        else if(key == WINDOW_KEY_C)
                                 mu_input_keydown(hud_active->ctx, MU_KEY_COPY);
-                        if(key == WINDOW_KEY_X)
+                        else if(key == WINDOW_KEY_X)
                                 mu_input_keydown(hud_active->ctx, MU_KEY_CUT);
-                        if(key == WINDOW_KEY_V) {
-                                const char* clipboard = window_clipboard();
-                                if(clipboard)
-                                        mu_input_text(hud_active->ctx, clipboard);
-                        }
+                        else if(key == WINDOW_KEY_V)
+                                mu_input_keydown(hud_active->ctx, MU_KEY_PASTE);
+                        if(key == WINDOW_KEY_A || key == WINDOW_KEY_C
+                           || key == WINDOW_KEY_X || key == WINDOW_KEY_V)
+                                return;
                 }
         }
 
@@ -2410,6 +2438,7 @@ static void ios_stage_resources_and_chdir(void) {
    window_init(), which is why the preset is resolved before that call. */
 static void main_apply_perf_preset_bs(void) {
         settings.multisamples = 0;
+        settings.render_scale = 100;
         settings.ambient_occlusion = 0;
         settings.ao_multiplier = 1.0F;
         settings.greedy_meshing = 0;
@@ -2503,6 +2532,7 @@ static void frame_pace_wait(double frame_start) {
 
 int main(int argc, char** argv) {
         settings.multisamples = 2;
+        settings.render_scale = 100;
         settings.ambient_occlusion = 1;
         settings.ao_multiplier = 1.0F;
         settings.shadow_quality = 1; /* directional terrain shadows */
