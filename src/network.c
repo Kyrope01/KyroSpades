@@ -70,6 +70,7 @@
 #endif
 
 #include "netfloat.h"
+#include "ngmap.h"
 
 /* A map transfer is bounded on both sides. The compressed stream of a
    512x512x64 VXL map is a couple of megabytes and the decompressed form
@@ -220,6 +221,33 @@ void read_PacketMapChunk(void* data, int len) {
 
         memcpy((unsigned char*)compressed_chunk_data + compressed_chunk_data_offset, data, (size_t)len);
         compressed_chunk_data_offset += len;
+}
+
+/* Loads a received map that is an ngmap (deps/ngmap): the same terrain as a VXL
+   in fewer bytes. It is turned back into VXL, so the rest (the demo's snapshot,
+   the map itself) works as for a deflated one. */
+static void network_map_load_ngmap(const void* data, size_t size) {
+        uint8_t* vxl = NULL;
+        size_t vxl_size = 0;
+        int width, height, depth;
+        int err = ngmap_decode(data, size, &vxl, &vxl_size, &width, &height, &depth);
+        if(err != NGMAP_OK) {
+                log_warn("Map decompression failed: %s", ngmap_strerror(err));
+                return;
+        }
+        if(width != 512 || height != 512 || depth != 64) {
+                log_error("Unsupported map size: %ix%ix%i", width, height, depth);
+        } else {
+                log_debug("Map decompressed: %zu bytes", vxl_size);
+                demo_playback_save_initial_map(vxl, vxl_size);
+                if(!demo_is_seeking()) {
+                        if(map_vxl_load(vxl, vxl_size))
+                                chunk_rebuild_all();
+                        else
+                                log_error("The map the server sent could not be loaded");
+                }
+        }
+        free(vxl);
 }
 
 void read_PacketChatMessage(void* data, int len) {
@@ -590,7 +618,10 @@ void read_PacketStateData(void* data, int len) {
         chat_popup_duration = 0;
 
         log_info("map data was %i bytes", compressed_chunk_data_offset);
-        if(!network_map_cached && compressed_chunk_data && compressed_chunk_data_offset > 0) {
+        if(!network_map_cached && compressed_chunk_data && compressed_chunk_data_offset > 0
+           && ngmap_version(compressed_chunk_data, compressed_chunk_data_offset) == NGMAP_VERSION_ZSTD) {
+                network_map_load_ngmap(compressed_chunk_data, compressed_chunk_data_offset);
+        } else if(!network_map_cached && compressed_chunk_data && compressed_chunk_data_offset > 0) {
                 size_t avail_size = 1024 * 1024;
                 void* decompressed = malloc(avail_size);
                 if(!decompressed) {
@@ -1843,6 +1874,12 @@ void read_PacketExtInfo(void* data, int len) {
                         if(p->entries[k].id == VR_PRESENCE_EXT_ID && p->entries[k].version >= 1)
                                 supports_vr_presence = true;
                 vr_presence_ext_set_negotiated(supports_vr_presence);
+                /* NGMap has no packet and no state: it tells the server that the map
+                   data of the next map may be an ngmap instead of deflated VXL. */
+                bool supports_ngmap = false;
+                for(int k = 0; k < p->length; k++)
+                        if(p->entries[k].id == EXT_NGMAP && p->entries[k].version >= 1)
+                                supports_ngmap = true;
                 bool supports_player_outfit = false;
                 for(int k = 0; k < p->length; k++)
                         if(p->entries[k].id == EXT_PLAYER_OUTFIT && p->entries[k].version >= 1)
@@ -1889,7 +1926,7 @@ void read_PacketExtInfo(void* data, int len) {
                 struct PacketExtInfo reply;
                 reply.length = 4 + (supports_teamplay ? 1 : 0) + (supports_flashlight ? 1 : 0)
                         + (supports_player_outfit ? 1 : 0) + (supports_pie_menu ? 1 : 0)
-                        + (supports_edit_mode ? 1 : 0)
+                        + (supports_edit_mode ? 1 : 0) + (supports_ngmap ? 1 : 0)
                         + (supports_damage_markers ? 1 : 0) + (supports_client_key ? 1 : 0)
                         + (supports_daytime_weather ? 1 : 0) + (supports_smoke ? 1 : 0) + (supports_vr_presence ? 1 : 0);
                 reply.entries[0] = (struct PacketExtInfoEntry) {
@@ -1933,6 +1970,8 @@ void read_PacketExtInfo(void* data, int len) {
                                 (struct PacketExtInfoEntry){ SMOKE_EXT_ID, SMOKE_IMPLEMENTED_VERSION };
                 if(supports_vr_presence)
                         reply.entries[next_entry++] = (struct PacketExtInfoEntry){ VR_PRESENCE_EXT_ID, 1 };
+                if(supports_ngmap)
+                        reply.entries[next_entry++] = (struct PacketExtInfoEntry){ EXT_NGMAP, 1 };
                 network_send(PACKET_EXTINFO_ID, &reply, reply.length * sizeof(struct PacketExtInfoEntry) + 1);
         }
 }
