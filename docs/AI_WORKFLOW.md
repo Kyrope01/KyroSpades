@@ -31,6 +31,22 @@ Rules for making safe changes in KyroSpades, especially with AI agents.
 - **Protocol extension negotiation** happens only in `read_PacketExtInfo()`.
   Never negotiate per map start.
 
+## Assets and weather/audio invariants
+
+- `resources/wav` and `resources/kv6` are category-based (`player/`,
+  `weapons/`, `misc/`, `weather/` for wav; `player/`, `weapons/`, `misc/` for
+  kv6). `resources.override` and `bsresources.zip` use the same layout.
+- When moving an asset, update: `src/model.c`, `src/sound.c`, `src/skins.c`,
+  override/archive layout, `src/CMakeLists.txt` dependency paths, and the
+  asset-path assertions in `tests/`.
+- Weather ambience/lightning must only run when the world is actually being
+  rendered (`network_map_transfer == 0`, not awaiting sky, and/or active
+  world). Stop/fade ambience loops when entering loading screens or menus.
+- Lightning requires clouds (`sky_clouds` + cloud coverage) and active weather;
+  it emits via `lighting_submit_point()` and `lighting_sunlight_scale()`.
+- New weather visuals should respect `settings.rain_snow_3d` and the
+  near-player/performance caps in the storm modules.
+
 ## Working style
 
 - Make the smallest change that fixes the behavior. Do not combine unrelated

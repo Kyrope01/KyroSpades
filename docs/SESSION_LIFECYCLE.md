@@ -47,3 +47,14 @@ Order matters:
 New threads must document how they are joined and which state they may touch.
 New lazy GL objects must expose a deinit or be destroyed by their owning
 module before `window_deinit()`.
+
+## Weather state
+
+- Weather ambience and lightning are gameplay-world state:
+  - start only when the world is actually rendered (not during map transfer,
+    daytime-sky hold, loading screen, or main menu);
+  - stop/fade rain, snow-storm, and dust-storm loops on map transfer/menu;
+  - reset/decay lightning flash state when leaving the rendered world.
+- `snowstorm_deinit`, `duststorm_deinit`, and `sky_deinit` free their
+  tesselators; keep storm particle pools and lightning bolt geometry reset on
+  shutdown.

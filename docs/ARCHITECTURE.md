@@ -36,9 +36,20 @@ working map.
    - player simulation/rendering, voxel world, shooting/reloading, camera.
 6. Rendering support: `glx.c`, `chunk.c`, `lighting.c`, `water.c`, `model.c`,
    `texture.c`, `sky.c`, `shadow.c`, `postprocess.c`, `particle.c`.
+   - `sky.c` owns weather-based cloud tinting and the 3D voxel lightning
+     (cloud-to-ground and cloud-to-cloud arcs, point-light submission, bolt
+     sound playback).
+   - `particle.c` owns rain/snow particles and clustered rain puddles
+     (billboards normally, voxel cubes under 3D Particles).
+   - `font.c` rasterizes glyph atlases; UI text is pixel-aligned and sampled
+     with nearest filtering so scaled menus stay sharp.
 7. Optional modes/features: `td_server.c`, `td_horde.c`, `smoke_ext*.c`,
    `aimtrainer.c`, `duststorm.c`, `snowstorm.c`, `edit_mode.c`,
    `teamplay*.c`, `pie_menu*.c`, `flashlight_*.c`, `daytime_weather.c`.
+   - `duststorm.c` and `snowstorm.c` include their own vortex/dust-devil /
+     snow-devil systems and emit weather ambience via `sound.c`.
+   - The custom crosshair renderer/editor lives in `hud.c` + `config.c`
+     (persisted settings, preview overlay, and dynamic gap behavior).
 
 ## Coordinate systems
 
@@ -87,6 +98,31 @@ Player state in `players[]` is stored in the Kyro frame between physics ticks.
   player is editing.
 - `map_cube_line()` is capped at 64 points for base callers;
   `map_cube_line_full()` is the Edit Mode path.
+
+## Settings and UI
+
+- `ui_scale` scales MicroUI menus/dialogs (100-200%, default 125%).
+- `hud_scale` scales the in-game HUD and in-game chat independently (50-200%,
+  default 100%). Loading-screen splash/progress use their own base scale so
+  they never drift off-screen with HUD scale.
+- Settings categories include `Weather` (weather modes plus the `Clouds`
+  subcategory for sky cloud toggle/coverage) and `Custom Crosshair` (toggle
+  off by default, live preview, editor controls, Reset/Randomize).
+
+## Asset layout
+
+- `resources/wav/` is grouped by purpose:
+  - `player/`, `weapons/`, `misc/`, `weather/`
+- `resources/kv6/` is grouped as:
+  - `player/` (including `player/zombie/`), `weapons/`, `misc/`
+- `resources.override/` mirrors the same structure; override weapons live in
+  `resources.override/kv6/weapons/` and `resources.override/wav/weapons/`.
+- `bsresources.zip` is extracted after `resources/` during the build and uses
+  the same categorized layout. Add/update all three (`resources/`,
+  `resources.override/`, `bsresources.zip`) together.
+- Never place new root-level files directly in `wav/` or `kv6/`; add them to
+  the matching category folder and update code paths plus `src/CMakeLists.txt`
+  dependency lists.
 
 ## Rendering contracts
 

@@ -39,8 +39,15 @@ server.
 - Protocol: `tests/teamplay_protocol_test.py`, `tests/edit_mode_test.py`,
   `tests/pie_menu_ext_test.py`, `tests/flashlight_protocol_test.py`
 - Placement/map: `tests/block_placement_test.py`, `tests/map_cube_line_test.py`
-- UI/config: `tests/ui_scale_test.py`, `tests/config_test.py` (if present),
+- UI/config: `tests/ui_scale_test.py`, `tests/hud_settings_review_test.py`,
   `tests/sky_shader_test.py`
+- Weather/audio: `tests/snow_storm_test.py`, `tests/dust_storm_test.py`,
+  `tests/textured_blocks_fog_test.py`
+- Aiming/damage/camera: `tests/aimtrainer_test.py`,
+  `tests/damage_markers_test.py`, `tests/cameracontroller_audit_test.py`
+- Asset layout/skins: `tests/default_rifle_hd_test.py`,
+  `tests/legacy_mods_test.py`, `tests/weapon_skin_flip_tracer_test.py`,
+  `tests/kv6_reload_audit_test.py`
 - Coordinates: `tests/coords_test.py`
 
 ## Test-writing rules
