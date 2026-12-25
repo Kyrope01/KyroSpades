@@ -2973,10 +2973,11 @@ int main(int argc, char** argv) {
                         particle_update(step);
                         bloodmarks_update(step);
                         damagenumbers_update(step);
-                        if(settings.rain) {
+                        int storm_weather = settings.snow_storm || settings.dust_storm;
+                        if(settings.rain && !storm_weather) {
                                 particle_create_rain();
                         }
-                        if(settings.snow) {
+                        if(settings.snow && !storm_weather) {
                                 particle_create_snow();
                         }
                         duststorm_update(step);

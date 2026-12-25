@@ -5,7 +5,7 @@ h=r'''
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
-struct RENDER_OPTIONS {int window_width,window_height,fullscreen,volume,dynamic_lights,shadow_quality,water_shader,water_waves,textured_blocks,ambient_occlusion,greedy_meshing,sunlight_intensity,force_displaylist;float shadow_intensity,ao_multiplier;};
+struct RENDER_OPTIONS {int window_width,window_height,fullscreen,volume,dynamic_lights,shadow_quality,water_shader,water_waves,textured_blocks,ambient_occlusion,greedy_meshing,sunlight_intensity,force_displaylist,rain,snow,snow_storm,dust_storm;float shadow_intensity,ao_multiplier;};
 struct RENDER_OPTIONS settings,settings_tmp;
 int settings_windowed_width=800,settings_windowed_height=600,w=800,h=600,saves,remeshes,applies;
 void window_windowed_size(int*x,int*y){*x=w;*y=h;}void window_set_windowed_size(int x,int y){w=x;h=y;}

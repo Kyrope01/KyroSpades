@@ -95,6 +95,35 @@ extern struct RENDER_OPTIONS {
         int ui_spacing;
         int ui_padding;
         int ui_scale;                 /* menu/HUD text and control scale in percent (100..200) */
+        int hud_scale;                /* in-game HUD scale in percent (50..200) */
+        /* ── Custom crosshair (ZeroSpades-compatible target) ── */
+        int custom_crosshair;
+        int custom_crosshair_lines;
+        int custom_crosshair_color;
+        int custom_crosshair_color_r;
+        int custom_crosshair_color_g;
+        int custom_crosshair_color_b;
+        int custom_crosshair_alpha;
+        int custom_crosshair_gap;
+        int custom_crosshair_size_h;
+        int custom_crosshair_size_v;
+        int custom_crosshair_thickness;
+        int custom_crosshair_t_style;
+        int custom_crosshair_dot;
+        int custom_crosshair_dot_r;
+        int custom_crosshair_dot_g;
+        int custom_crosshair_dot_b;
+        int custom_crosshair_dot_alpha;
+        int custom_crosshair_dot_thickness;
+        int custom_crosshair_outline;
+        int custom_crosshair_outline_r;
+        int custom_crosshair_outline_g;
+        int custom_crosshair_outline_b;
+        int custom_crosshair_outline_alpha;
+        int custom_crosshair_outline_thickness;
+        int custom_crosshair_outline_rounded;
+        int custom_crosshair_dynamic;
+        int custom_crosshair_dynamic_splitdist;
         int esp_in_spec;
         float ao_multiplier;
         int shadow_quality;

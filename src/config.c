@@ -39,7 +39,26 @@
 struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login = 1,
                                   .smoke_extension = 1,
                                   .killfeed_distance = 1, .iron_sight = 0,
-                                  .ui_scale = 125, .render_scale = 100, .muzzle_flash = 1, .enhanced_visuals = 1}, settings_tmp;
+                                  .ui_scale = 125, .hud_scale = 100,
+                                  .render_scale = 100, .muzzle_flash = 1, .enhanced_visuals = 1,
+                                  .custom_crosshair = 0, .custom_crosshair_lines = 1,
+                                  .custom_crosshair_color = 0,
+                                  .custom_crosshair_color_r = 255, .custom_crosshair_color_g = 255,
+                                  .custom_crosshair_color_b = 255, .custom_crosshair_alpha = 255,
+                                  .custom_crosshair_gap = 4,
+                                  .custom_crosshair_size_h = 5, .custom_crosshair_size_v = 5,
+                                  .custom_crosshair_thickness = 1, .custom_crosshair_t_style = 0,
+                                  .custom_crosshair_dot = 0,
+                                  .custom_crosshair_dot_r = 255, .custom_crosshair_dot_g = 255,
+                                  .custom_crosshair_dot_b = 255, .custom_crosshair_dot_alpha = 255,
+                                  .custom_crosshair_dot_thickness = 1,
+                                  .custom_crosshair_outline = 1,
+                                  .custom_crosshair_outline_r = 0, .custom_crosshair_outline_g = 0,
+                                  .custom_crosshair_outline_b = 0, .custom_crosshair_outline_alpha = 255,
+                                  .custom_crosshair_outline_thickness = 1,
+                                  .custom_crosshair_outline_rounded = 0,
+                                  .custom_crosshair_dynamic = 1,
+                                  .custom_crosshair_dynamic_splitdist = 7}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;
 struct list config_keys;
@@ -383,6 +402,34 @@ void config_save() {
         config_seti("client", "ui_spacing", settings.ui_spacing);
         config_seti("client", "ui_padding", settings.ui_padding);
         config_seti("client", "ui_scale", settings.ui_scale);
+        config_seti("client", "hud_scale", settings.hud_scale);
+        config_seti("client", "custom_crosshair", settings.custom_crosshair);
+        config_seti("client", "custom_crosshair_lines", settings.custom_crosshair_lines);
+        config_seti("client", "custom_crosshair_color", settings.custom_crosshair_color);
+        config_seti("client", "custom_crosshair_color_r", settings.custom_crosshair_color_r);
+        config_seti("client", "custom_crosshair_color_g", settings.custom_crosshair_color_g);
+        config_seti("client", "custom_crosshair_color_b", settings.custom_crosshair_color_b);
+        config_seti("client", "custom_crosshair_alpha", settings.custom_crosshair_alpha);
+        config_seti("client", "custom_crosshair_gap", settings.custom_crosshair_gap);
+        config_seti("client", "custom_crosshair_size_h", settings.custom_crosshair_size_h);
+        config_seti("client", "custom_crosshair_size_v", settings.custom_crosshair_size_v);
+        config_seti("client", "custom_crosshair_thickness", settings.custom_crosshair_thickness);
+        config_seti("client", "custom_crosshair_t_style", settings.custom_crosshair_t_style);
+        config_seti("client", "custom_crosshair_dot", settings.custom_crosshair_dot);
+        config_seti("client", "custom_crosshair_dot_r", settings.custom_crosshair_dot_r);
+        config_seti("client", "custom_crosshair_dot_g", settings.custom_crosshair_dot_g);
+        config_seti("client", "custom_crosshair_dot_b", settings.custom_crosshair_dot_b);
+        config_seti("client", "custom_crosshair_dot_alpha", settings.custom_crosshair_dot_alpha);
+        config_seti("client", "custom_crosshair_dot_thickness", settings.custom_crosshair_dot_thickness);
+        config_seti("client", "custom_crosshair_outline", settings.custom_crosshair_outline);
+        config_seti("client", "custom_crosshair_outline_r", settings.custom_crosshair_outline_r);
+        config_seti("client", "custom_crosshair_outline_g", settings.custom_crosshair_outline_g);
+        config_seti("client", "custom_crosshair_outline_b", settings.custom_crosshair_outline_b);
+        config_seti("client", "custom_crosshair_outline_alpha", settings.custom_crosshair_outline_alpha);
+        config_seti("client", "custom_crosshair_outline_thickness", settings.custom_crosshair_outline_thickness);
+        config_seti("client", "custom_crosshair_outline_rounded", settings.custom_crosshair_outline_rounded);
+        config_seti("client", "custom_crosshair_dynamic", settings.custom_crosshair_dynamic);
+        config_seti("client", "custom_crosshair_dynamic_splitdist", settings.custom_crosshair_dynamic_splitdist);
         config_setf("client", "ao_multiplier", settings.ao_multiplier);
         config_setf("client", "exposure", settings.exposure);
         config_setf("client", "saturation", settings.saturation);
@@ -583,6 +630,34 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.ui_spacing, ui_spacing, atoi(value));
                 IMPORT_SETTING(settings.ui_padding, ui_padding, atoi(value));
                 IMPORT_SETTING(settings.ui_scale, ui_scale, max(100, min(200, atoi(value))));
+                IMPORT_SETTING(settings.hud_scale, hud_scale, max(50, min(200, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair, custom_crosshair, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.custom_crosshair_lines, custom_crosshair_lines, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.custom_crosshair_color, custom_crosshair_color, max(0, min(6, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_color_r, custom_crosshair_color_r, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_color_g, custom_crosshair_color_g, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_color_b, custom_crosshair_color_b, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_alpha, custom_crosshair_alpha, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_gap, custom_crosshair_gap, max(-10, min(10, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_size_h, custom_crosshair_size_h, max(1, min(10, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_size_v, custom_crosshair_size_v, max(1, min(10, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_thickness, custom_crosshair_thickness, max(1, min(4, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_t_style, custom_crosshair_t_style, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.custom_crosshair_dot, custom_crosshair_dot, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.custom_crosshair_dot_r, custom_crosshair_dot_r, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_dot_g, custom_crosshair_dot_g, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_dot_b, custom_crosshair_dot_b, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_dot_alpha, custom_crosshair_dot_alpha, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_dot_thickness, custom_crosshair_dot_thickness, max(1, min(4, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_outline, custom_crosshair_outline, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.custom_crosshair_outline_r, custom_crosshair_outline_r, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_outline_g, custom_crosshair_outline_g, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_outline_b, custom_crosshair_outline_b, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_outline_alpha, custom_crosshair_outline_alpha, max(0, min(255, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_outline_thickness, custom_crosshair_outline_thickness, max(1, min(4, atoi(value))));
+                IMPORT_SETTING(settings.custom_crosshair_outline_rounded, custom_crosshair_outline_rounded, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.custom_crosshair_dynamic, custom_crosshair_dynamic, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.custom_crosshair_dynamic_splitdist, custom_crosshair_dynamic_splitdist, max(1, min(20, atoi(value))));
                 IMPORT_SETTING(settings.ao_multiplier, ao_multiplier, fmaxf(0.0F, fminf(5.0F, atof(value))));
                 IMPORT_SETTING(settings.shadow_quality, shadow_quality, atoi(value));
                 IMPORT_SETTING(settings.shadow_intensity, shadow_intensity, fmaxf(0.0F, fminf(1.0F, atof(value))));
@@ -1871,6 +1946,287 @@ void config_reload() {
                          });
         list_add(&config_settings,
                          &(struct config_setting) {
+                                 .value = &settings_tmp.hud_scale,
+                                 .type = CONFIG_TYPE_INT,
+                                 .defaults = 50, 75, 100, 125, 150, 175, 200,
+                                 .defaults_length = 7,
+                                 .label_callback = config_label_percent,
+                                 .name = "HUD Scale",
+                                 .help = "Scales the in-game HUD (health, ammo, minimap, stats and overlays)",
+                                 .category = "HUD/UI Settings",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .name = "Enable Custom Crosshair",
+                                 .help = "Use the customizable crosshair defined below",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_lines,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .name = "Lines",
+                                 .help = "Draw the four crosshair lines",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_color,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 6,
+                                 .name = "Color",
+                                 .help = "Crosshair color preset: 0 custom, 1 red, 2 green, 3 blue, 4 yellow, 5 cyan, 6 pink",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_color_r,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Custom Color: Red",
+                                 .help = "Red component of the custom crosshair color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_color_g,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Custom Color: Green",
+                                 .help = "Green component of the custom crosshair color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_color_b,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Custom Color: Blue",
+                                 .help = "Blue component of the custom crosshair color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_alpha,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Opacity",
+                                 .help = "Crosshair line opacity (0-255)",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_size_h,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 1,
+                                 .max = 10,
+                                 .name = "Length Horizontal",
+                                 .help = "Horizontal line length",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_size_v,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 1,
+                                 .max = 10,
+                                 .name = "Length Vertical",
+                                 .help = "Vertical line length",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_thickness,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 1,
+                                 .max = 4,
+                                 .name = "Thickness",
+                                 .help = "Crosshair line thickness in pixels",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_gap,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = -10,
+                                 .max = 10,
+                                 .name = "Gap",
+                                 .help = "Gap between the crosshair lines and center",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dynamic,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .name = "Dynamic",
+                                 .help = "Open the gap while sprinting, firing or raising the weapon",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dynamic_splitdist,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 1,
+                                 .max = 20,
+                                 .name = "Dynamic Split Dist",
+                                 .help = "Maximum extra gap added while moving or firing",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_outline,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .name = "Outline",
+                                 .help = "Draw an outline around the crosshair lines and dot",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_outline_r,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Outline Color: Red",
+                                 .help = "Red component of the outline color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_outline_g,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Outline Color: Green",
+                                 .help = "Green component of the outline color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_outline_b,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Outline Color: Blue",
+                                 .help = "Blue component of the outline color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_outline_alpha,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Outline Opacity",
+                                 .help = "Outline opacity (0-255)",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_outline_thickness,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 1,
+                                 .max = 4,
+                                 .name = "Outline Thickness",
+                                 .help = "Outline thickness in pixels",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_outline_rounded,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .name = "Rounded Corners Style",
+                                 .help = "Use rounded outer corners for the outline",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dot,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .name = "Center Dot",
+                                 .help = "Draw a dot in the center of the crosshair",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dot_r,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Center Dot Color: Red",
+                                 .help = "Red component of the center dot color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dot_g,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Center Dot Color: Green",
+                                 .help = "Green component of the center dot color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dot_b,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Center Dot Color: Blue",
+                                 .help = "Blue component of the center dot color",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dot_alpha,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 255,
+                                 .name = "Center Dot Opacity",
+                                 .help = "Center dot opacity (0-255)",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_dot_thickness,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 1,
+                                 .max = 4,
+                                 .name = "Center Dot Thickness",
+                                 .help = "Center dot thickness in pixels",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.custom_crosshair_t_style,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .name = "T Style",
+                                 .help = "Use a T-shaped crosshair without the top line",
+                                 .category = "Custom Crosshair",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
                                  .value = &settings_tmp.ads_zoom_animation,
                                  .type = CONFIG_TYPE_INT,
                                  .min = 0,
@@ -2344,4 +2700,12 @@ void config_reload() {
                                  .category = "Video Record/Replay",
                          });
 
+        /* Storm modes are complete weather systems: never overlap two storm
+           renderers or the ordinary rain/snow emitter on top of them. */
+        if(settings.snow_storm && settings.dust_storm)
+                settings.dust_storm = 0;
+        if(settings.snow_storm || settings.dust_storm) {
+                settings.rain = 0;
+                settings.snow = 0;
+        }
 }

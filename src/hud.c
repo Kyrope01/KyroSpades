@@ -149,8 +149,18 @@ static int is_inside(double mx, double my, int x, int y, int w, int h) {
    Coordinates are HUD/GL space: origin bottom-left, y UP. Grid row gy=0 is the
    TOP row, matching texture_block_color(). NOTE: window.c mirrors these
    fractions -- keep both in sync. */
+/* In-game HUD scale: separate from the menu/UI scale. Clamped here so a
+   missing or legacy config value can never collapse the HUD. */
+static float g_hud_game_scale = 1.0F;
+static float hud_game_scale(void) {
+        int pct = settings.hud_scale;
+        if(pct < 50 || pct > 200)
+                pct = 100;
+        return (float)pct / 100.0F;
+}
+
 #define PALETTE_CELLS 8
-static inline float palette_cell(void)   { return settings.window_height * 0.024F; }
+static inline float palette_cell(void)   { return settings.window_height * 0.024F * g_hud_game_scale; }
 static inline float palette_size(void)   { return palette_cell() * PALETTE_CELLS; }
 static inline float palette_left(void)   { return (settings.window_width - palette_size()) * 0.5F; }
 static inline float palette_bottom(void) { return settings.window_height * 0.045F; }   /* GL y, clears home indicator */
@@ -572,6 +582,10 @@ static void chat_cursor_move_with_shift(int new_cursor, int shift_held) {
         chat_cursor = new_cursor;
 }
 
+static float hud_chat_row_h(void) {
+        return CHAT_INPUT_ROW_H * hud_game_scale();
+}
+
 static int chat_wrap(float available_w, int* row_starts, int* row_lens, int max_rows) {
         char* s = chat[0][0];
         int len = (int)strlen(s);
@@ -590,7 +604,7 @@ static int chat_wrap(float available_w, int* row_starts, int* row_lens, int max_
                         if(take >= (int)sizeof(tmp)) break;
                         memcpy(tmp, s + start, take);
                         tmp[take] = 0;
-                        if(font_length(CHAT_INPUT_ROW_H, tmp) > available_w) break;
+                        if(font_length(hud_chat_row_h(), tmp) > available_w) break;
                         if(s[end] == ' ') last_break = end;
                         end++;
                 }
@@ -635,18 +649,21 @@ static void chat_cursor_to_rowcol(const int* row_starts, const int* row_lens, in
 static int chat_input_offset_at(double sx_pixel, double sy_pixel) {
         float sx = (float)sx_pixel;
         float sy = (float)settings.window_height - (float)sy_pixel;
-        float avail_w = (float)settings.window_width - 11.0F - 16.0F;
+        float hs = hud_game_scale();
+        float row_h = hud_chat_row_h();
+        float avail_w = (float)settings.window_width - (11.0F + 16.0F) * hs;
         int row_starts[CHAT_INPUT_MAX_ROWS], row_lens[CHAT_INPUT_MAX_ROWS];
         int rows = chat_wrap(avail_w, row_starts, row_lens, CHAT_INPUT_MAX_ROWS);
 
-        float top_baseline = 69.0F + (rows - 1) * CHAT_INPUT_ROW_H;
-        if(sy < 69.0F - CHAT_INPUT_ROW_H - 4.0F || sy > top_baseline + 4.0F) return -1;
-        if(sx < 3.0F || sx > 11.0F + avail_w + 5.0F) return -1;
+        float base_y = 69.0F * hs;
+        float top_baseline = base_y + (rows - 1) * row_h;
+        if(sy < base_y - row_h - 4.0F * hs || sy > top_baseline + 4.0F * hs) return -1;
+        if(sx < 3.0F * hs || sx > 11.0F * hs + avail_w + 5.0F * hs) return -1;
 
         int picked = 0;
         for(int r = 0; r < rows; r++) {
-                float baseline = 69.0F + (rows - 1 - r) * CHAT_INPUT_ROW_H;
-                if(sy <= baseline + 4.0F) picked = r;
+                float baseline = base_y + (rows - 1 - r) * row_h;
+                if(sy <= baseline + 4.0F * hs) picked = r;
         }
 
         int n = row_lens[picked];
@@ -655,7 +672,7 @@ static int chat_input_offset_at(double sx_pixel, double sy_pixel) {
         memcpy(tmp, chat[0][0] + row_starts[picked], n);
         tmp[n] = 0;
 
-        float rel_x = sx - 11.0F;
+        float rel_x = sx - 11.0F * hs;
         if(rel_x <= 0.0F) return row_starts[picked];
 
         int best = 0;
@@ -664,7 +681,7 @@ static int chat_input_offset_at(double sx_pixel, double sy_pixel) {
         for(int i = 0; i <= n; i++) {
                 memcpy(acc, tmp, i);
                 acc[i] = 0;
-                float w = font_length(CHAT_INPUT_ROW_H, acc);
+                float w = font_length(row_h, acc);
                 float d = fabsf(w - rel_x);
                 if(d < best_diff) { best_diff = d; best = i; }
         }
@@ -1357,10 +1374,11 @@ static void hud_healthbar_render(int health) {
                         displayed_health = target;
         }
 
-        const float bar_x = 8.0F;
-        const float bar_top = 22.0F;
-        const float bar_w = 160.0F;
-        const float bar_h = 12.0F;
+        float hs = g_hud_game_scale;
+        const float bar_x = 8.0F * hs;
+        const float bar_top = 22.0F * hs;
+        const float bar_w = 160.0F * hs;
+        const float bar_h = 12.0F * hs;
         float fill_w = bar_w * displayed_health / 100.0F;
         float r, g, b;
         hud_healthbar_color(displayed_health, &r, &g, &b);
@@ -1381,7 +1399,7 @@ static void hud_healthbar_render(int health) {
                 texture_draw_empty(bar_x, bar_top, fill_w, bar_h);
                 /* A slim highlight gives the otherwise flat bar some depth. */
                 glColor3f(min(1.0F, r + 0.20F), min(1.0F, g + 0.20F), min(1.0F, b + 0.20F));
-                texture_draw_empty(bar_x, bar_top, fill_w, 2.0F);
+                texture_draw_empty(bar_x, bar_top, fill_w, 2.0F * hs);
         }
 
         /* Twenty 5-HP partitions retain a detailed segmented look while the
@@ -1389,7 +1407,7 @@ static void hud_healthbar_render(int health) {
         glColor3ub(10, 10, 12);
         for(int i = 1; i < 20; i++) {
                 float x = bar_x + bar_w * i / 20.0F;
-                texture_draw_empty(x, bar_top, 1.0F, bar_h);
+                texture_draw_empty(x, bar_top, 1.0F * hs, bar_h);
         }
         glColor3f(1.0F, 1.0F, 1.0F);
 }
@@ -1501,6 +1519,9 @@ while(*p && hud_mention_count < HUD_MENTION_MAX) {
 static void hud_render_message(unsigned int channel, unsigned int k) {
 char *c;
 float x, y;
+float hs = hud_game_scale();
+float row_h = 16.0F * hs;
+float chat_sp = settings.chat_spacing * hs;
 
 /* For the global chat channel, allow scrolling back through history
  * while the chat input is open. The offset is driven by the scroll
@@ -1512,18 +1533,18 @@ if(idx > 127)
         idx = 127;
 
 if(channel == 0) {
-x = 16.F;
+x = 16.F * hs;
 if(chat_input_mode != CHAT_NO_INPUT && settings.chat_flip_on_open) {
-y = 75.F + ((k + 2.F) * (16.F + settings.chat_spacing)) - settings.chat_spacing / 2.F;
+y = 75.F * hs + ((k + 2.F) * (row_h + chat_sp)) - chat_sp / 2.F;
 } else {
-y = 75.F + ((chat_messages - k + 1.F) * (16.F + settings.chat_spacing)) - settings.chat_spacing / 2.F;
+y = 75.F * hs + ((chat_messages - k + 1.F) * (row_h + chat_sp)) - chat_sp / 2.F;
 }
 /* Lift messages so a multi-row input prompt doesn't paint over them. */
 if(chat_input_mode != CHAT_NO_INPUT && chat_input_rows > 1)
-y += (chat_input_rows - 1) * 16.0F;
+y += (chat_input_rows - 1) * row_h;
 } else {
-x = 16.F;
-y = settings.window_height - 22.0F - 10.0F * k - k * 8.F;
+x = 16.F * hs;
+y = settings.window_height - (22.0F + 10.0F * k + k * 8.F) * hs;
 }
 
 // Check if this message contains any mention word
@@ -1554,11 +1575,11 @@ glColor3ub(red(chat_color[channel][idx]), green(chat_color[channel][idx]), blue(
 }
 glx_set_line_width(3);
 if(channel == 0) {
-glx_draw_line_2d(x - 11.F, y + settings.chat_spacing / 2.F + 1.F,
-                  x - 11.F, floor(y - 16.F - settings.chat_spacing / 2 + 1.F));
+glx_draw_line_2d(x - 11.F * hs, y + chat_sp / 2.F + hs,
+                  x - 11.F * hs, floor(y - row_h - chat_sp / 2 + hs));
 } else {
-glx_draw_line_2d(x - 11.F, y + 2.F,
-                  x - 11.F, y - 16.F);
+glx_draw_line_2d(x - 11.F * hs, y + 2.F * hs,
+                  x - 11.F * hs, y - row_h);
 }
 glx_set_line_width(1);
 glColor3ub(255, 255, 255);
@@ -1573,8 +1594,8 @@ buffer[i] = '\0';
 if(i) {
         if(is_mentioned)
                 glColor3ub(settings.chat_mention_r, settings.chat_mention_g, settings.chat_mention_b);
-        font_render(x, y, 16.F, buffer);
-        x += font_length(16.F, buffer) - 2.F;
+        font_render(x, y, row_h, buffer);
+        x += font_length(row_h, buffer) - 2.F * hs;
 }
         i = 0;
         continue;
@@ -1590,10 +1611,10 @@ continue;
 buffer[i] = '\0';
 float len = 0.F;
 if(i) {
-        len = font_length(16.F, buffer) - 2.F;
+        len = font_length(row_h, buffer) - 2.F * hs;
         if(is_mentioned)
                 glColor3ub(settings.chat_mention_r, settings.chat_mention_g, settings.chat_mention_b);
-        font_render(x, y, 16.F, buffer);
+        font_render(x, y, row_h, buffer);
 }
 
 switch(*c) {
@@ -1708,6 +1729,158 @@ static int hud_project_aim(float yaw, float pitch, float* sx, float* sy) {
 
 static void hud_draw_target_at(float x, float y, float size) {
         texture_draw(&texture_target, ceilf(x - size * 0.5F), ceilf(y + size * 0.5F), size, size);
+}
+
+/* ── Custom crosshair (same TargetParam geometry as ZeroSpades) ───────────
+   Coordinates here are top-down screen coordinates around a centre point.
+   The helper converts each rectangle to Kyro's bottom-left HUD coordinate
+   system so the T-style, dot and outline stay on the exact intended side. */
+struct custom_target_param {
+        int draw_lines;
+        int use_t_style;
+        float line_color[4];
+        float line_gap;
+        float line_length_x;
+        float line_length_y;
+        float line_thickness;
+        int draw_outline;
+        int use_rounded_style;
+        float outline_color[4];
+        float outline_thickness;
+        int draw_dot;
+        float dot_color[4];
+        float dot_thickness;
+};
+
+static void hud_target_fill(float x0, float y0, float x1, float y1,
+                            const float color[4]) {
+        if(x1 <= x0 || y1 <= y0)
+                return;
+        glColor4f(color[0], color[1], color[2], color[3]);
+        texture_draw_empty(x0, (float)settings.window_height - y0, x1 - x0, y1 - y0);
+}
+
+static void hud_target_outline_rect(float x, float y, float w, float h,
+                                    const struct custom_target_param* p) {
+        int thickness = (int)p->outline_thickness;
+        const float* c = p->outline_color;
+        if(p->use_rounded_style) {
+                hud_target_fill(x, y - thickness, w, y, c);
+                hud_target_fill(x, h, w, h + thickness, c);
+        } else {
+                hud_target_fill(x - thickness, y - thickness, w + thickness, y, c);
+                hud_target_fill(x - thickness, h, w + thickness, h + thickness, c);
+        }
+        hud_target_fill(x - thickness, y, x, h, c);
+        hud_target_fill(w, y, w + thickness, h, c);
+}
+
+static void hud_target_rect(float x, float y, float w, float h,
+                            const struct custom_target_param* p) {
+        if(p->draw_outline)
+                hud_target_outline_rect(x, y, w, h, p);
+        hud_target_fill(x, y, w, h, p->line_color);
+}
+
+static void hud_custom_target_draw(float pos_x, float pos_y,
+                                   const struct custom_target_param* p) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        int thickness = (int)p->line_thickness;
+        int x = (int)pos_x - thickness / 2;
+        int y = (int)pos_y - thickness / 2;
+        int w = x + thickness;
+        int h = y + thickness;
+
+        if(p->draw_lines) {
+                int line_gap = (int)p->line_gap;
+                int line_length_h = (int)p->line_length_x;
+                int inner_left = x - line_gap;
+                int inner_right = w + line_gap;
+                int outer_left = inner_left - line_length_h;
+                int outer_right = inner_right + line_length_h;
+                hud_target_rect(outer_left, y, inner_left, h, p);
+                hud_target_rect(inner_right, y, outer_right, h, p);
+
+                int line_length_v = (int)p->line_length_y;
+                int inner_top = y - line_gap;
+                int inner_bottom = h + line_gap;
+                int outer_top = inner_top - line_length_v;
+                int outer_bottom = inner_bottom + line_length_v;
+                if(!p->use_t_style)
+                        hud_target_rect(x, outer_top, w, inner_top, p);
+                hud_target_rect(x, inner_bottom, w, outer_bottom, p);
+        }
+
+        if(p->draw_dot) {
+                thickness = (int)p->dot_thickness;
+                x = (int)pos_x - thickness / 2;
+                y = (int)pos_y - thickness / 2;
+                w = x + thickness;
+                h = y + thickness;
+                if(p->draw_outline)
+                        hud_target_outline_rect(x, y, w, h, p);
+                hud_target_fill(x, y, w, h, p->dot_color);
+        }
+
+        glDisable(GL_BLEND);
+        glColor3f(1.0F, 1.0F, 1.0F);
+}
+
+static void hud_target_preset_color(int preset, int r, int g, int b, float alpha,
+                                    float out[4]) {
+        int cr = r, cg = g, cb = b;
+        switch(preset) {
+                case 1: cr = 250; cg = 50; cb = 50; break;
+                case 2: cr = 50; cg = 250; cb = 50; break;
+                case 3: cr = 50; cg = 50; cb = 250; break;
+                case 4: cr = 250; cg = 250; cb = 50; break;
+                case 5: cr = 50; cg = 250; cb = 250; break;
+                case 6: cr = 250; cg = 50; cb = 250; break;
+                default: break;
+        }
+        out[0] = (float)cr / 255.0F;
+        out[1] = (float)cg / 255.0F;
+        out[2] = (float)cb / 255.0F;
+        out[3] = fmaxf(0.0F, fminf(255.0F, alpha)) / 255.0F;
+}
+
+static struct custom_target_param hud_custom_target_from_settings(
+        const struct RENDER_OPTIONS* s, float dynamic_amount) {
+        struct custom_target_param p;
+        memset(&p, 0, sizeof(p));
+        p.draw_lines = s->custom_crosshair_lines != 0;
+        p.use_t_style = s->custom_crosshair_t_style != 0;
+        hud_target_preset_color(s->custom_crosshair_color,
+                                s->custom_crosshair_color_r, s->custom_crosshair_color_g,
+                                s->custom_crosshair_color_b, (float)s->custom_crosshair_alpha,
+                                p.line_color);
+        p.line_gap = (float)s->custom_crosshair_gap;
+        if(s->custom_crosshair_dynamic)
+                p.line_gap += dynamic_amount * (float)s->custom_crosshair_dynamic_splitdist;
+        p.line_length_x = (float)s->custom_crosshair_size_h;
+        p.line_length_y = (float)s->custom_crosshair_size_v;
+        p.line_thickness = (float)s->custom_crosshair_thickness;
+        p.draw_outline = s->custom_crosshair_outline != 0;
+        p.use_rounded_style = s->custom_crosshair_outline_rounded != 0;
+        hud_target_preset_color(0, s->custom_crosshair_outline_r, s->custom_crosshair_outline_g,
+                                s->custom_crosshair_outline_b,
+                                (float)s->custom_crosshair_outline_alpha, p.outline_color);
+        p.outline_thickness = (float)s->custom_crosshair_outline_thickness;
+        p.draw_dot = s->custom_crosshair_dot != 0;
+        hud_target_preset_color(0, s->custom_crosshair_dot_r, s->custom_crosshair_dot_g,
+                                s->custom_crosshair_dot_b,
+                                (float)s->custom_crosshair_dot_alpha, p.dot_color);
+        p.dot_thickness = (float)s->custom_crosshair_dot_thickness;
+        return p;
+}
+
+static void hud_custom_crosshair_draw(const struct RENDER_OPTIONS* s,
+                                      float pos_x, float pos_y,
+                                      float dynamic_amount) {
+        struct custom_target_param p = hud_custom_target_from_settings(s, dynamic_amount);
+        hud_custom_target_draw(pos_x, pos_y, &p);
 }
 
 /* Fixed-function texture combiners do not exist on Core or GLES2. Their
@@ -2677,6 +2850,9 @@ static void td_store_render(float scalef) {
 static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         if(local_player_id < 0 || local_player_id >= PLAYERS_MAX)
                 return; /* no valid local player to render a HUD for */
+        g_hud_game_scale = hud_game_scale();
+        scalex *= g_hud_game_scale;
+        scalef *= g_hud_game_scale;
         // window_mousemode(camera_mode==CAMERAMODE_SELECTION?WINDOW_CURSOR_ENABLED:WINDOW_CURSOR_DISABLED);
 
         /* Fixed-function world/model rendering can leave the texture combiner
@@ -3337,12 +3513,37 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                                 /* Draw only the actual shot direction.  A second eased
                                                    muzzle marker looked cool, but made it unclear where
                                                    bullets would land. */
-                                                glColor3f(1.0F, 1.0F, 1.0F);
-                                                hud_draw_target_at(sx, sy, 20.0F);
+                                                if(settings.custom_crosshair) {
+                                                        float dyn = tactical_sprint_amount;
+                                                        if(is_local && players[local_id].held_item == TOOL_GUN) {
+                                                                float delay = weapon_delay(players[local_id].weapon);
+                                                                float since = (float)(window_time() - weapon_last_shot);
+                                                                if(delay > 0.0F && since >= 0.0F && since < delay)
+                                                                        dyn += 1.0F - since / delay;
+                                                        }
+                                                        dyn += 1.0F - weapon_raise_state;
+                                                        hud_custom_crosshair_draw(&settings, sx, sy, dyn);
+                                                } else {
+                                                        glColor3f(1.0F, 1.0F, 1.0F);
+                                                        hud_draw_target_at(sx, sy, 20.0F);
+                                                }
                                         }
                                 } else {
-                                        hud_draw_target_at(settings.window_width * 0.5F, settings.window_height * 0.5F,
-                                                           (float)texture_target.width);
+                                        if(settings.custom_crosshair) {
+                                                float dyn = tactical_sprint_amount;
+                                                if(is_local && players[local_id].held_item == TOOL_GUN) {
+                                                        float delay = weapon_delay(players[local_id].weapon);
+                                                        float since = (float)(window_time() - weapon_last_shot);
+                                                        if(delay > 0.0F && since >= 0.0F && since < delay)
+                                                                dyn += 1.0F - since / delay;
+                                                }
+                                                dyn += 1.0F - weapon_raise_state;
+                                                hud_custom_crosshair_draw(&settings,
+                                                        settings.window_width * 0.5F, settings.window_height * 0.5F, dyn);
+                                        } else {
+                                                hud_draw_target_at(settings.window_width * 0.5F, settings.window_height * 0.5F,
+                                                                   (float)texture_target.width);
+                                        }
                                 }
                         }
 
@@ -3368,9 +3569,13 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                         font_select(FONT_FANTASY);
                         char hp[8];
                         snprintf(hp, sizeof(hp), "%i", health);
-                        float health_top = settings.healthbar ? 60.0F : 40.0F;
-                        hud_texture_draw(&texture_health, 8.F, health_top, 36.0F, 32.F);
-                        hud_font_render(48.F, health_top - 2.0F, 30.F, hp, 1.F);
+                        float hs = g_hud_game_scale;
+                        float health_top = (settings.healthbar ? 60.0F : 40.0F) * hs;
+                        float hud_icon_w = 36.0F * hs;
+                        float hud_icon_h = 32.0F * hs;
+                        float hud_text_h = 30.0F * hs;
+                        hud_texture_draw(&texture_health, 8.F * hs, health_top, hud_icon_w, hud_icon_h);
+                        hud_font_render(48.F * hs, health_top - 2.0F * hs, hud_text_h, hp, 1.F);
                         if(settings.healthbar)
                                 hud_healthbar_render(health);
 
@@ -3410,18 +3615,21 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                 }
                         }
 
-                        hud_texture_draw(item_mini, settings.window_width - texture_health.width - 8.F, item_mini->height + 8.F, texture_health.width, texture_health.height);
+                        hud_texture_draw(item_mini, settings.window_width - hud_icon_w - 8.F * hs,
+                                item_mini->height * hs + 8.F * hs, hud_icon_w, hud_icon_h);
                         /* The block icon stays tinted with the held block's
                            color, but the counter text must stay readable --
                            e.g. when you copy the ground's (dark) color, a
                            dark number would vanish against the HUD. */
                         if(players[local_id].held_item == TOOL_BLOCK)
                                 glColor3f(1.0F, 1.0F, 1.0F);
-                        hud_font_render(settings.window_width - texture_health.width - 12.F - font_length(30.F, item_mini_str), 37.F, 30.F, item_mini_str, 1.F);
+                        hud_font_render(settings.window_width - hud_icon_w - 12.F * hs
+                                        - font_length(hud_text_h, item_mini_str), 37.F * hs,
+                                        hud_text_h, item_mini_str, 1.F);
                         font_select(FONT_FIXEDSYS);
                         glColor3f(1.0F, 1.0F, 1.0F);
 
-                        float gmi_y = 54.F;
+                        float gmi_y = 54.F * g_hud_game_scale;
 
                         if(players[local_id].held_item == TOOL_BLOCK) {
                                 /* Border first, palette second: transparent padding reveals
@@ -3470,44 +3678,47 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                 font_select(FONT_FANTASY);
                                 glColor3ub(gamestate.team_1.red, gamestate.team_1.green, gamestate.team_1.blue);
                                 // helmet and text
-                                texture_draw_empty(settings.window_width - 8.F - 32.F, gmi_y + 32.F, 32.F, 16.F);
+                                float hs = g_hud_game_scale;
+                                texture_draw_empty(settings.window_width - 8.F * hs - 32.F * hs,
+                                                   gmi_y + 32.F * hs, 32.F * hs, 16.F * hs);
                                 glColor3ub(255, 255, 255);
-                                hud_font_render(settings.window_width - 8.F - 32.F - 5.F - font_length(30.F, count),
-                                                gmi_y + 28.F, 30.F, count, .4F);
+                                hud_font_render(settings.window_width - 8.F * hs - 32.F * hs - 5.F * hs
+                                                - font_length(30.F * hs, count), gmi_y + 28.F * hs, 30.F * hs, count, .4F);
 
                                 // skin
                                 glColor3ub(222, 200, 141);
-                                texture_draw_empty(settings.window_width - 8.F - 32.F, gmi_y + 16.F, 32.F, 16.F);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 32.F * hs, gmi_y + 16.F * hs, 32.F * hs, 16.F * hs);
 
                                 // eyes
                                 glColor3ub(0, 0, 0);
-                                texture_draw_empty(settings.window_width - 8.F - 26.F, gmi_y + 16.F, 6.F, 6.F);
-                                texture_draw_empty(settings.window_width - 8.F - 11.F, gmi_y + 16.F, 6.F, 6.F);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 26.F * hs, gmi_y + 16.F * hs, 6.F * hs, 6.F * hs);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 11.F * hs, gmi_y + 16.F * hs, 6.F * hs, 6.F * hs);
                                 // shadow
-                                texture_draw_empty(settings.window_width - 8.F - 32.F, gmi_y, 32.F, 2.F);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 32.F * hs, gmi_y, 32.F * hs, 2.F * hs);
 
                                 // team 2
-                                gmi_y += 40.F;
+                                gmi_y += 40.F * hs;
 
                                 snprintf(count, sizeof(count), "%u", team2_alive);
                                 font_select(FONT_FANTASY);
                                 glColor3ub(gamestate.team_2.red, gamestate.team_2.green, gamestate.team_2.blue);
                                 // helmet and text
-                                texture_draw_empty(settings.window_width - 8.F - 32.F, gmi_y + 32.F, 32.F, 16.F);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 32.F * hs,
+                                                   gmi_y + 32.F * hs, 32.F * hs, 16.F * hs);
                                 glColor3ub(255, 255, 255);
-                                hud_font_render(settings.window_width - 8.F - 32.F - 5.F - font_length(30.F, count),
-                                                gmi_y + 28.F, 30.F, count, .4F);
+                                hud_font_render(settings.window_width - 8.F * hs - 32.F * hs - 5.F * hs
+                                                - font_length(30.F * hs, count), gmi_y + 28.F * hs, 30.F * hs, count, .4F);
 
                                 // skin
                                 glColor3ub(222, 200, 141);
-                                texture_draw_empty(settings.window_width - 8.F - 32.F, gmi_y + 16.F, 32.F, 16.F);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 32.F * hs, gmi_y + 16.F * hs, 32.F * hs, 16.F * hs);
 
                                 // eyes
                                 glColor3ub(0, 0, 0);
-                                texture_draw_empty(settings.window_width - 8.F - 26.F, gmi_y + 16.F, 6.F, 6.F);
-                                texture_draw_empty(settings.window_width - 8.F - 11.F, gmi_y + 16.F, 6.F, 6.F);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 26.F * hs, gmi_y + 16.F * hs, 6.F * hs, 6.F * hs);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 11.F * hs, gmi_y + 16.F * hs, 6.F * hs, 6.F * hs);
                                 // shadow
-                                texture_draw_empty(settings.window_width - 8.F - 32.F, gmi_y, 32.F, 2.F);
+                                texture_draw_empty(settings.window_width - 8.F * hs - 32.F * hs, gmi_y, 32.F * hs, 2.F * hs);
                         }
                 }
 
@@ -3532,9 +3743,10 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                 if(settings.player_stats && network_connected && network_logged_in
                    && players[local_player_id].team != TEAM_SPECTATOR) {
                         font_select(FONT_FIXEDSYS);
-                        float x = 8.F;
-                        float y = settings.window_height / 2.F - 60.F;
-                        float h = 16.F;
+                        float hs = g_hud_game_scale;
+                        float x = 8.F * hs;
+                        float y = settings.window_height / 2.F - 60.F * hs;
+                        float h = 16.F * hs;
                         char line[64];
                         char num_buf[32];
 
@@ -3569,9 +3781,10 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                 if(settings.player_technical_stats && network_connected && network_logged_in
                    && players[local_player_id].team != TEAM_SPECTATOR) {
                         font_select(FONT_FIXEDSYS);
-                        float right_edge = settings.window_width - 8.F;
-                        float y = settings.window_height / 2.F - 44.F;
-                        float h = 16.F;
+                        float hs = g_hud_game_scale;
+                        float right_edge = settings.window_width - 8.F * hs;
+                        float y = settings.window_height / 2.F - 44.F * hs;
+                        float h = 16.F * hs;
                         char line[64];
                         char num_buf[32];
 
@@ -3611,6 +3824,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
 
                 if(camera_mode != CAMERAMODE_SELECTION) {
                         font_select(FONT_FIXEDSYS);
+                        float hs = g_hud_game_scale;
 
                         if(settings.chat_shadow != 0.f) {
                                 float chat_width = 0;
@@ -3620,28 +3834,30 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                         if(idx > 127) idx = 127;
                                         if((window_time() - chat_timer[0][idx] < 10.0F || chat_input_mode != CHAT_NO_INPUT)
                                            && strlen(chat[0][idx]) > 0) {
-                                                chat_width = fmaxf(font_length(16.0F, chat[0][idx]), chat_width);
+                                                chat_width = fmaxf(font_length(16.0F * hs, chat[0][idx]), chat_width);
                                                 chat_height = k + 1;
                                         }
 
                                 }
 
                                 if(chat_input_mode != CHAT_NO_INPUT) {
-                                        chat_width = fmaxf(chat_width, font_length(16.0F, chat[0][0]));
+                                        chat_width = fmaxf(chat_width, font_length(16.0F * hs, chat[0][0]));
                                 }
 
                                 if(chat_input_mode != CHAT_NO_INPUT) {
-                                        chat_messages = min(127, floor((settings.window_height - 100.F) / (16.F + settings.chat_spacing)));
+                                        chat_messages = min(127, floor((settings.window_height - 100.F * hs) / (16.F * hs + settings.chat_spacing * hs)));
                                         chat_height = chat_messages;
                                 } else {
                                         chat_messages = 12;
                                 }
 
                                 if(chat_height > 0) {
-                                        float x = 3.F,
-                                                  y = 76.F + ((chat_messages + 1.F) * (16.F + settings.chat_spacing)),
-                                                  w = chat_width + 16.0F,
-                                                  h = (16.F + settings.chat_spacing) * chat_height;
+                                        float chat_row_h = 16.F * hs;
+                                        float chat_sp = settings.chat_spacing * hs;
+                                        float x = 3.F * hs,
+                                                  y = 76.F * hs + ((chat_messages + 1.F) * (chat_row_h + chat_sp)),
+                                                  w = chat_width + 16.0F * hs,
+                                                  h = (chat_row_h + chat_sp) * chat_height;
 
                                         mu_Color color = mu_accent_color(0.3F, settings.chat_shadow * 255);
                                         glColor4ub(color.r, color.g, color.b, color.a);
@@ -3650,12 +3866,12 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
 
                                         texture_draw_empty(x, y, w, h);
                                         if(chat_input_mode != CHAT_NO_INPUT) {
-                                                texture_draw_empty(3.0F, 90.F, chat_width + 16.0F, 42.F);
+                                                texture_draw_empty(3.0F * hs, 90.F * hs, chat_width + 16.0F * hs, 42.F * hs);
 
                                                 color = mu_accent_color(1.F, 255);
                                                 glColor4ub(color.r, color.g, color.b, color.a);
-                                                glx_set_line_width(3);
-                                                glx_draw_line_2d(3.0F, 90.F, chat_width + 19.F, 90.F);
+                                                glx_set_line_width(max(1, (int)(3.0F * hs + 0.5F)));
+                                                glx_draw_line_2d(3.0F * hs, 90.F * hs, chat_width + 19.F * hs, 90.F * hs);
                                         }
 
 
@@ -3667,7 +3883,8 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
 
                         if(chat_input_mode != CHAT_NO_INPUT) {
                                 chat_cursor_clamp();
-                                float avail_w = (float)settings.window_width - 11.0F - 16.0F;
+                                float chat_row_h = 16.0F * hs;
+                                float avail_w = (float)settings.window_width - (11.0F + 16.0F) * hs;
                                 int row_starts[CHAT_INPUT_MAX_ROWS], row_lens[CHAT_INPUT_MAX_ROWS];
                                 int rows = chat_wrap(avail_w, row_starts, row_lens, CHAT_INPUT_MAX_ROWS);
                                 chat_input_rows = rows;
@@ -3676,20 +3893,20 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                 /* Render rows bottom-up so the cursor's row sits on the original
                                    baseline (y=69) and earlier wrapped rows stack above. The
                                    prefix label rides on the topmost rendered row. */
-                                float top_y = 69.F + (rows - 1) * CHAT_INPUT_ROW_H;
+                                float top_y = 69.F * hs + (rows - 1) * chat_row_h;
                                 switch(chat_input_mode) {
                                         case CHAT_ALL_INPUT:
-                                                font_render(11.0F, top_y + 15.F, 16.0F, "Global:");
+                                                font_render(11.0F * hs, top_y + 15.F * hs, chat_row_h, "Global:");
                                                 break;
                                         case CHAT_TEAM_INPUT:
-                                                font_render(11.0F, top_y + 15.F, 16.0F, "Team:");
+                                                font_render(11.0F * hs, top_y + 15.F * hs, chat_row_h, "Team:");
                                                 break;
                                 }
                                 char tmp[260];
                                 int sel_lo = -1, sel_hi = -1;
                                 if(chat_sel_active()) chat_sel_range(&sel_lo, &sel_hi);
                                 for(int r = 0; r < rows; r++) {
-                                        float y = 69.F + (rows - 1 - r) * CHAT_INPUT_ROW_H;
+                                        float y = 69.F * hs + (rows - 1 - r) * chat_row_h;
                                         int n = row_lens[r];
                                         if(n >= (int)sizeof(tmp)) n = (int)sizeof(tmp) - 1;
                                         int row_start = row_starts[r];
@@ -3704,20 +3921,20 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                                 pre[rl] = 0;
                                                 memcpy(mid, chat[0][0] + row_start + rl, rh - rl);
                                                 mid[rh - rl] = 0;
-                                                float x0 = 11.0F + font_length(16.0F, pre);
-                                                float x1 = 11.0F + font_length(16.0F, pre) + font_length(16.0F, mid);
+                                                float x0 = 11.0F * hs + font_length(chat_row_h, pre);
+                                                float x1 = 11.0F * hs + font_length(chat_row_h, pre) + font_length(chat_row_h, mid);
                                                 mu_Color sc = mu_color(80, 130, 220, 200);
                                                 glColor4ub(sc.r, sc.g, sc.b, sc.a);
                                                 glEnable(GL_BLEND);
                                                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                                                texture_draw_empty(x0, y, x1 - x0, CHAT_INPUT_ROW_H);
+                                                texture_draw_empty(x0, y, x1 - x0, chat_row_h);
                                                 glDisable(GL_BLEND);
                                                 glColor3f(1.0F, 1.0F, 1.0F);
                                         }
 
                                         memcpy(tmp, chat[0][0] + row_start, n);
                                         tmp[n] = 0;
-                                        font_render(11.0F, y, 16.0F, tmp);
+                                        font_render(11.0F * hs, y, chat_row_h, tmp);
                                         if(r == cur_row && !chat_sel_active()) {
                                                 int cc = chat_cursor - row_start;
                                                 if(cc < 0) cc = 0;
@@ -3725,8 +3942,8 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                                 char before[260];
                                                 memcpy(before, chat[0][0] + row_start, cc);
                                                 before[cc] = 0;
-                                                float cx = 11.0F + font_length(16.0F, before);
-                                                font_render(cx, y, 16.0F, "_");
+                                                float cx = 11.0F * hs + font_length(chat_row_h, before);
+                                                font_render(cx, y, chat_row_h, "_");
                                         }
                                 }
                         }
@@ -3782,13 +3999,17 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                 // draw the minimap
                 if(camera_mode != CAMERAMODE_SELECTION) {
                         glColor3f(1.0F, 1.0F, 1.0F);
+                        float minimap_fit = fminf((float)settings.window_width, (float)settings.window_height);
+                        float big_minimap_scale = fminf(scalef, minimap_fit * 0.90F / 512.0F);
+                        float small_minimap_scale = fminf(scalef, minimap_fit * 0.45F / 128.0F);
                         // large
                         /* Never overlay the big map while typing in chat (same
                            guard the scoreboard above has): a map state armed
                            through any path must not flash while typing. */
                         if(chat_input_mode == CHAT_NO_INPUT && window_key_down(WINDOW_KEY_MAP)) {
+                                float scalef = big_minimap_scale;
                                 float minimap_x = (settings.window_width - (map_size_x + 1) * scalef) / 2.0F;
-                                float minimap_y = ((600 - map_size_z - 1) / 2.0F + map_size_z + 1) * scalef;
+                                float minimap_y = (settings.window_height + 512.0F * scalef) * 0.5F;
 
                                 texture_draw(&texture_minimap, minimap_x, minimap_y, 512 * scalef, 512 * scalef);
 
@@ -3890,6 +4111,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                 glColor3f(1.0F, 1.0F, 1.0F);
                         } else {
                                 // minimized, top right
+                                float scalef = small_minimap_scale;
                                 float zoom_sizes[] = {32.0F, 64.0F, 128.0F, 256.0F, 512.0F};
                                 int zoom_idx = max(0, min(4, settings.minimap_zoom - 1));
                                 float viewport = zoom_sizes[zoom_idx];
@@ -3907,11 +4129,13 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                         default: glColor3ub(150, 150, 150);
                                 }
                                 font_select(FONT_FANTASY);
-                                hud_font_render_centered(settings.window_width - 77 * scalef, 454 * scalef, 30.F, sector_str, 1.F);
+                                hud_font_render_centered(settings.window_width - 77 * scalef,
+                                                         settings.window_height - 146 * scalef, 30.F, sector_str, 1.F);
                                 font_select(FONT_FIXEDSYS);
 
                                 glColor3ub(0, 0, 0);
-                                texture_draw_empty(settings.window_width - 144 * scalef, 586 * scalef, 130 * scalef, 130 * scalef);
+                                texture_draw_empty(settings.window_width - 144 * scalef,
+                                                   settings.window_height - 14 * scalef, 130 * scalef, 130 * scalef);
                                 glColor3f(1.0F, 1.0F, 1.0F);
 
                                 {
@@ -3931,7 +4155,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                            except map edges now show the black backdrop instead of
                                            CLAMP_TO_EDGE smear, which arguably looks better. */
                                         float box_x = settings.window_width - 143 * scalef;
-                                        float box_top = 585 * scalef;
+                                        float box_top = settings.window_height - 15 * scalef;
                                         float box_size = 128 * scalef;
 
                                         glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
@@ -3965,10 +4189,10 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                                 glColor3ub(gamestate.team_1.red * 0.94F, gamestate.team_1.green * 0.94F,
                                                                    gamestate.team_1.blue * 0.94F);
 texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent1_x * map_scale * scalef,
-                           (585 - tent1_y * map_scale) * scalef, 12 * scalef, 12 * scalef, 0.0F);
+                           settings.window_height - 15 * scalef - tent1_y * map_scale * scalef, 12 * scalef, 12 * scalef, 0.0F);
                                                 glColor3f(1.0F, 1.0F, 1.0F);
                                                 texture_draw_rotated(&texture_medical, settings.window_width - 143 * scalef + tent1_x * map_scale * scalef,
-                                                                                         (585 - tent1_y * map_scale) * scalef, 12 * scalef, 12 * scalef, 0.0F);
+                                                                                         settings.window_height - 15 * scalef - tent1_y * map_scale * scalef, 12 * scalef, 12 * scalef, 0.0F);
                                         }
                                         if(!TEAM_1_INTEL_HELD(gamestate.gamemode.ctf)) {
                                                 float intel_x
@@ -3979,7 +4203,7 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent1_x * map_
                                                         - view_z;
                                                 glColor3ub(gamestate.team_1.red, gamestate.team_1.green, gamestate.team_1.blue);
                                                 texture_draw_rotated(&texture_intel, settings.window_width - 143 * scalef + intel_x * map_scale * scalef,
-                                                                                         (585 - intel_y * map_scale) * scalef, 12 * scalef, 12 * scalef, 0.0F);
+                                                                                         settings.window_height - 15 * scalef - intel_y * map_scale * scalef, 12 * scalef, 12 * scalef, 0.0F);
                                         }
 
                                         if(map_object_visible(gamestate.gamemode.ctf.team_2_base.x, 0.0F,
@@ -3987,10 +4211,10 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent1_x * map_
                                                 glColor3ub(gamestate.team_2.red * 0.94F, gamestate.team_2.green * 0.94F,
                                                                    gamestate.team_2.blue * 0.94F);
 texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_scale * scalef,
-                           (585 - tent2_y * map_scale) * scalef, 12 * scalef, 12 * scalef, 0.0F);
+                           settings.window_height - 15 * scalef - tent2_y * map_scale * scalef, 12 * scalef, 12 * scalef, 0.0F);
                                                 glColor3f(1.0F, 1.0F, 1.0F);
                                                 texture_draw_rotated(&texture_medical, settings.window_width - 143 * scalef + tent2_x * map_scale * scalef,
-                                                                                         (585 - tent2_y * map_scale) * scalef, 12 * scalef, 12 * scalef, 0.0F);
+                                                                                         settings.window_height - 15 * scalef - tent2_y * map_scale * scalef, 12 * scalef, 12 * scalef, 0.0F);
                                         }
                                         if(!TEAM_2_INTEL_HELD(gamestate.gamemode.ctf)) {
                                                 float intel_x
@@ -4001,7 +4225,7 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
                                                         - view_z;
                                                 glColor3ub(gamestate.team_2.red, gamestate.team_2.green, gamestate.team_2.blue);
                                                 texture_draw_rotated(&texture_intel, settings.window_width - 143 * scalef + intel_x * map_scale * scalef,
-                                                                                         (585 - intel_y * map_scale) * scalef, 12 * scalef, 12 * scalef, 0.0F);
+                                                                                         settings.window_height - 15 * scalef - intel_y * map_scale * scalef, 12 * scalef, 12 * scalef, 0.0F);
                                         }
                                 }
                                 if(gamestate.gamemode_type == GAMEMODE_TC) {
@@ -4021,7 +4245,7 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
                                                 float t_x = min(max(gamestate.gamemode.tc.territory[k].x, view_x), view_x + viewport) - view_x;
                                                 float t_y = min(max(gamestate.gamemode.tc.territory[k].y, view_z), view_z + viewport) - view_z;
                                                 texture_draw_rotated(&texture_command, settings.window_width - 143 * scalef + t_x * map_scale * scalef,
-                                                                                         (585 - t_y * map_scale) * scalef, 12 * scalef, 12 * scalef, 0.0F);
+                                                                                         settings.window_height - 15 * scalef - t_y * map_scale * scalef, 12 * scalef, 12 * scalef, 0.0F);
                                         }
                                 }
 
@@ -4050,11 +4274,12 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
                                                                 -atan2(players[k].orientation.z, players[k].orientation.x) - HALFPI;
                                                         texture_draw_rotated(&texture_player,
                                                                                                  settings.window_width - 143 * scalef + player_x * map_scale * scalef,
-                                                                                                 (585 - player_y * map_scale) * scalef, 12 * scalef, 12 * scalef, ang);
+                                                                                                 settings.window_height - 15 * scalef - player_y * map_scale * scalef, 12 * scalef, 12 * scalef, ang);
                                                 }
                                         }
                                 }
-                                teamplay_draw_map(settings.window_width - 143*scalef, 585*scalef,
+                                teamplay_draw_map(settings.window_width - 143*scalef,
+                                                  settings.window_height - 15*scalef,
                                                   128*scalef, 128*scalef, view_x, view_z, viewport);
                                 glColor3f(1.0F, 1.0F, 1.0F);
                         }
@@ -6221,19 +6446,13 @@ static int hud_serverlist_sort(const void* a, const void* b) {
         int cp = compare_pinned(a, b);
         if(cp) return cp;
 
-        if(strcmp(aa->country, "LAN") == 0) {
-                return -1;
-        }
-        if(strcmp(bb->country, "LAN") == 0) {
-                return 1;
-        }
-
         /* The comparisons are relational. Subtracting the values could
            overflow for an extreme count, and a comparator that overflows
            breaks the contract qsort expects of it. */
         if(aa->current != bb->current)
                 return bb->current > aa->current ? -1 : 1;
-
+        if(aa->max != bb->max)
+                return bb->max > aa->max ? -1 : 1;
         if(aa->ping != bb->ping)
                 return aa->ping > bb->ping ? 1 : -1;
 
@@ -6247,9 +6466,12 @@ static int hud_serverlist_sort_players(const void* a, const void* b) {
         int cp = compare_pinned(a, b);
         if(cp) return cp;
 
+        /* Highest player count first; max slots break ties, then name. */
         if(aa->current != bb->current)
                 return bb->current > aa->current ? -1 : 1;
-        return 0;
+        if(aa->max != bb->max)
+                return bb->max > aa->max ? -1 : 1;
+        return strcmp(aa->name, bb->name);
 }
 
 static int hud_serverlist_sort_name(const void* a, const void* b) {
@@ -7827,6 +8049,23 @@ static void hud_settings_commit(void) {
                 if(size_changed)
                         window_set_windowed_size(settings_windowed_width, settings_windowed_height);
 
+                /* Enabling a storm weather mode replaces the basic emitter and
+                   any other storm, so particles are never spawned twice. */
+                if(settings_tmp.snow_storm && !settings.snow_storm) {
+                        settings_tmp.dust_storm = 0;
+                        settings_tmp.rain = 0;
+                        settings_tmp.snow = 0;
+                }
+                if(settings_tmp.dust_storm && !settings.dust_storm) {
+                        settings_tmp.snow_storm = 0;
+                        settings_tmp.rain = 0;
+                        settings_tmp.snow = 0;
+                }
+                if((settings_tmp.rain && !settings.rain) || (settings_tmp.snow && !settings.snow)) {
+                        settings_tmp.snow_storm = 0;
+                        settings_tmp.dust_storm = 0;
+                }
+
                 memcpy(&settings, &settings_tmp, sizeof(struct RENDER_OPTIONS));
                 if(lighting_changed || shadow_changed) {
                         lighting_set_enabled(settings.dynamic_lights != 0);
@@ -7972,7 +8211,8 @@ static int setting_in_category(struct config_setting* a, int cat) {
                                 && strcmp(a->category, "HUD/UI Settings") != 0
                                 && strcmp(a->category, "Chat Settings") != 0
                                 && strcmp(a->category, "Recording & Replay") != 0
-                                && strcmp(a->category, "Visual Effects") != 0;
+                                && strcmp(a->category, "Visual Effects") != 0
+                                && strcmp(a->category, "Custom Crosshair") != 0;
                 case 1: return strcmp(a->category, "Weapon Settings") == 0;
                 case 2: return strcmp(a->category, "Weather") == 0;
                 case 3: return strcmp(a->category, "Spectator Mode Settings") == 0;
@@ -7980,8 +8220,72 @@ static int setting_in_category(struct config_setting* a, int cat) {
                 case 5: return strcmp(a->category, "HUD/UI Settings") == 0;
                 case 6: return strcmp(a->category, "Chat Settings") == 0;
                 case 7: return strcmp(a->category, "Visual Effects") == 0;
+                case 8: return strcmp(a->category, "Custom Crosshair") == 0;
                 default: return 0;
         }
+}
+
+static mu_Rect crosshair_preview_rect;
+static int crosshair_preview_visible;
+
+static void crosshair_editor_reset(void) {
+        settings_tmp.custom_crosshair_lines = 1;
+        settings_tmp.custom_crosshair_color = 0;
+        settings_tmp.custom_crosshair_color_r = 255;
+        settings_tmp.custom_crosshair_color_g = 255;
+        settings_tmp.custom_crosshair_color_b = 255;
+        settings_tmp.custom_crosshair_alpha = 255;
+        settings_tmp.custom_crosshair_gap = 4;
+        settings_tmp.custom_crosshair_size_h = 5;
+        settings_tmp.custom_crosshair_size_v = 5;
+        settings_tmp.custom_crosshair_thickness = 1;
+        settings_tmp.custom_crosshair_t_style = 0;
+        settings_tmp.custom_crosshair_dot = 0;
+        settings_tmp.custom_crosshair_dot_r = 255;
+        settings_tmp.custom_crosshair_dot_g = 255;
+        settings_tmp.custom_crosshair_dot_b = 255;
+        settings_tmp.custom_crosshair_dot_alpha = 255;
+        settings_tmp.custom_crosshair_dot_thickness = 1;
+        settings_tmp.custom_crosshair_outline = 1;
+        settings_tmp.custom_crosshair_outline_r = 0;
+        settings_tmp.custom_crosshair_outline_g = 0;
+        settings_tmp.custom_crosshair_outline_b = 0;
+        settings_tmp.custom_crosshair_outline_alpha = 255;
+        settings_tmp.custom_crosshair_outline_thickness = 1;
+        settings_tmp.custom_crosshair_outline_rounded = 0;
+        settings_tmp.custom_crosshair_dynamic = 1;
+        settings_tmp.custom_crosshair_dynamic_splitdist = 7;
+}
+
+static int crosshair_rand_range(int lo, int hi) {
+        if(hi <= lo)
+                return lo;
+        return lo + (int)(rand() % (hi - lo + 1));
+}
+
+static void crosshair_editor_randomize(void) {
+        crosshair_editor_reset();
+        settings_tmp.custom_crosshair_color = 0;
+        settings_tmp.custom_crosshair_color_r = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_color_g = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_color_b = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_alpha = crosshair_rand_range(50, 255);
+        settings_tmp.custom_crosshair_gap = crosshair_rand_range(1, 10);
+        settings_tmp.custom_crosshair_size_h = crosshair_rand_range(1, 10);
+        settings_tmp.custom_crosshair_size_v = settings_tmp.custom_crosshair_size_h;
+        settings_tmp.custom_crosshair_thickness = crosshair_rand_range(1, 4);
+        settings_tmp.custom_crosshair_dot = crosshair_rand_range(0, 1);
+        settings_tmp.custom_crosshair_dot_r = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_dot_g = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_dot_b = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_dot_alpha = crosshair_rand_range(50, 255);
+        settings_tmp.custom_crosshair_dot_thickness = settings_tmp.custom_crosshair_thickness;
+        settings_tmp.custom_crosshair_outline = crosshair_rand_range(0, 1);
+        settings_tmp.custom_crosshair_outline_r = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_outline_g = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_outline_b = crosshair_rand_range(0, 255);
+        settings_tmp.custom_crosshair_outline_alpha = crosshair_rand_range(50, 255);
+        settings_tmp.custom_crosshair_outline_rounded = crosshair_rand_range(0, 1);
 }
 
 static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
@@ -8030,6 +8334,7 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                         "HUD/UI",
                         "Chat",
                         "Visual Effects",
+                        "Custom Crosshair",
                 };
                 int cat_count = sizeof(cat_names) / sizeof(cat_names[0]);
 
@@ -8067,6 +8372,19 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
                 hud_settings_row_motion(ctx, motion_row++, 0);
 
                 int width = mu_get_current_container(ctx)->body.w;
+
+                crosshair_preview_visible = 0;
+                if(selected_category == 8 && !settings_search_active()) {
+                        mu_layout_row(ctx, 1, (int[]) {-1}, hud_ui_len(104.0F));
+                        mu_button_ex(ctx, "", 0, MU_OPT_NOINTERACT | MU_OPT_ALIGNCENTER);
+                        crosshair_preview_rect = ctx->last_rect;
+                        crosshair_preview_visible = 1;
+                        mu_layout_row(ctx, 2, (int[]) {-1, -1}, 0);
+                        if(mu_button(ctx, "Reset"))
+                                crosshair_editor_reset();
+                        if(mu_button(ctx, "Randomize"))
+                                crosshair_editor_randomize();
+                }
 
                 /* Two-pass rendering:
                    Pass 1: render all settings with NO subcategory (directly, no dropdown)
@@ -8229,6 +8547,16 @@ static void hud_settings_render(mu_Context* ctx, float scalex, float scaley) {
         settings_was_mouse_down = settings_is_mouse_down;
 }
 
+static void hud_settings_overlay(float scalex, float scaley) {
+        (void)scalex;
+        (void)scaley;
+        if(!crosshair_preview_visible || selected_category != 8)
+                return;
+        float cx = (float)crosshair_preview_rect.x + (float)crosshair_preview_rect.w * 0.5F;
+        float cy = (float)crosshair_preview_rect.y + (float)crosshair_preview_rect.h * 0.5F;
+        hud_custom_crosshair_draw(&settings_tmp, cx, cy, 0.0F);
+}
+
 static void hud_settings_keyboard(int key, int action, int mods, int internal) {
         if(action == WINDOW_PRESS && show_exit && key == WINDOW_KEY_ESCAPE) {
                 hud_change(&hud_ingame);
@@ -8257,7 +8585,7 @@ struct hud hud_settings = {
         0,
         0,
         NULL,
-        /* render_2D_overlay */ NULL,
+        /* render_2D_overlay */ hud_settings_overlay,
 };
 
 

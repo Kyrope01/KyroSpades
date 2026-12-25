@@ -57,8 +57,6 @@ static float random_unit(void) { return (float)rand() / (float)RAND_MAX; }
 static const float center_x = 256.0F, center_z = 256.0F;
 /* Match the standing collision hull in player_boxclipmove (0.9 + 1.35). */
 #define STANDING_CLEARANCE 2.25F
-/* Keep targets outside the centre moat/platform structure. */
-#define AIMTRAINER_GUARD_RADIUS 20.0F
 static float standing_y(float x, float z) {
     return map_height_at((int)x, (int)z) + 1.0F + STANDING_CLEARANCE;
 }
@@ -309,26 +307,22 @@ void aimtrainer_tick(float dt) {
         }
         float dx = center_x - p->pos.x, dz = center_z - p->pos.z;
         float distance = hypotf(dx, dz);
-        bool too_close = distance < AIMTRAINER_GUARD_RADIUS - 1.0F;
+        /* Always walk straight at the centre. Crossing the moat now kills
+           instantly in the water check below; do not park on a guard ring. */
         if(distance > 0.001F) {
-            float dir = too_close ? -1.0F : 1.0F;
-            p->orientation.x = dir * dx / distance;
-            p->orientation.z = dir * dz / distance;
+            p->orientation.x = dx / distance;
+            p->orientation.z = dz / distance;
         }
-        if(too_close) {
-            p->input.keys.up = 1; /* walk back out of the centre */
-        } else if(distance > AIMTRAINER_GUARD_RADIUS) {
-            p->input.keys.up = 1;
-        } else {
-            p->input.keys.up = 0; /* hold the guard ring, never the platform */
-        }
+        p->input.keys.up = distance > 0.001F;
         p->input.keys.left = p->input.keys.up && bot->strafe < 0;
         p->input.keys.right = p->input.keys.up && bot->strafe > 0;
         p->input.keys.sprint = difficulty >= MEDIUM && !p->input.keys.crouch;
         player_move(p, dt, id);
-        /* Use the map's real water, not the old generated moat footprint. */
-        float clearance = p->input.keys.crouch ? 1.35F : STANDING_CLEARANCE;
-        if(p->pos.y <= WATER_LEVEL + clearance && map_isair((int)p->pos.x, (int)WATER_LEVEL, (int)p->pos.z)) {
+        /* Kill instantly the moment the column directly beneath the bot is
+           the moat water (air at WATER_LEVEL), regardless of its height. */
+        int bx = (int)floorf(p->pos.x);
+        int bz = (int)floorf(p->pos.z);
+        if(map_isair(bx, (int)WATER_LEVEL, bz)) {
             remove_target(id);
             if(challenge.phase == RUNNING)
                 --challenge.points;

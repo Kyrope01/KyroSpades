@@ -106,6 +106,7 @@ int player_intersection_choose(struct player_intersection* s, float* distance);
 bool player_team_is_zombie(unsigned char team);
 
 extern float tactical_sprint_amount;
+extern float weapon_raise_state;
 extern struct Player {
 	char name[17];
 	struct Position {

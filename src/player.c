@@ -215,6 +215,7 @@ static void player_model_light(const struct Player* p, int id) {
 
 static float os_sprint_state=0, os_sprint_smooth=0, os_raise_state=1, os_last_time=0, os_aim_state=0, os_aim_smooth=0;
 float tactical_sprint_amount = 0.0f; // exposed for HUD crosshair hide
+float weapon_raise_state = 1.0f;      // exposed for dynamic custom crosshair gap
 /* First-person look sway state. Keeping this across render frames lets mouse
    deltas be filtered instead of snapping the arms once per input event. */
 static float os_sway_x=0, os_sway_y=0, os_last_rot_x=0, os_last_rot_y=0;
@@ -2460,8 +2461,11 @@ void player_render(struct Player* p, int id) {
 			swayY = os_sway_y;
 		}
 		float s = os_sprint_smooth;
-		// expose to HUD for tactical sprint crosshair hide
-		if(p == &players[local_player_id]) tactical_sprint_amount = s;
+		// expose to HUD for tactical sprint crosshair hide and dynamic target gap
+		if(p == &players[local_player_id]) {
+			tactical_sprint_amount = s;
+			weapon_raise_state = os_raise_state;
+		}
 		// --- TACTICAL SPRINT (Option 2) ---
 		// Instead of tiny nudge, we lower weapon completely out of view to bottom-right
 		if(p->held_item == TOOL_GUN) {
@@ -2947,7 +2951,8 @@ int player_move(struct Player* p, float fsynctics, int id) {
 
 			if(local) {
 				sound_create(SOUND_LOCAL, footstep, p->pos.x, p->pos.y, p->pos.z);
-			} else {
+			} else if(!aimtrainer_active()) {
+				/* Aim-trainer bots must stay completely silent while moving. */
 				sound_create_sticky(footstep, p, id);
 			}
 
