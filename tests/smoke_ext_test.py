@@ -881,7 +881,7 @@ int main(void) {
        fire samples, the tick, then the two shell drops, whose second
        name lands last. */
     assert(sound_load_calls == 15);
-    assert(strcmp(sound_load_last, "wav/ShellDrop2.wav") == 0);
+    assert(strcmp(sound_load_last, "wav/misc/ShellDrop2.wav") == 0);
     smoke_ext_set_negotiated(true);
 
     /* One gun, level 1, wire (2000, -1000, 40): the ground face under
@@ -1161,8 +1161,8 @@ assert 'sound_create(SOUND_WORLD, &fire_sounds[t->level - 1][rand() % 4], mx, my
 assert 'sound_create_volume(SOUND_WORLD, &spin_tick' in turrets_src
 assert 'TowerDefense/kv6/Turrets/Casing.kv6' in turrets_src
 assert 'TURRET_CASINGS_MAX' in turrets_src
-assert 'wav/ShellDrop1.wav' in turrets_src
-assert 'wav/ShellDrop2.wav' in turrets_src
+assert 'wav/misc/ShellDrop1.wav' in turrets_src
+assert 'wav/misc/ShellDrop2.wav' in turrets_src
 assert 'matrix_scale3' in turrets_src
 sound_h = (root / 'src/sound.h').read_text()
 assert 'void sound_create_volume(' in sound_h

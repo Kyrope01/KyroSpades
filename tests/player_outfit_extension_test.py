@@ -9,7 +9,7 @@ network = (root / "src/network.c").read_text()
 network_header = (root / "src/network.h").read_text()
 player = (root / "src/player.c").read_text()
 player_header = (root / "src/player.h").read_text()
-models = (root / "resources/kv6/zombie/README.md").read_text()
+models = (root / "resources/kv6/player/zombie/README.md").read_text()
 
 assert "EXT_PLAYER_OUTFIT = 0x35" in network_header
 assert "PACKET_EXT_BASE + EXT_PLAYER_OUTFIT" in network

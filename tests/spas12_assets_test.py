@@ -3,7 +3,7 @@ from pathlib import Path
 import struct
 
 root = Path(__file__).resolve().parents[1]
-path = root/'resources.override/kv6/shotgun(SPAS-12).kv6'
+path = root/'resources.override/kv6/weapons/shotgun(SPAS-12).kv6'
 data = path.read_bytes()
 magic,xs,ys,zs,xp,yp,zp,n = struct.unpack_from('<4sIIIfffI',data)
 assert (magic,xs,ys,zs) == (b'Kvxl',22,112,49)

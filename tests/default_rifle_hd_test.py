@@ -4,7 +4,7 @@ import hashlib
 import struct
 from zipfile import ZipFile
 root = Path(__file__).resolve().parents[1]
-data = (root/'resources.override/kv6/semi.kv6').read_bytes()
+data = (root/'resources.override/kv6/weapons/semi.kv6').read_bytes()
 magic,xs,ys,zs,xp,yp,zp,n=struct.unpack_from('<4sIIIfffI',data)
 assert (magic,xs,ys,zs)==(b'Kvxl',20,176,52)
 assert 6000 < n < 15000
@@ -36,15 +36,15 @@ png=(root/'resources.override/png/semi.png').read_bytes()
 assert png[:8]==b'\x89PNG\r\n\x1a\n'
 assert struct.unpack_from('>IIBB',png,16)==(1676,1260,8,6)
 # Default sound and Classic assets continue to come from the original archive.
-assert not (root/'resources.override/wav/semishoot.wav').exists()
-assert not (root/'resources.override/kv6/semi(Classic).kv6').exists()
+assert not (root/'resources.override/wav/weapons/semishoot.wav').exists()
+assert not (root/'resources.override/kv6/weapons/semi(Classic).kv6').exists()
 assert not (root/'resources.override/png/semi(Classic).png').exists()
 with ZipFile(root/'bsresources.zip') as z:
-    for name in ('wav/semishoot.wav','wav/semishoot(Classic).wav','kv6/semi(Classic).kv6','png/semi(Classic).png'):
+    for name in ('wav/weapons/semishoot.wav','wav/weapons/semishoot(Classic).wav','kv6/weapons/semi(Classic).kv6','png/semi(Classic).png'):
         assert z.read(name)
-assert hashlib.sha256((root/'resources.override/wav/semishoot(Kar-98K).wav').read_bytes()).hexdigest()=='e5a7f646de7772e0df359284d546391ea24bf42cad7762c6010ebd474995db1f'
+assert hashlib.sha256((root/'resources.override/wav/weapons/semishoot(Kar-98K).wav').read_bytes()).hexdigest()=='e5a7f646de7772e0df359284d546391ea24bf42cad7762c6010ebd474995db1f'
 cmake=(root/'src/CMakeLists.txt').read_text()
-assert 'resources.override/kv6/semi.kv6' in cmake and 'resources.override/png/semi.png' in cmake
+assert 'resources.override/kv6/weapons/semi.kv6' in cmake and 'resources.override/png/semi.png' in cmake
 assert 'weapon_default_rifle_scale' in (root/'src/model.c').read_text()
 assert 'weapon_default_rifle_scale' in (root/'src/skins.c').read_text()
 print('Default HD rifle structure, sizing, scope format and unchanged sounds passed')

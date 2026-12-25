@@ -198,8 +198,8 @@ static void turret_sounds_load(void) {
             sound_load(&fire_sounds[level - 1][i], path, 5.0f, 96.0f);
         }
     sound_load(&spin_tick, "TowerDefense/wav/SpinTick.wav", 1.0f, 32.0f);
-    sound_load(&shell_drop1, "wav/ShellDrop1.wav", 0.6f, 32.0f);
-    sound_load(&shell_drop2, "wav/ShellDrop2.wav", 0.6f, 32.0f);
+    sound_load(&shell_drop1, "wav/misc/ShellDrop1.wav", 0.6f, 32.0f);
+    sound_load(&shell_drop2, "wav/misc/ShellDrop2.wav", 0.6f, 32.0f);
 }
 
 static float wrap_angle(float a) {

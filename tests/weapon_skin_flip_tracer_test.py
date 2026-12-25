@@ -65,11 +65,11 @@ int main(void) {
  struct skin_entry tmp=rifle[0];rifle[0]=rifle[1];rifle[1]=tmp;
  assert(skins_flip_get(SKIN_RIFLE,0)); skins_flip_toggle(SKIN_RIFLE,0); flip_load();
  assert(!skins_flip_get(SKIN_RIFLE,0) && skins_flip_get(SKIN_RIFLE,1) && skins_flip_get(SKIN_SMG,0));
- strcpy(rifle[0].suffix,"RPG7"); system("mkdir -p kv6; touch 'kv6/semitracer(RPG7).kv6'");
- load_tracer(SKIN_RIFLE,r,&rifle[0],1);assert(!strcmp(last,"kv6/semitracer(RPG7).kv6"));
- fail_custom=1;load_tracer(SKIN_RIFLE,r,&rifle[0],1);assert(!strcmp(last,"kv6/semitracer.kv6"));fail_custom=0;
- load_tracer(SKIN_RIFLE,r,&rifle[1],1);assert(!strcmp(last,"kv6/semitracer.kv6"));
- load_tracer(SKIN_SMG,s,&smg[0],1);assert(!strcmp(last,"kv6/smgtracer.kv6"));
+ strcpy(rifle[0].suffix,"RPG7"); system("mkdir -p kv6/weapons; touch 'kv6/weapons/semitracer(RPG7).kv6'");
+ load_tracer(SKIN_RIFLE,r,&rifle[0],1);assert(!strcmp(last,"kv6/weapons/semitracer(RPG7).kv6"));
+ fail_custom=1;load_tracer(SKIN_RIFLE,r,&rifle[0],1);assert(!strcmp(last,"kv6/weapons/semitracer.kv6"));fail_custom=0;
+ load_tracer(SKIN_RIFLE,r,&rifle[1],1);assert(!strcmp(last,"kv6/weapons/semitracer.kv6"));
+ load_tracer(SKIN_SMG,s,&smg[0],1);assert(!strcmp(last,"kv6/weapons/smgtracer.kv6"));
  strcpy(last,"untouched");load_tracer(SKIN_RIFLE,r,&rifle[0],0);assert(!strcmp(last,"untouched"));
  struct kv6_t k={true,10,20,2,2,0.1f,&active,1};kv6_render(&k,0);assert(pushes==1 && pops==1 && uploads==2 && renders==1 && tx==0 && tz==0 && angle==0);
  k.flip_yaw=false;kv6_render(&k,0);assert(pushes==1 && renders==2);kv6_render(NULL,0);

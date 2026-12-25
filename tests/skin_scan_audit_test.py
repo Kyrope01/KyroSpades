@@ -11,7 +11,7 @@ stub = r'''
 #include <stdlib.h>
 #include <string.h>
 #define SKIN_NAME_MAX 48
-enum skin_category_type {SKIN_RIFLE};
+enum skin_category_type {SKIN_RIFLE, SKIN_PLAYER, SKIN_INTEL, SKIN_TENT};
 struct kv6_t {void* voxels; bool flip_yaw;};
 struct skin_entry {char name[48],suffix[48];struct kv6_t* previews;};
 struct skin_model_def {const char* basename;};

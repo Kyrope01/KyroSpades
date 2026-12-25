@@ -40,7 +40,35 @@
 #include "window.h"
 #include "snowstorm.h"
 
-#define SNOWSTORM_MAX 4400
+#define SNOWSTORM_MAX 10000
+#define SNOW_VORTEX_MAX 4
+#define SNOW_VORTEX_MOTE_MAX 1400
+
+struct snow_vortex {
+	int active;
+	float x, z;
+	float base_y;
+	float base_radius;
+	float height;
+	float age, life;
+	float spin;
+	float phase;
+	float drift_x, drift_z;
+};
+
+struct snow_vortex_mote {
+	int active;
+	int vortex;
+	float angle;
+	float radius_frac;
+	float age, life;
+	float size;
+	float x, y, z;
+	float ground_y;
+	float ground_timer;
+	int cell_x, cell_z;
+	unsigned int color;
+};
 
 struct snow_mote {
 	float x, y, z;
@@ -52,14 +80,19 @@ struct snow_mote {
 	float ground_y;
 	float ground_timer;
 	int cell_x, cell_z;
+	int landed;
 	unsigned int color;
 };
 
 static struct snow_mote snow[SNOWSTORM_MAX];
+static struct snow_vortex snow_vortexes[SNOW_VORTEX_MAX];
+static struct snow_vortex_mote snow_vortex_motes[SNOW_VORTEX_MOTE_MAX];
 static struct tesselator snow_tess;
 static int snow_tess_ready;
 static uint32_t snow_rng = 0x85EBCA6Bu;
 static float snow_emit_timer;
+static float snow_vortex_spawn_timer;
+static float snow_vortex_emit_timer;
 static float gust_timer = 4.0F;
 static float gust_left;
 static float gust_duration;
@@ -149,13 +182,13 @@ static void snow_ground_update(struct snow_mote* q, float dt) {
 }
 
 static void spawn_snow(float px, float pz) {
-	float area = settings.render_distance * 0.80F;
-	if(area > 46.0F)
-		area = 46.0F;
+	/* Spawn all the way to fog distance, but bias the distribution strongly
+	   toward the player so the blizzard still looks dense up close. */
+	float area = settings.render_distance;
 	if(area < 8.0F)
 		area = 8.0F;
 	float ang = snow_randf() * 6.2831853F;
-	float dist = 2.0F + sqrtf(snow_randf()) * area;
+	float dist = 2.0F + powf(snow_randf(), 1.55F) * (area - 2.0F);
 	float x = px + cosf(ang) * dist;
 	float z = pz + sinf(ang) * dist;
 	if(!snow_in_bounds(x, z))
@@ -187,15 +220,135 @@ static void spawn_snow(float px, float pz) {
 		q->age = 0.0F;
 		q->life = snow_rand_range(1.5F, 3.6F);
 		q->size = snow_rand_range(0.032F, 0.13F);
-		q->alpha = snow_rand_range(0.28F, 0.76F);
+		q->alpha = 1.0F;
 		q->phase = snow_randf() * 6.2831853F;
 		q->ground_y = surface;
 		q->ground_timer = 0.0F;
 		q->cell_x = (int)x;
 		q->cell_z = (int)z;
+		q->landed = 0;
 		q->color = snow_color();
 		return;
 	}
+}
+
+static void spawn_snow_vortex(float px, float pz) {
+	int active = 0;
+	for(int i = 0; i < SNOW_VORTEX_MAX; i++)
+		active += snow_vortexes[i].active;
+	int desired = 1 + (int)(settings.render_distance / 55.0F);
+	if(desired > SNOW_VORTEX_MAX)
+		desired = SNOW_VORTEX_MAX;
+	if(active >= desired)
+		return;
+	float max_area = settings.render_distance;
+	if(max_area > 30.0F)
+		max_area = 30.0F;
+	if(max_area < 8.0F)
+		max_area = 8.0F;
+	for(int attempt = 0; attempt < 12; attempt++) {
+		float ang = snow_randf() * 6.2831853F;
+		float dist = 5.0F + snow_randf() * max_area;
+		float x = px + cosf(ang) * dist;
+		float z = pz + sinf(ang) * dist;
+		if(!snow_in_bounds(x, z) || x < 2.0F || z < 2.0F
+		   || x > (float)map_size_x - 2.0F || z > (float)map_size_z - 2.0F)
+			continue;
+		int h = map_height_at((int)x, (int)z);
+		if(!map_isair((int)x, h + 2, (int)z) || !map_isair((int)x, h + 5, (int)z))
+			continue;
+		for(int i = 0; i < SNOW_VORTEX_MAX; i++) {
+			struct snow_vortex* v = &snow_vortexes[i];
+			if(v->active)
+				continue;
+			int referenced = 0;
+			for(int j = 0; j < SNOW_VORTEX_MOTE_MAX; j++) {
+				if(snow_vortex_motes[j].active && snow_vortex_motes[j].vortex == i) {
+					referenced = 1;
+					break;
+				}
+			}
+			if(referenced)
+				continue;
+			float wang = snow_wind_angle();
+			float wstr = snow_wind_strength();
+			v->active = 1;
+			v->x = x;
+			v->z = z;
+			v->base_y = (float)h + 1.0F;
+			v->base_radius = snow_rand_range(0.85F, 1.75F);
+			v->height = snow_rand_range(4.0F, 8.5F);
+			v->age = 0.0F;
+			v->life = snow_rand_range(4.0F, 10.0F);
+			v->spin = snow_rand_range(1.4F, 3.0F) * (snow_rand() & 1 ? 1.0F : -1.0F);
+			v->phase = snow_randf() * 6.2831853F;
+			v->drift_x = cosf(wang) * wstr * snow_rand_range(0.04F, 0.09F);
+			v->drift_z = sinf(wang) * wstr * snow_rand_range(0.04F, 0.09F);
+			return;
+		}
+		return;
+	}
+}
+
+static void spawn_snow_vortex_mote(void) {
+	int active_vortexes[SNOW_VORTEX_MAX];
+	int count = 0;
+	for(int i = 0; i < SNOW_VORTEX_MAX; i++)
+		if(snow_vortexes[i].active)
+			active_vortexes[count++] = i;
+	if(count == 0)
+		return;
+	int vi = active_vortexes[snow_rand() % (unsigned)count];
+	for(int i = 0; i < SNOW_VORTEX_MOTE_MAX; i++) {
+		struct snow_vortex_mote* q = &snow_vortex_motes[i];
+		if(q->active && q->age < q->life)
+			continue;
+		q->active = 1;
+		q->vortex = vi;
+		q->angle = snow_randf() * 6.2831853F;
+		q->radius_frac = snow_rand_range(0.38F, 1.10F);
+		q->age = 0.0F;
+		q->life = snow_rand_range(1.0F, 2.4F);
+		q->size = snow_rand_range(0.045F, 0.14F);
+		q->ground_y = snow_vortexes[vi].base_y;
+		q->ground_timer = 0.0F;
+		q->cell_x = (int)snow_vortexes[vi].x;
+		q->cell_z = (int)snow_vortexes[vi].z;
+		q->color = snow_color();
+		return;
+	}
+}
+
+static void update_snow_vortex_mote_position(struct snow_vortex_mote* q,
+                                             struct snow_vortex* v,
+                                             double now, float dt) {
+	float u = q->age / q->life;
+	float t = (float)now;
+	float phase = v->phase;
+	float cx = v->x + sinf(t * 0.85F + u * 3.4F + phase) * (0.12F + 0.34F * u);
+	float cz = v->z + cosf(t * 0.72F + u * 2.8F + phase * 1.3F) * (0.12F + 0.34F * u);
+	float taper = powf(u, 0.62F);
+	float wobble = 0.80F + 0.20F * sinf(u * 8.5F + phase + t * 1.9F);
+	float radius = (v->base_radius * (0.12F + 1.04F * taper) + 0.07F) * wobble * q->radius_frac;
+	float angle = q->angle + v->spin * q->age * (1.0F + 0.55F * (1.0F - u));
+	float x = cx + cosf(angle) * radius;
+	float z = cz + sinf(angle) * radius;
+	float y = v->base_y + 0.04F + u * v->height
+		+ sinf(angle * 2.0F + t * 2.1F + phase) * 0.10F;
+	int cell_x = (int)x, cell_z = (int)z;
+	q->ground_timer -= dt;
+	if(cell_x != q->cell_x || cell_z != q->cell_z || q->ground_timer <= 0.0F) {
+		q->cell_x = cell_x;
+		q->cell_z = cell_z;
+		q->ground_timer = snow_rand_range(0.30F, 0.60F);
+		if(snow_in_bounds(x, z))
+			q->ground_y = (float)map_height_at(cell_x, cell_z) + 1.0F;
+	}
+	if(y < q->ground_y + 0.03F)
+		y = q->ground_y + 0.03F;
+	q->x = x;
+	q->y = y;
+	q->z = z;
 }
 
 void snowstorm_update(float dt) {
@@ -206,6 +359,7 @@ void snowstorm_update(float dt) {
 		snow_tess_ready = 1;
 		snow_rng ^= (uint32_t)(window_time() * 1000000.0) | 1u;
 		gust_timer = snow_rand_range(3.0F, 8.0F);
+		snow_vortex_spawn_timer = snow_rand_range(1.2F, 3.0F);
 	}
 
 	/* Gusts make the whole storm surge in a slightly different direction. */
@@ -227,13 +381,28 @@ void snowstorm_update(float dt) {
 	if(settings.snow_storm) {
 		snow_emit_timer += dt;
 		int emits = 0;
-		while(snow_emit_timer >= 0.0016F && emits < 20) {
-			snow_emit_timer -= 0.0016F;
+		while(snow_emit_timer >= 0.0005F && emits < 48) {
+			snow_emit_timer -= 0.0005F;
 			spawn_snow(camera_x, camera_z);
 			emits++;
 		}
-		if(snow_emit_timer > 0.2F)
-			snow_emit_timer = 0.2F;
+		if(snow_emit_timer > 0.12F)
+			snow_emit_timer = 0.12F;
+
+		snow_vortex_spawn_timer -= dt;
+		if(snow_vortex_spawn_timer <= 0.0F) {
+			spawn_snow_vortex(camera_x, camera_z);
+			snow_vortex_spawn_timer = snow_rand_range(2.4F, 5.2F);
+		}
+		snow_vortex_emit_timer += dt;
+		int vemits = 0;
+		while(snow_vortex_emit_timer >= 0.0045F && vemits < 24) {
+			snow_vortex_emit_timer -= 0.0045F;
+			spawn_snow_vortex_mote();
+			vemits++;
+		}
+		if(snow_vortex_emit_timer > 0.12F)
+			snow_vortex_emit_timer = 0.12F;
 	}
 
 	float gx, gz, ga;
@@ -245,6 +414,8 @@ void snowstorm_update(float dt) {
 			continue;
 		q->age += dt;
 		if(q->age >= q->life)
+			continue;
+		if(q->landed)
 			continue;
 		/* Rapid, chaotic direction changes: each flake gets its own
 		   turbulence in three axes plus the global gust. */
@@ -268,8 +439,68 @@ void snowstorm_update(float dt) {
 		}
 		snow_ground_update(q, dt);
 		if(q->y <= q->ground_y + 0.04F) {
-			q->age = q->life;
+			/* Collide with the ground/block top and stay there briefly so
+			   flakes visibly pile up instead of vanishing on contact. */
+			q->y = q->ground_y + 0.04F;
+			q->vx = q->vy = q->vz = 0.0F;
+			q->landed = 1;
+			q->age = 0.0F;
+			q->life = snow_rand_range(1.2F, 3.2F);
+			q->alpha = 1.0F;
 		}
+	}
+
+	for(int i = 0; i < SNOW_VORTEX_MAX; i++) {
+		struct snow_vortex* v = &snow_vortexes[i];
+		if(!v->active)
+			continue;
+		v->age += dt;
+		if(v->age >= v->life || !snow_in_bounds(v->x, v->z)) {
+			for(int j = 0; j < SNOW_VORTEX_MOTE_MAX; j++) {
+				struct snow_vortex_mote* q = &snow_vortex_motes[j];
+				if(q->active && q->vortex == i && q->age < q->life) {
+					float rem = q->life - q->age;
+					float cap = snow_rand_range(1.0F, 2.0F);
+					if(rem > cap)
+						q->life = q->age + cap;
+				}
+			}
+			v->active = 0;
+			continue;
+		}
+		float wang = snow_wind_angle();
+		float wstr = snow_wind_strength();
+		float base_drift_x = cosf(wang) * wstr * 0.055F;
+		float base_drift_z = sinf(wang) * wstr * 0.055F;
+		float vgx, vgz, vga;
+		snow_gust_vector(&vgx, &vgz, &vga);
+		base_drift_x += vgx * 0.045F;
+		base_drift_z += vgz * 0.045F;
+		v->drift_x += (base_drift_x - v->drift_x) * fminf(dt * 0.45F, 1.0F);
+		v->drift_z += (base_drift_z - v->drift_z) * fminf(dt * 0.45F, 1.0F);
+		v->x += v->drift_x * dt;
+		v->z += v->drift_z * dt;
+		if(!snow_in_bounds(v->x, v->z)) {
+			v->active = 0;
+			continue;
+		}
+		v->base_y = (float)map_height_at((int)v->x, (int)v->z) + 1.0F;
+	}
+
+	for(int i = 0; i < SNOW_VORTEX_MOTE_MAX; i++) {
+		struct snow_vortex_mote* q = &snow_vortex_motes[i];
+		if(!q->active)
+			continue;
+		if(q->vortex < 0 || q->vortex >= SNOW_VORTEX_MAX) {
+			q->active = 0;
+			continue;
+		}
+		q->age += dt;
+		if(q->age >= q->life) {
+			q->active = 0;
+			continue;
+		}
+		update_snow_vortex_mote_position(q, &snow_vortexes[q->vortex], now, dt);
 	}
 }
 
@@ -315,10 +546,7 @@ void snowstorm_render(void) {
 		float dx = q->x - camera_x, dz = q->z - camera_z;
 		if(dx * dx + dz * dz > max_dist_sq)
 			continue;
-		float u = q->age / q->life;
-		float alpha = q->alpha * fminf(1.0F, q->age * 6.0F) * (1.0F - u * u);
-		if(alpha <= 0.008F)
-			continue;
+		float alpha = 1.0F;
 		/* Elongate fast-falling flakes a little along their screen motion
 		   so the steep, windy trajectory reads in the billboard. */
 		float sx = q->vx * right[0] + q->vy * right[1] + q->vz * right[2];
@@ -326,7 +554,7 @@ void snowstorm_render(void) {
 		float sl = hypotf(sx, sy);
 		float rsize = q->size * 0.5F;
 		float ex = rsize, ey = rsize;
-		if(sl > 0.001F) {
+		if(!q->landed && sl > 0.001F) {
 			float st = fminf(2.3F, 1.0F + sl * 0.060F);
 			ex = rsize * st;
 			ey = rsize / sqrtf(st);
@@ -337,6 +565,35 @@ void snowstorm_render(void) {
 			/* Camera-facing billboard, cheap enough for the dense storm. */
 			float rx = right[0] * ex, ry = right[1] * ex, rz = right[2] * ex;
 			float ux = up[0] * ey, uy = up[1] * ey, uz = up[2] * ey;
+			float coords[12] = {
+				q->x - rx - ux, q->y - ry - uy, q->z - rz - uz,
+				q->x - rx + ux, q->y - ry + uy, q->z - rz + uz,
+				q->x + rx + ux, q->y + ry + uy, q->z + rz + uz,
+				q->x + rx - ux, q->y + ry - uy, q->z + rz - uz,
+			};
+			tesselator_set_color(&snow_tess, snow_fade(q->color, alpha));
+			tesselator_addf_simple(&snow_tess, coords);
+		}
+		drawn++;
+	}
+
+	for(int i = 0; i < SNOW_VORTEX_MOTE_MAX; i++) {
+		struct snow_vortex_mote* q = &snow_vortex_motes[i];
+		if(!q->active || q->age >= q->life)
+			continue;
+		float dx = q->x - camera_x, dz = q->z - camera_z;
+		if(dx * dx + dz * dz > max_dist_sq)
+			continue;
+		float remain = q->life - q->age;
+		float alpha = snow_clamp(fminf(1.0F, remain / 0.55F) * fminf(1.0F, q->age / 0.15F), 0.0F, 1.0F);
+		if(alpha <= 0.01F)
+			continue;
+		if(settings.rain_snow_3d) {
+			snow_add_cube(q->x, q->y, q->z, q->size * 1.15F, q->color, alpha);
+		} else {
+			float rsize = q->size * 0.5F;
+			float rx = right[0] * rsize, ry = right[1] * rsize, rz = right[2] * rsize;
+			float ux = up[0] * rsize, uy = up[1] * rsize, uz = up[2] * rsize;
 			float coords[12] = {
 				q->x - rx - ux, q->y - ry - uy, q->z - rz - uz,
 				q->x - rx + ux, q->y - ry + uy, q->z - rz + uz,
@@ -447,6 +704,8 @@ void snowstorm_render(void) {
 
 void snowstorm_deinit(void) {
 	memset(snow, 0, sizeof(snow));
+	memset(snow_vortexes, 0, sizeof(snow_vortexes));
+	memset(snow_vortex_motes, 0, sizeof(snow_vortex_motes));
 	if(snow_tess_ready) {
 		tesselator_free(&snow_tess);
 		snow_tess_ready = 0;

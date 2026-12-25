@@ -215,6 +215,9 @@ struct Sound_wav sound_zoomout;
 
 struct Sound_wav sound_screenshot;
 struct Sound_wav sound_rain;
+struct Sound_wav sound_snow_storm;
+struct Sound_wav sound_dust_storm;
+struct Sound_wav sound_lightning[4];
 
 void sound_volume(float vol) {
 #ifdef USE_SOUND
@@ -301,6 +304,154 @@ void sound_rain_update(float dt) {
                 rain_fade_state = 0;
         } else {
                 alSourcef(rain_source, AL_GAIN, rain_gain);
+        }
+#endif
+}
+
+static int snow_playing = 0;
+#ifdef USE_SOUND
+static ALuint snow_source = 0;
+static int snow_fade_state = 0;
+static float snow_gain = 0.0F;
+#define SNOW_FADE_RATE 0.5F
+#define SNOW_TARGET_GAIN 0.45F
+#endif
+
+void sound_snow_start(void) {
+#ifdef USE_SOUND
+        if(!sound_enabled || !sound_snow_storm.openal_buffer)
+                return;
+        if(snow_fade_state == 2) {
+                snow_fade_state = 1;
+                snow_gain = SNOW_TARGET_GAIN;
+                if(snow_source)
+                        alSourcef(snow_source, AL_GAIN, snow_gain);
+                return;
+        }
+        if(snow_playing)
+                return;
+        alGetError();
+        alGenSources(1, &snow_source);
+        if(alGetError() != AL_NO_ERROR || !snow_source) {
+                if(snow_source) alDeleteSources(1, &snow_source);
+                snow_source = 0;
+                log_warn("Unable to allocate snow storm ambience source");
+                return;
+        }
+        alSourcei(snow_source, AL_LOOPING, AL_TRUE);
+        alSourcef(snow_source, AL_GAIN, SNOW_TARGET_GAIN);
+        alSource3f(snow_source, AL_POSITION, 0.0F, 0.0F, 0.0F);
+        alSourcei(snow_source, AL_SOURCE_RELATIVE, AL_TRUE);
+        alSourcei(snow_source, AL_BUFFER, sound_snow_storm.openal_buffer);
+        alSourcePlay(snow_source);
+        if(alGetError() != AL_NO_ERROR) {
+                alDeleteSources(1, &snow_source);
+                snow_source = 0;
+                log_warn("Unable to start snow storm ambience source");
+                return;
+        }
+        snow_playing = 1;
+        snow_fade_state = 1;
+        snow_gain = SNOW_TARGET_GAIN;
+#endif
+}
+
+void sound_snow_stop(void) {
+#ifdef USE_SOUND
+        if(!snow_playing)
+                return;
+        snow_fade_state = 2;
+#endif
+}
+
+void sound_snow_update(float dt) {
+#ifdef USE_SOUND
+        if(snow_fade_state != 2 || !snow_playing)
+                return;
+        snow_gain -= SNOW_FADE_RATE * dt;
+        if(snow_gain <= 0.0F) {
+                snow_gain = 0.0F;
+                alSourceStop(snow_source);
+                alDeleteSources(1, &snow_source);
+                snow_source = 0;
+                snow_playing = 0;
+                snow_fade_state = 0;
+        } else {
+                alSourcef(snow_source, AL_GAIN, snow_gain);
+        }
+#endif
+}
+
+static int dust_playing = 0;
+#ifdef USE_SOUND
+static ALuint dust_source = 0;
+static int dust_fade_state = 0;
+static float dust_gain = 0.0F;
+#define DUST_FADE_RATE 0.5F
+#define DUST_TARGET_GAIN 0.45F
+#endif
+
+void sound_dust_start(void) {
+#ifdef USE_SOUND
+        if(!sound_enabled || !sound_dust_storm.openal_buffer)
+                return;
+        if(dust_fade_state == 2) {
+                dust_fade_state = 1;
+                dust_gain = DUST_TARGET_GAIN;
+                if(dust_source)
+                        alSourcef(dust_source, AL_GAIN, dust_gain);
+                return;
+        }
+        if(dust_playing)
+                return;
+        alGetError();
+        alGenSources(1, &dust_source);
+        if(alGetError() != AL_NO_ERROR || !dust_source) {
+                if(dust_source) alDeleteSources(1, &dust_source);
+                dust_source = 0;
+                log_warn("Unable to allocate dust storm ambience source");
+                return;
+        }
+        alSourcei(dust_source, AL_LOOPING, AL_TRUE);
+        alSourcef(dust_source, AL_GAIN, DUST_TARGET_GAIN);
+        alSource3f(dust_source, AL_POSITION, 0.0F, 0.0F, 0.0F);
+        alSourcei(dust_source, AL_SOURCE_RELATIVE, AL_TRUE);
+        alSourcei(dust_source, AL_BUFFER, sound_dust_storm.openal_buffer);
+        alSourcePlay(dust_source);
+        if(alGetError() != AL_NO_ERROR) {
+                alDeleteSources(1, &dust_source);
+                dust_source = 0;
+                log_warn("Unable to start dust storm ambience source");
+                return;
+        }
+        dust_playing = 1;
+        dust_fade_state = 1;
+        dust_gain = DUST_TARGET_GAIN;
+#endif
+}
+
+void sound_dust_stop(void) {
+#ifdef USE_SOUND
+        if(!dust_playing)
+                return;
+        dust_fade_state = 2;
+#endif
+}
+
+void sound_dust_update(float dt) {
+#ifdef USE_SOUND
+        if(dust_fade_state != 2 || !dust_playing)
+                return;
+        dust_gain -= DUST_FADE_RATE * dt;
+        if(dust_gain <= 0.0F) {
+                dust_gain = 0.0F;
+                alSourceStop(dust_source);
+                alDeleteSources(1, &dust_source);
+                dust_source = 0;
+                dust_playing = 0;
+                dust_fade_state = 0;
+        } else {
+                alSourcef(dust_source, AL_GAIN, dust_gain);
         }
 #endif
 }
@@ -915,68 +1066,74 @@ void sound_init() {
 
         sound_volume(settings.volume / 10.0F);
 
-        sound_load(&sound_footstep1, "wav/footstep1.wav", 0.1F, 32.0F);
-        sound_load(&sound_footstep2, "wav/footstep2.wav", 0.1F, 32.0F);
-        sound_load(&sound_footstep3, "wav/footstep3.wav", 0.1F, 32.0F);
-        sound_load(&sound_footstep4, "wav/footstep4.wav", 0.1F, 32.0F);
+        sound_load(&sound_footstep1, "wav/player/footstep1.wav", 0.1F, 32.0F);
+        sound_load(&sound_footstep2, "wav/player/footstep2.wav", 0.1F, 32.0F);
+        sound_load(&sound_footstep3, "wav/player/footstep3.wav", 0.1F, 32.0F);
+        sound_load(&sound_footstep4, "wav/player/footstep4.wav", 0.1F, 32.0F);
 
-        sound_load(&sound_wade1, "wav/wade1.wav", 0.1F, 32.0F);
-        sound_load(&sound_wade2, "wav/wade2.wav", 0.1F, 32.0F);
-        sound_load(&sound_wade3, "wav/wade3.wav", 0.1F, 32.0F);
-        sound_load(&sound_wade4, "wav/wade4.wav", 0.1F, 32.0F);
+        sound_load(&sound_wade1, "wav/player/wade1.wav", 0.1F, 32.0F);
+        sound_load(&sound_wade2, "wav/player/wade2.wav", 0.1F, 32.0F);
+        sound_load(&sound_wade3, "wav/player/wade3.wav", 0.1F, 32.0F);
+        sound_load(&sound_wade4, "wav/player/wade4.wav", 0.1F, 32.0F);
 
-        sound_load(&sound_jump, "wav/jump.wav", 0.1F, 32.0F);
-        sound_load(&sound_land, "wav/land.wav", 0.1F, 32.0F);
-        sound_load(&sound_jump_water, "wav/waterjump.wav", 0.1F, 32.0F);
-        sound_load(&sound_land_water, "wav/waterland.wav", 0.1F, 32.0F);
+        sound_load(&sound_jump, "wav/player/jump.wav", 0.1F, 32.0F);
+        sound_load(&sound_land, "wav/player/land.wav", 0.1F, 32.0F);
+        sound_load(&sound_jump_water, "wav/player/waterjump.wav", 0.1F, 32.0F);
+        sound_load(&sound_land_water, "wav/player/waterland.wav", 0.1F, 32.0F);
 
-        sound_load(&sound_explode, "wav/explode.wav", 0.1F, 53.0F);
-        sound_load(&sound_explode_water, "wav/waterexplode.wav", 0.1F, 53.0F);
-        sound_load(&sound_grenade_bounce, "wav/grenadebounce.wav", 0.1F, 48.0F);
-        sound_load(&sound_grenade_pin, "wav/pin.wav", 0.1F, 48.0F);
+        sound_load(&sound_explode, "wav/weapons/explode.wav", 0.1F, 53.0F);
+        sound_load(&sound_explode_water, "wav/weapons/waterexplode.wav", 0.1F, 53.0F);
+        sound_load(&sound_grenade_bounce, "wav/weapons/grenadebounce.wav", 0.1F, 48.0F);
+        sound_load(&sound_grenade_pin, "wav/weapons/pin.wav", 0.1F, 48.0F);
 
-        sound_load(&sound_hurt_fall, "wav/fallhurt.wav", 0.1F, 32.0F);
+        sound_load(&sound_hurt_fall, "wav/player/fallhurt.wav", 0.1F, 32.0F);
 
-        sound_load(&sound_pickup, "wav/pickup.wav", 0.1F, 1024.0F);
-        sound_load(&sound_horn, "wav/horn.wav", 0.1F, 1024.0F);
+        sound_load(&sound_pickup, "wav/misc/pickup.wav", 0.1F, 1024.0F);
+        sound_load(&sound_horn, "wav/misc/horn.wav", 0.1F, 1024.0F);
 
-        sound_load(&sound_rifle_shoot, "wav/semishoot.wav", 0.1F, 96.0F);
-        sound_load(&sound_rifle_reload, "wav/semireload.wav", 0.1F, 16.0F);
-        sound_load(&sound_smg_shoot, "wav/smgshoot.wav", 0.1F, 96.0F);
-        sound_load(&sound_smg_reload, "wav/smgreload.wav", 0.1F, 16.0F);
-        sound_load(&sound_shotgun_shoot, "wav/shotgunshoot.wav", 0.1F, 96.0F);
-        sound_load(&sound_shotgun_reload, "wav/shotgunreload.wav", 0.1F, 16.0F);
-        sound_load(&sound_shotgun_cock, "wav/cock.wav", 0.1F, 16.0F);
+        sound_load(&sound_rifle_shoot, "wav/weapons/semishoot.wav", 0.1F, 96.0F);
+        sound_load(&sound_rifle_reload, "wav/weapons/semireload.wav", 0.1F, 16.0F);
+        sound_load(&sound_smg_shoot, "wav/weapons/smgshoot.wav", 0.1F, 96.0F);
+        sound_load(&sound_smg_reload, "wav/weapons/smgreload.wav", 0.1F, 16.0F);
+        sound_load(&sound_shotgun_shoot, "wav/weapons/shotgunshoot.wav", 0.1F, 96.0F);
+        sound_load(&sound_shotgun_reload, "wav/weapons/shotgunreload.wav", 0.1F, 16.0F);
+        sound_load(&sound_shotgun_cock, "wav/weapons/cock.wav", 0.1F, 16.0F);
 
-        sound_load(&sound_hitground, "wav/hitground.wav", 0.1F, 32.0F);
-        sound_load(&sound_hitplayer, "wav/hitplayer.wav", 0.1F, 32.0F);
-        sound_load(&sound_headshot, "wav/headshot.wav", 0.1F, 32.0F);
-        sound_load(&sound_hitbody, "wav/hitbody.wav", 0.1F, 32.0F);
-        sound_load(&sound_build, "wav/build.wav", 0.1F, 32.0F);
+        sound_load(&sound_hitground, "wav/weapons/hitground.wav", 0.1F, 32.0F);
+        sound_load(&sound_hitplayer, "wav/weapons/hitplayer.wav", 0.1F, 32.0F);
+        sound_load(&sound_headshot, "wav/weapons/headshot.wav", 0.1F, 32.0F);
+        sound_load(&sound_hitbody, "wav/weapons/hitbody.wav", 0.1F, 32.0F);
+        sound_load(&sound_build, "wav/misc/build.wav", 0.1F, 32.0F);
 
-        sound_load(&sound_spade_woosh, "wav/woosh.wav", 0.1F, 32.0F);
-        sound_load(&sound_spade_whack, "wav/whack.wav", 0.1F, 32.0F);
+        sound_load(&sound_spade_woosh, "wav/weapons/woosh.wav", 0.1F, 32.0F);
+        sound_load(&sound_spade_whack, "wav/weapons/whack.wav", 0.1F, 32.0F);
 
-        sound_load(&sound_death, "wav/death.wav", 0.1F, 24.0F);
+        sound_load(&sound_death, "wav/player/death.wav", 0.1F, 24.0F);
         /* Optional kill sound: loaded via sound_reload so a missing
          * wav/kill.wav is ignored instead of crashing the game. */
-        sound_reload(&sound_kill, "wav/kill.wav", 0.1F, 1024.0F);
-        sound_load(&sound_beep1, "wav/beep1.wav", 0.1F, 1024.0F);
-        sound_load(&sound_beep2, "wav/beep2.wav", 0.1F, 1024.0F);
-        sound_load(&sound_chat, "wav/chat.wav", 0.1F, 1024.0F);
-        sound_load(&sound_switch, "wav/switch.wav", 0.1F, 1024.0F);
-        sound_load(&sound_empty, "wav/empty.wav", 0.1F, 1024.0F);
-        sound_load(&sound_intro, "wav/intro.wav", 0.1F, 1024.0F);
+        sound_reload(&sound_kill, "wav/misc/kill.wav", 0.1F, 1024.0F);
+        sound_load(&sound_beep1, "wav/misc/beep1.wav", 0.1F, 1024.0F);
+        sound_load(&sound_beep2, "wav/misc/beep2.wav", 0.1F, 1024.0F);
+        sound_load(&sound_chat, "wav/misc/chat.wav", 0.1F, 1024.0F);
+        sound_load(&sound_switch, "wav/misc/switch.wav", 0.1F, 1024.0F);
+        sound_load(&sound_empty, "wav/misc/empty.wav", 0.1F, 1024.0F);
+        sound_load(&sound_intro, "wav/misc/intro.wav", 0.1F, 1024.0F);
 
-        sound_load(&sound_debris, "wav/debris.wav", 0.1F, 53.0F);
-        sound_load(&sound_bounce, "wav/bounce.wav", 0.1F, 32.0F);
-        sound_load(&sound_impact, "wav/impact.wav", 0.1F, 53.0F);
+        sound_load(&sound_debris, "wav/misc/debris.wav", 0.1F, 53.0F);
+        sound_load(&sound_bounce, "wav/misc/bounce.wav", 0.1F, 32.0F);
+        sound_load(&sound_impact, "wav/misc/impact.wav", 0.1F, 53.0F);
 
-        sound_load(&sound_zoomin, "wav/zoomin.wav", 0.1F, 1024.0F);
-        sound_load(&sound_zoomout, "wav/zoomout.wav", 0.1F, 1024.0F);
+        sound_load(&sound_zoomin, "wav/misc/zoomin.wav", 0.1F, 1024.0F);
+        sound_load(&sound_zoomout, "wav/misc/zoomout.wav", 0.1F, 1024.0F);
 
-        sound_load(&sound_screenshot, "wav/screenshot.wav", 0.1F, 1024.0F);
+        sound_load(&sound_screenshot, "wav/misc/screenshot.wav", 0.1F, 1024.0F);
 
-        sound_load(&sound_rain, "wav/weather_rain.wav", 0.1F, 48.0F);
+        sound_load(&sound_rain, "wav/weather/weather_rain.wav", 0.1F, 48.0F);
+        sound_load(&sound_snow_storm, "wav/weather/snow_storm_ambience.wav", 0.1F, 48.0F);
+        sound_load(&sound_dust_storm, "wav/weather/dust_storm_ambience.wav", 0.1F, 48.0F);
+        sound_load(&sound_lightning[0], "wav/weather/lightning1.wav", 0.1F, 1024.0F);
+        sound_load(&sound_lightning[1], "wav/weather/lightning2.wav", 0.1F, 1024.0F);
+        sound_load(&sound_lightning[2], "wav/weather/lightning3.wav", 0.1F, 1024.0F);
+        sound_load(&sound_lightning[3], "wav/weather/lightning4.wav", 0.1F, 1024.0F);
 #endif
 }

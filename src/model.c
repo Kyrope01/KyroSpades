@@ -157,48 +157,48 @@ static void kv6_check_dimensions(struct kv6_t* kv6, float max) {
 }
 
 void kv6_init() {
-	kv6_load_file(&model_playerdead, "kv6/playerdead.kv6", 0.1F);
-	kv6_load_file(&model_playerhead, "kv6/playerhead.kv6", 0.1F);
-	kv6_load_file(&model_playertorso, "kv6/playertorso.kv6", 0.1F);
-	kv6_load_file(&model_playertorsoc, "kv6/playertorsoc.kv6", 0.1F);
-	kv6_load_file(&model_playerarms, "kv6/playerarms.kv6", 0.1F);
-	kv6_load_file(&model_playerupperarm, "kv6/playerupperarm.kv6", 0.1F);
-	kv6_load_file(&model_playerforearm, "kv6/playerforearm.kv6", 0.1F);
-	kv6_load_file(&model_playerhand, "kv6/playerhand.kv6", 0.1F);
-	kv6_load_file(&model_playerleg, "kv6/playerleg.kv6", 0.1F);
-	kv6_load_file(&model_playerlegc, "kv6/playerlegc.kv6", 0.1F);
+	kv6_load_file(&model_playerdead, "kv6/player/playerdead.kv6", 0.1F);
+	kv6_load_file(&model_playerhead, "kv6/player/playerhead.kv6", 0.1F);
+	kv6_load_file(&model_playertorso, "kv6/player/playertorso.kv6", 0.1F);
+	kv6_load_file(&model_playertorsoc, "kv6/player/playertorsoc.kv6", 0.1F);
+	kv6_load_file(&model_playerarms, "kv6/player/playerarms.kv6", 0.1F);
+	kv6_load_file(&model_playerupperarm, "kv6/player/playerupperarm.kv6", 0.1F);
+	kv6_load_file(&model_playerforearm, "kv6/player/playerforearm.kv6", 0.1F);
+	kv6_load_file(&model_playerhand, "kv6/player/playerhand.kv6", 0.1F);
+	kv6_load_file(&model_playerleg, "kv6/player/playerleg.kv6", 0.1F);
+	kv6_load_file(&model_playerlegc, "kv6/player/playerlegc.kv6", 0.1F);
 
-	kv6_load_file(&model_zombie_dead, "kv6/zombie/Dead.kv6", 0.1F);
-	kv6_load_file(&model_zombie_head, "kv6/zombie/Head.kv6", 0.1F);
-	kv6_load_file(&model_zombie_torso, "kv6/zombie/Torso.kv6", 0.1F);
-	kv6_load_file(&model_zombie_torsoc, "kv6/zombie/TorsoCrouch.kv6", 0.1F);
-	kv6_load_file(&model_zombie_arms, "kv6/zombie/Arms.kv6", 0.1F);
-	kv6_load_file(&model_zombie_leg, "kv6/zombie/Leg.kv6", 0.1F);
-	kv6_load_file(&model_zombie_legc, "kv6/zombie/LegCrouch.kv6", 0.1F);
-	kv6_load_file(&model_zombie_legright, "kv6/zombie/LegRight.kv6", 0.1F);
-	kv6_load_file(&model_zombie_legrightc, "kv6/zombie/LegRightCrouch.kv6", 0.1F);
+	kv6_load_file(&model_zombie_dead, "kv6/player/zombie/Dead.kv6", 0.1F);
+	kv6_load_file(&model_zombie_head, "kv6/player/zombie/Head.kv6", 0.1F);
+	kv6_load_file(&model_zombie_torso, "kv6/player/zombie/Torso.kv6", 0.1F);
+	kv6_load_file(&model_zombie_torsoc, "kv6/player/zombie/TorsoCrouch.kv6", 0.1F);
+	kv6_load_file(&model_zombie_arms, "kv6/player/zombie/Arms.kv6", 0.1F);
+	kv6_load_file(&model_zombie_leg, "kv6/player/zombie/Leg.kv6", 0.1F);
+	kv6_load_file(&model_zombie_legc, "kv6/player/zombie/LegCrouch.kv6", 0.1F);
+	kv6_load_file(&model_zombie_legright, "kv6/player/zombie/LegRight.kv6", 0.1F);
+	kv6_load_file(&model_zombie_legrightc, "kv6/player/zombie/LegRightCrouch.kv6", 0.1F);
 
-	kv6_load_file(&model_intel, "kv6/intel.kv6", 0.2F);
-	kv6_load_file(&model_tent, "kv6/cp.kv6", 0.278F);
+	kv6_load_file(&model_intel, "kv6/misc/intel.kv6", 0.2F);
+	kv6_load_file(&model_tent, "kv6/misc/cp.kv6", 0.278F);
 
-	kv6_load_file(&model_semi, "kv6/semi.kv6", 0.05F);
+	kv6_load_file(&model_semi, "kv6/weapons/semi.kv6", 0.05F);
 	/* Normalize the default rifle before the startup dimension check; skins
 	   applies the same policy when loading its preview and selected model. */
 	model_semi.scale = weapon_default_rifle_scale(model_semi.scale, model_semi.ysiz);
-	kv6_load_file(&model_smg, "kv6/smg.kv6", 0.05F);
-	kv6_load_file(&model_shotgun, "kv6/shotgun.kv6", 0.05F);
-	kv6_load_file(&model_spade, "kv6/spade.kv6", 0.05F);
-	kv6_load_file(&model_block, "kv6/block.kv6", 0.05F);
+	kv6_load_file(&model_smg, "kv6/weapons/smg.kv6", 0.05F);
+	kv6_load_file(&model_shotgun, "kv6/weapons/shotgun.kv6", 0.05F);
+	kv6_load_file(&model_spade, "kv6/weapons/spade.kv6", 0.05F);
+	kv6_load_file(&model_block, "kv6/misc/block.kv6", 0.05F);
 	model_block.colorize = true;
-	kv6_load_file(&model_grenade, "kv6/grenade.kv6", 0.05F);
+	kv6_load_file(&model_grenade, "kv6/weapons/grenade.kv6", 0.05F);
 
-	kv6_load_file(&model_semi_tracer, "kv6/semitracer.kv6", 0.05F);
-	kv6_load_file(&model_smg_tracer, "kv6/smgtracer.kv6", 0.05F);
-	kv6_load_file(&model_shotgun_tracer, "kv6/shotguntracer.kv6", 0.05F);
+	kv6_load_file(&model_semi_tracer, "kv6/weapons/semitracer.kv6", 0.05F);
+	kv6_load_file(&model_smg_tracer, "kv6/weapons/smgtracer.kv6", 0.05F);
+	kv6_load_file(&model_shotgun_tracer, "kv6/weapons/shotguntracer.kv6", 0.05F);
 
-	kv6_load_file(&model_semi_casing, "kv6/semicasing.kv6", 0.0125F);
-	kv6_load_file(&model_smg_casing, "kv6/smgcasing.kv6", 0.0125F);
-	kv6_load_file(&model_shotgun_casing, "kv6/shotguncasing.kv6", 0.0125F);
+	kv6_load_file(&model_semi_casing, "kv6/weapons/semicasing.kv6", 0.0125F);
+	kv6_load_file(&model_smg_casing, "kv6/weapons/smgcasing.kv6", 0.0125F);
+	kv6_load_file(&model_shotgun_casing, "kv6/weapons/shotguncasing.kv6", 0.0125F);
 
 	kv6_check_dimensions(&model_playerhead, 1.2F);
 	kv6_check_dimensions(&model_playertorso, 1.8F);

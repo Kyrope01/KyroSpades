@@ -41,9 +41,9 @@ for archive,category,name in packs:
  with ZipFile(root/'tools/legacy_mods/source'/archive) as z:
   members=z.namelist(); kv=next(n for n in members if n.endswith('/kv6/'+category+'.kv6'))
   original=z.read(kv); asset=f'{category}({name})'
-  data=(root/'resources.override/kv6'/f'{asset}.kv6').read_bytes()
+  data=(root/'resources.override/kv6/weapons'/f'{asset}.kv6').read_bytes()
   assert data == original, f'{name}: model changed from source'
-  assert f'resources.override/kv6/{asset}.kv6' in cmake
+  assert f'resources.override/kv6/weapons/{asset}.kv6' in cmake
   if category!='grenade':
    png=root/'resources.override/png'/f'{asset}.png'
    original_sight=[n for n in members if n.lower().endswith('/png/'+category+'.png')]
@@ -56,12 +56,12 @@ for archive,category,name in packs:
    assert f'resources.override/png/{asset}.png' in cmake
   for sound in (('semishoot','semireload') if category=='semi' else ('smgshoot','smgreload') if category=='smg' else ()):
    source=[n for n in members if n.endswith('/wav/'+sound+'.wav')]
-   target=root/'resources.override/wav'/f'{sound}({name}).wav'
+   target=root/'resources.override/wav/weapons'/f'{sound}({name}).wav'
    if source:
     assert target.read_bytes()==z.read(source[0]),name
     with wave.open(io.BytesIO(target.read_bytes())) as f:
      assert f.getnchannels() in (1,2) and f.getsampwidth()==2 and f.getnframes()>0
-    assert f'resources.override/wav/{target.name}' in cmake
+    assert f'resources.override/wav/weapons/{target.name}' in cmake
    else:assert not target.exists(), name
 print('11 original models, replacement sights, source sounds and packaging passed')
 
@@ -96,7 +96,7 @@ assert pixel(500,384)[3] == 0 and pixel(524,384)[3] == 0
 print('AK notch and Kobra closed hood/dot checks passed')
 
 # Removed skins must not be rediscovered or included in build dependencies.
-assert not (root/'resources.override/kv6/smg(HK416 Aeon).kv6').exists()
+assert not (root/'resources.override/kv6/weapons/smg(HK416 Aeon).kv6').exists()
 assert not (root/'resources.override/png/smg(HK416 Aeon).png').exists()
 assert 'smg(HK416 Aeon)' not in cmake
 print('HK416 Aeon removal checks passed')

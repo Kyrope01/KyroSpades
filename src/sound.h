@@ -115,10 +115,19 @@ extern struct Sound_wav sound_zoomout;
 
 extern struct Sound_wav sound_screenshot;
 extern struct Sound_wav sound_rain;
+extern struct Sound_wav sound_snow_storm;
+extern struct Sound_wav sound_dust_storm;
+extern struct Sound_wav sound_lightning[4];
 
 void sound_rain_start(void);
 void sound_rain_stop(void);
 void sound_rain_update(float dt);
+void sound_snow_start(void);
+void sound_snow_stop(void);
+void sound_snow_update(float dt);
+void sound_dust_start(void);
+void sound_dust_stop(void);
+void sound_dust_update(float dt);
 
 void sound_volume(float vol);
 void sound_create_sticky(struct Sound_wav* w, struct Player* player, int player_id);

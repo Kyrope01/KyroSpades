@@ -24,6 +24,8 @@
 #include "shadow.h"
 #include "texture.h"
 #include "window.h"
+#include "sky.h"
+#include "daytime_weather.h"
 
 /* A single atomic byte avoids a worker-thread race on fog_color[] while
  * meshing. GPU-lit geometry reads the new level each frame without a rebuild. */
@@ -36,8 +38,9 @@ float lighting_sunlight_scale(void) {
         /* Daytime and Weather: at night the sun casts no light and no shadow.
            Dynamic lights are added separately in the shaders and do not read
            this, so they stay as bright as by day. */
-        return settings.sunlight_intensity * 0.01F * ((float)level / 255.0F)
+        float daylight = settings.sunlight_intensity * 0.01F * ((float)level / 255.0F)
                * daytime_weather_sunlight();
+        return daylight + lightning_flash_intensity() * 0.85F;
 }
 
 void lighting_update_sky_color(float r, float g, float b) {

@@ -1403,14 +1403,14 @@ void config_reload() {
                                  .value = &settings_tmp.sky_clouds,
                                  .type = CONFIG_TYPE_INT, .min = 0, .max = 1,
                                  .help = "Procedural visual clouds; requires shader support",
-                                 .name = "Sky clouds", .category = "Visual Effects", .subcategory = "Sky",
+                                 .name = "Sky clouds", .category = "Weather", .subcategory = "Clouds",
                          });
         list_add(&config_settings,
                          &(struct config_setting) {
                                  .value = &settings_tmp.sky_cloud_coverage,
                                  .type = CONFIG_TYPE_FLOAT, .min = 0, .max = 1,
                                  .help = "Amount of cloud cover (zero removes clouds)",
-                                 .name = "Cloud coverage", .category = "Visual Effects", .subcategory = "Sky",
+                                 .name = "Cloud coverage", .category = "Weather", .subcategory = "Clouds",
                          });
         list_add(&config_settings,
                          &(struct config_setting) {

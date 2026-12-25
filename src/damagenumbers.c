@@ -317,15 +317,28 @@ void damagenumbers_render(void) {
 		float draw_x = sx - text_w * 0.5F;
 		float draw_y = sy;
 
-		/* Always red -- brighter/pulsing for a crit, dimmer for a regular
-		   hit -- with a solid black outline instead of a plain drop shadow,
-		   so the number stays readable against bright terrain/sky. */
-		float red;
-		if(ind->crit) {
-			float pulse = sinf(ind->pulse_time * 10.0F) * 0.5F + 0.5F;
-			red = 0.7F + pulse * 0.3F;
-		} else {
-			red = 1.0F;
+		/* Damage colour runs green -> yellow -> red as the number grows.
+		   The 0..100 scale follows the normal weapon-damage range: light
+		   limb hits stay green, body hits yellow/orange, and headshots or
+		   heavy hits go red. Heals stay green. */
+		float nr = 0.2F, ng = 1.0F, nb = 0.35F;
+		if(!ind->heal) {
+			float t = fminf(1.0F, fmaxf(0.0F, (float)ind->damage / 100.0F));
+			if(t < 0.5F) {
+				nr = t * 2.0F;
+				ng = 1.0F;
+			} else {
+				nr = 1.0F;
+				ng = (1.0F - t) * 2.0F;
+			}
+			nb = 0.0F;
+			if(ind->crit) {
+				float pulse = sinf(ind->pulse_time * 10.0F) * 0.5F + 0.5F;
+				float boost = 0.72F + pulse * 0.28F;
+				nr *= boost;
+				ng *= boost;
+				nb *= boost;
+			}
 		}
 
 		glColor4f(0.0F, 0.0F, 0.0F, alpha);
@@ -334,10 +347,7 @@ void damagenumbers_render(void) {
 		font_render(draw_x, draw_y - 1.F, size, buf);
 		font_render(draw_x, draw_y + 1.F, size, buf);
 
-		if(ind->heal)
-			glColor4f(0.2F, 1.0F, 0.35F, alpha);
-		else
-			glColor4f(red, 0.0F, 0.0F, alpha);
+		glColor4f(nr, ng, nb, alpha);
 		font_render(draw_x, draw_y, size, buf);
 	}
 }

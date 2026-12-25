@@ -5,7 +5,7 @@ import wave
 
 root = Path(__file__).resolve().parents[1]
 source = root / 'tools/kar98k/audio/user-kar98k-source.wav'
-output = root / 'resources.override/wav/semishoot(Kar-98K).wav'
+output = root / 'resources.override/wav/weapons/semishoot(Kar-98K).wav'
 expected = 'e5a7f646de7772e0df359284d546391ea24bf42cad7762c6010ebd474995db1f'
 assert hashlib.sha256(source.read_bytes()).hexdigest() == expected
 assert output.read_bytes() == source.read_bytes()

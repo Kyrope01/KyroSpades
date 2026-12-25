@@ -17,7 +17,7 @@ assert 'category == SKIN_RIFLE || category == SKIN_SMG || category == SKIN_SHOTG
 # Guard against shrinking any currently bundled weapon skin.
 with zipfile.ZipFile(root / 'bsresources.zip') as archive:
     for name in archive.namelist():
-        if name.startswith(('kv6/semi(', 'kv6/smg(', 'kv6/shotgun(')) or name in (
+        if name.startswith(('kv6/weapons/semi(', 'kv6/weapons/smg(', 'kv6/weapons/shotgun(')) or name in (
             'kv6/semi.kv6', 'kv6/smg.kv6', 'kv6/shotgun.kv6'):
             data = archive.read(name)
             assert data[:4] == b'Kvxl'

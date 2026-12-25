@@ -5,7 +5,7 @@ import wave
 
 root = Path(__file__).resolve().parents[1]
 source = root / 'tools/spas12/audio/user-spas12.wav'
-wav = root / 'resources.override/wav/shotgunshoot(SPAS-12).wav'
+wav = root / 'resources.override/wav/weapons/shotgunshoot(SPAS-12).wav'
 assert hashlib.sha256(source.read_bytes()).hexdigest() == '72fdb7df03efa38ca17855e89fdef5cca750c6b9e62b7434a40fc1f6e34de561'
 assert wav.read_bytes() == source.read_bytes()
 with wave.open(str(wav), 'rb') as f:

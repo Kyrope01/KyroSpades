@@ -129,7 +129,7 @@ static int skin_reload_model(enum skin_category_type category, struct skin_categ
                              int model, struct kv6_t* target, const char* path) {
 	if(kv6_reload(target, path, cat->models[model].scale) != 0)
 		return -1;
-	if(category == SKIN_RIFLE && strcmp(path, "kv6/semi.kv6") == 0)
+	if(category == SKIN_RIFLE && strcmp(path, "kv6/weapons/semi.kv6") == 0)
 		target->scale = weapon_default_rifle_scale(target->scale, target->ysiz);
 	else if(category == SKIN_RIFLE || category == SKIN_SMG || category == SKIN_SHOTGUN)
 		target->scale = weapon_skin_scale(target->scale, target->ysiz);
@@ -178,7 +178,7 @@ static void skin_scan_file(const char* name, void* user) {
 	if(!e->previews) { log_warn("Could not allocate skin previews"); return; }
 	for(int m = 0; m < cat->model_count; m++) {
 		char mp[256];
-		snprintf(mp, sizeof(mp), "kv6/%s(%s).kv6", cat->models[m].basename, e->suffix);
+		snprintf(mp, sizeof(mp), "%s/%s(%s).kv6", (ctx->category == SKIN_PLAYER ? "kv6/player" : (ctx->category == SKIN_INTEL || ctx->category == SKIN_TENT) ? "kv6/misc" : "kv6/weapons"), cat->models[m].basename, e->suffix);
 		skin_reload_model(ctx->category, cat, m, &e->previews[m], mp);
 		e->previews[m].flip_yaw = skins_weapon_category(ctx->category) && flip_find(ctx->category, e->suffix) >= 0;
 	}
@@ -287,14 +287,14 @@ void skins_scan(void) {
 		}
 		for(int m = 0; m < cat->model_count; m++) {
 			char mp[256];
-			snprintf(mp, sizeof(mp), "kv6/%s.kv6", cat->models[m].basename);
+			snprintf(mp, sizeof(mp), "%s/%s.kv6", ((enum skin_category_type)c == SKIN_PLAYER ? "kv6/player" : ((enum skin_category_type)c == SKIN_INTEL || (enum skin_category_type)c == SKIN_TENT) ? "kv6/misc" : "kv6/weapons"), cat->models[m].basename);
 			skin_reload_model((enum skin_category_type)c, cat, m, &cat->entries[0].previews[m], mp);
 			cat->entries[0].previews[m].flip_yaw = skins_weapon_category(c) && flip_find(c, "") >= 0;
 		}
 		cat->count = 1;
 
 		struct skin_scan_context context = {cat, (enum skin_category_type)c, capacity};
-		file_dir_list("kv6", skin_scan_file, &context);
+		file_dir_list(((enum skin_category_type)c == SKIN_PLAYER ? "kv6/player" : ((enum skin_category_type)c == SKIN_INTEL || (enum skin_category_type)c == SKIN_TENT) ? "kv6/misc" : "kv6/weapons"), skin_scan_file, &context);
 
 		if(cat->count > 1)
 			qsort(cat->entries + 1, cat->count - 1, sizeof(struct skin_entry), entry_compare);
@@ -336,11 +336,11 @@ int skins_apply(enum skin_category_type category, int entry, int reload_models) 
 			if(!cat->models[m].ptr) continue;
 			char path[256];
 			if(e->suffix[0])
-				snprintf(path, sizeof(path), "kv6/%s(%s).kv6",
-					cat->models[m].basename, e->suffix);
+				snprintf(path, sizeof(path), "%s/%s(%s).kv6",
+					(category == SKIN_PLAYER ? "kv6/player" : (category == SKIN_INTEL || category == SKIN_TENT) ? "kv6/misc" : "kv6/weapons"), cat->models[m].basename, e->suffix);
 			else
-				snprintf(path, sizeof(path), "kv6/%s.kv6",
-					cat->models[m].basename);
+				snprintf(path, sizeof(path), "%s/%s.kv6",
+					(category == SKIN_PLAYER ? "kv6/player" : (category == SKIN_INTEL || category == SKIN_TENT) ? "kv6/misc" : "kv6/weapons"), cat->models[m].basename);
 
 			if(skin_reload_model(category, cat, m, cat->models[m].ptr, path) == 0) {
 				cat->models[m].ptr->flip_yaw = skins_weapon_category(category) && flip_find(category, e->suffix) >= 0;
@@ -361,11 +361,11 @@ int skins_apply(enum skin_category_type category, int entry, int reload_models) 
 		                      category == SKIN_SMG ? &model_smg_tracer : &model_shotgun_tracer;
 		char tracer_path[256];
 		if(e->suffix[0])
-			snprintf(tracer_path, sizeof(tracer_path), "kv6/%stracer(%s).kv6", cat->models[0].basename, e->suffix);
+			snprintf(tracer_path, sizeof(tracer_path), "kv6/weapons/%stracer(%s).kv6", cat->models[0].basename, e->suffix);
 		else tracer_path[0] = 0;
 		int loaded = tracer_path[0] && file_exists(tracer_path) && kv6_reload(tracer, tracer_path, 0.05F) == 0;
 		if(!loaded) {
-			snprintf(tracer_path, sizeof(tracer_path), "kv6/%stracer.kv6", cat->models[0].basename);
+			snprintf(tracer_path, sizeof(tracer_path), "kv6/weapons/%stracer.kv6", cat->models[0].basename);
 			if(kv6_reload(tracer, tracer_path, 0.05F) != 0)
 				log_warn("Could not load tracer: %s", tracer_path);
 		}
@@ -374,13 +374,13 @@ int skins_apply(enum skin_category_type category, int entry, int reload_models) 
 	for(int s = 0; s < cat->sound_count; s++) {
 		char path[256];
 		if(sound_uses_skin_suffix(category, s, e->suffix)) {
-			snprintf(path, sizeof(path), "wav/%s(%s).wav",
+			snprintf(path, sizeof(path), "wav/weapons/%s(%s).wav",
 				cat->sounds[s].basename, e->suffix);
 			if(!file_exists(path))
-				snprintf(path, sizeof(path), "wav/%s.wav",
+				snprintf(path, sizeof(path), "wav/weapons/%s.wav",
 					cat->sounds[s].basename);
 		} else {
-			snprintf(path, sizeof(path), "wav/%s.wav",
+			snprintf(path, sizeof(path), "wav/weapons/%s.wav",
 				cat->sounds[s].basename);
 		}
 		sound_reload(cat->sounds[s].ptr, path,

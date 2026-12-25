@@ -26,6 +26,7 @@
 #include "window.h"
 #include "camera.h"
 #include "map.h"
+#include "water.h"
 #include "matrix.h"
 #include "particle.h"
 #include "model.h"
@@ -51,10 +52,12 @@ static struct tesselator anim_tesselator; // animated block-debris sprites ("Par
 
 static float rain_timer = 0.0F;
 static float snow_timer = 0.0F;
+static float puddle_timer = 0.0F;
 
 /* Upper bound on simultaneously live snow flakes. Snow is the only emitter
    with an unbounded rate and a multi-second lifetime. */
 #define PARTICLE_SNOW_MAX 12000
+#define PARTICLE_PUDDLE_MAX 900
 
 int particle_stats_count = 0;
 int particle_stats_total_created = 0;
@@ -99,6 +102,12 @@ static bool particle_update_single(void* obj, void* user) {
         struct Particle* p = (struct Particle*)obj;
         struct particle_update_ctx* ctx = (struct particle_update_ctx*)user;
         float dt = ctx->dt;
+
+        // Rain puddle (type 246): flat on the ground, slowly evaporates.
+        if(p->type == 246) {
+                p->lifetime -= dt;
+                return p->lifetime <= 0.0F;
+        }
 
         // Rain (type 253) - Mineclonia-style: gravity, lifetime
         if(p->type == 253) {
@@ -264,6 +273,49 @@ static bool particle_render_single(void* obj, void* user) {
 
         if(distance2D(camera_x, camera_z, p->x, p->z) > ctx->rd_sq)
                 return false;
+
+        // Rain puddle (type 246): a cluster of small normal particles that
+        // sit together on the ground and fade out.  They use the same
+        // billboard / 3D particle shapes as the rest of the weather effects.
+        if(p->type == 246) {
+                float life_fade = fminf(1.0F, p->lifetime / 1.2F);
+                if(life_fade <= 0.01F)
+                        return false;
+                float half = p->size * 0.5F * life_fade;
+                tesselator_set_color(tess, p->color);
+                if(settings.rain_snow_3d) {
+                        particle_stats_vertices += 24;
+                        tesselator_addf_cube_face(tess, CUBE_FACE_X_N, p->x - half, p->y - half, p->z - half, half * 2.0F);
+                        tesselator_addf_cube_face(tess, CUBE_FACE_X_P, p->x - half, p->y - half, p->z - half, half * 2.0F);
+                        tesselator_addf_cube_face(tess, CUBE_FACE_Y_N, p->x - half, p->y - half, p->z - half, half * 2.0F);
+                        tesselator_addf_cube_face(tess, CUBE_FACE_Y_P, p->x - half, p->y - half, p->z - half, half * 2.0F);
+                        tesselator_addf_cube_face(tess, CUBE_FACE_Z_N, p->x - half, p->y - half, p->z - half, half * 2.0F);
+                        tesselator_addf_cube_face(tess, CUBE_FACE_Z_P, p->x - half, p->y - half, p->z - half, half * 2.0F);
+                } else {
+                        /* Camera-facing small billboard like a normal weather particle. */
+                        float dx = camera_x - p->x;
+                        float dz = camera_z - p->z;
+                        float len = sqrtf(dx * dx + dz * dz);
+                        if(len < 0.0001F) {
+                                dx = 1.0F;
+                                dz = 0.0F;
+                        } else {
+                                dx /= len;
+                                dz /= len;
+                        }
+                        float rx = -dz * half;
+                        float rz = dx * half;
+                        float coords[12] = {
+                                p->x - rx, p->y - half, p->z - rz,
+                                p->x - rx, p->y + half, p->z - rz,
+                                p->x + rx, p->y + half, p->z + rz,
+                                p->x + rx, p->y - half, p->z + rz,
+                        };
+                        tesselator_addf_simple(tess, coords);
+                        particle_stats_vertices += 4;
+                }
+                return false;
+        }
 
         // Rain (type 253) - Mineclonia-style vertical billboard textured with raindrop PNGs.
         // Mineclonia's psdef has vertical=true, meaning each particle is a quad that stays
@@ -764,6 +816,8 @@ void particle_create_wisp(unsigned int color, float x, float y, float z, float r
         }
 }
 
+static void particle_create_puddles(double now);
+
 void particle_create_rain(void) {
         static double rain_last_time = -1.0;
         double rain_now = window_time();
@@ -842,6 +896,91 @@ void particle_create_rain(void) {
                                                   .lifetime = life,
                                                   .texture_id = tex_id,
                                           });
+                particle_stats_total_created++;
+        }
+        particle_create_puddles(rain_now);
+}
+
+static void particle_create_puddles(double now) {
+        puddle_timer += 0.05F;
+        if(puddle_timer < 0.22F)
+                return;
+        puddle_timer = 0.0F;
+        if(!settings.rain)
+                return;
+        float player_x, player_z;
+        if(camera_mode == CAMERAMODE_SPECTATOR) {
+                player_x = camera_x;
+                player_z = camera_z;
+        } else {
+                if(local_player_id >= PLAYERS_MAX) return;
+                struct Player* local = &players[local_player_id];
+                if(!local || !local->connected) return;
+                player_x = local->pos.x;
+                player_z = local->pos.z;
+        }
+        int live = 0;
+        for(size_t k = 0; k < particles.count; k++) {
+                struct Particle* q = (struct Particle*)particles.buffer + k;
+                if(q->type == 246 && q->lifetime > 0.0F)
+                        live++;
+        }
+        if(live >= PARTICLE_PUDDLE_MAX)
+                return;
+        float area = settings.render_distance;
+        if(area > 38.0F) area = 38.0F;
+        if(area < 8.0F) area = 8.0F;
+        float ox = (((float)rand() / (float)RAND_MAX) * 2.0F - 1.0F) * area;
+        float oz = (((float)rand() / (float)RAND_MAX) * 2.0F - 1.0F) * area;
+        float cx = player_x + ox, cz = player_z + oz;
+        if(cx < 2.0F || cx >= map_size_x - 2.0F || cz < 2.0F || cz >= map_size_z - 2.0F)
+                return;
+        if(map_isair((int)cx, (int)WATER_LEVEL, (int)cz))
+                return;
+        int center_h = map_height_at((int)cx, (int)cz);
+        if(center_h < 0 || center_h >= map_size_y - 1)
+                return;
+        if(!map_isair((int)cx, center_h + 1, (int)cz))
+                return;
+        float cluster_scale = 1.0F + ((float)rand() / (float)RAND_MAX) * 4.0F;
+        float radius = (0.35F + ((float)rand() / (float)RAND_MAX) * 0.75F) * cluster_scale;
+        float aspect_x = 0.55F + ((float)rand() / (float)RAND_MAX) * 0.45F;
+        float aspect_z = 0.55F + ((float)rand() / (float)RAND_MAX) * 0.45F;
+        float rotation = ((float)rand() / (float)RAND_MAX) * 6.2831853F;
+        float cos_rot = cosf(rotation), sin_rot = sinf(rotation);
+        int parts = 5 + (rand() % 5);
+        parts = (int)((float)parts * cluster_scale * (0.8F + ((float)rand() / (float)RAND_MAX) * 0.4F));
+        if(parts < 3) parts = 3;
+        float life = 7.0F + ((float)rand() / (float)RAND_MAX) * 9.0F;
+        for(int i = 0; i < parts && live < PARTICLE_PUDDLE_MAX; i++) {
+                float ang = ((float)rand() / (float)RAND_MAX) * 6.2831853F;
+                float rr = sqrtf((float)rand() / (float)RAND_MAX) * radius;
+                float ex = cosf(ang) * rr * aspect_x;
+                float ez = sinf(ang) * rr * aspect_z;
+                float x = cx + ex * cos_rot - ez * sin_rot;
+                float z = cz + ex * sin_rot + ez * cos_rot;
+                if(x < 1.0F || x >= map_size_x - 1.0F || z < 1.0F || z >= map_size_z - 1.0F)
+                        continue;
+                if(map_isair((int)x, (int)WATER_LEVEL, (int)z))
+                        continue;
+                int h = map_height_at((int)x, (int)z);
+                if(h < 0 || h >= map_size_y - 1)
+                        continue;
+                if(!map_isair((int)x, h + 1, (int)z))
+                        continue;
+                float size = 0.055F + ((float)rand() / (float)RAND_MAX) * 0.075F;
+                entitysys_add(&particles,
+                        &(struct Particle) {
+                                .x = x,
+                                .y = (float)h + 1.02F + ((float)rand() / (float)RAND_MAX) * 0.04F,
+                                .z = z,
+                                .size = size,
+                                .fade = now,
+                                .lifetime = life * (0.85F + ((float)rand() / (float)RAND_MAX) * 0.25F),
+                                .color = rgba(24, 52, 100, 204),
+                                .type = 246,
+                        });
+                live++;
                 particle_stats_total_created++;
         }
 }

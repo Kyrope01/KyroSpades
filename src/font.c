@@ -302,8 +302,10 @@ static struct font_backed_data* font_find(float h) {
 	   font_render() used to re-specify these four parameters for every string
 	   (~90 strings/frame in the HUD = ~360 redundant driver calls per frame
 	   for values that never change after upload). */
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	/* Glyph bitmaps are rasterized at their exact draw height and placed on
+	   integer pixels, so nearest filtering keeps them crisp at every UI scale. */
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glBindTexture(GL_TEXTURE_2D, 0);
@@ -347,7 +349,7 @@ float font_length(float h, char* text) {
 		int idx = font_glyph_index(font, cp);
 		if(idx < 0) idx = font_glyph_index(font, '?');
 		if(idx >= 0)
-			stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x, &y, &q, 0);
+			stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x, &y, &q, 1);
 	}
 	return fmax(length, x) + h * 0.125F;
 }
@@ -468,7 +470,7 @@ static void font_render_offsets(struct font_backed_data* font, float x, float y,
 		if(idx < 0) continue;
 
 		stbtt_aligned_quad q;
-		stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x2, &y2, &q, 0);
+		stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x2, &y2, &q, 1);
 
 		for(int o = 0; o < offset_count; ++o) {
 			/* The vertex/coord buffers hold FONT_BUFFER_FLOATS components and we write 12 per glyph.

@@ -47,9 +47,9 @@
 #include "window.h"
 #include "duststorm.h"
 
-#define DUST_MOTE_MAX 1600
+#define DUST_MOTE_MAX 5000
 #define DUST_VORTEX_MAX 6
-#define DUST_VORTEX_MOTE_MAX 900
+#define DUST_VORTEX_MOTE_MAX 2500
 #define DUST_BILLBOARD_SIZE 0.105F
 
 struct dust_mote {
@@ -80,12 +80,14 @@ struct dust_vortex {
 struct vortex_mote {
 	int active;
 	int vortex;
+	int detached;
 	float angle;
 	float radius_frac;
 	float age, life;
 	float size;
 	float alpha;
 	float x, y, z;
+	float vx, vy, vz;
 	float ground_y;
 	float ground_timer;
 	int cell_x, cell_z;
@@ -205,13 +207,13 @@ static void mote_ground_update(struct dust_mote* q, float dt) {
 }
 
 static void spawn_mote(float px, float py, float pz) {
-	float area = settings.render_distance * 0.78F;
-	if(area > 38.0F)
-		area = 38.0F;
+	/* Spawn all the way to fog distance, biased heavily toward the player
+	   so nearby dust stays thick while distance still fills the view. */
+	float area = settings.render_distance;
 	if(area < 8.0F)
 		area = 8.0F;
 	float ang = dust_randf() * 6.2831853F;
-	float dist = 1.5F + sqrtf(dust_randf()) * area;
+	float dist = 1.5F + powf(dust_randf(), 1.55F) * (area - 1.5F);
 	float x = px + cosf(ang) * dist;
 	float z = pz + sinf(ang) * dist;
 	if(!dust_in_bounds(x, z))
@@ -246,7 +248,7 @@ static void spawn_mote(float px, float py, float pz) {
 			q->vz = sinf(wang) * sp + dust_rand_range(-0.35F, 0.35F);
 			q->life = dust_rand_range(2.6F, 6.2F);
 			q->size = dust_rand_range(0.035F, 0.095F);
-			q->alpha = dust_rand_range(0.32F, 0.68F);
+			q->alpha = 0.7F;
 			q->low_layer = 1;
 		} else {
 			/* Airborne dust is faster, larger and more gusty. */
@@ -256,7 +258,7 @@ static void spawn_mote(float px, float py, float pz) {
 			q->vz = sinf(wang) * sp + dust_rand_range(-2.1F, 2.1F);
 			q->life = dust_rand_range(1.4F, 4.2F);
 			q->size = dust_rand_range(0.032F, 0.145F);
-			q->alpha = dust_rand_range(0.26F, 0.66F);
+			q->alpha = 0.7F;
 			q->low_layer = 0;
 		}
 		q->age = 0.0F;
@@ -281,9 +283,7 @@ static void spawn_vortex(float px, float pz) {
 	if(active >= desired)
 		return;
 
-	float area = settings.render_distance * 0.52F;
-	if(area > 40.0F)
-		area = 40.0F;
+	float area = settings.render_distance;
 	if(area < 8.0F)
 		area = 8.0F;
 	for(int attempt = 0; attempt < 14; attempt++) {
@@ -300,6 +300,15 @@ static void spawn_vortex(float px, float pz) {
 		for(int i = 0; i < DUST_VORTEX_MAX; i++) {
 			struct dust_vortex* v = &vortexes[i];
 			if(v->active)
+				continue;
+			int referenced = 0;
+			for(int j = 0; j < DUST_VORTEX_MOTE_MAX; j++) {
+				if(vortex_motes[j].active && vortex_motes[j].vortex == i) {
+					referenced = 1;
+					break;
+				}
+			}
+			if(referenced)
 				continue;
 			float wang = dust_wind_angle();
 			float wstr = dust_wind_strength();
@@ -336,12 +345,14 @@ static void spawn_vortex_mote(void) {
 			continue;
 		q->active = 1;
 		q->vortex = vi;
+		q->detached = 0;
+		q->vx = q->vy = q->vz = 0.0F;
 		q->angle = dust_randf() * 6.2831853F;
 		q->radius_frac = dust_rand_range(0.40F, 1.12F);
 		q->age = 0.0F;
 		q->life = dust_rand_range(1.2F, 2.7F);
 		q->size = dust_rand_range(0.045F, 0.16F);
-		q->alpha = dust_rand_range(0.34F, 0.72F);
+		q->alpha = 0.7F;
 		q->color = dust_palette_color();
 		q->ground_y = vortexes[vi].base_y;
 		q->ground_timer = 0.0F;
@@ -411,7 +422,7 @@ void duststorm_update(float dt) {
 		tesselator_create(&dust_cube_tess, VERTEX_FLOAT, 0, 0);
 		dust_tess_ready = 1;
 		dust_rng ^= (uint32_t)(window_time() * 1000000.0) | 1u;
-		vortex_spawn_timer = dust_rand_range(1.5F, 4.0F);
+		vortex_spawn_timer = dust_rand_range(0.75F, 2.0F);
 	}
 
 	float px, py, pz;
@@ -441,8 +452,8 @@ void duststorm_update(float dt) {
 		/* Dense dust: ~260 new motes per second, capped per update so a
 		   long frame does not dump a huge burst at once. */
 		int emits = 0;
-		while(mote_emit_timer >= 0.0038F && emits < 14) {
-			mote_emit_timer -= 0.0038F;
+		while(mote_emit_timer >= 0.0011F && emits < 40) {
+			mote_emit_timer -= 0.0011F;
 			spawn_mote(px, py, pz);
 			emits++;
 		}
@@ -452,12 +463,12 @@ void duststorm_update(float dt) {
 		vortex_spawn_timer -= dt;
 		if(vortex_spawn_timer <= 0.0F) {
 			spawn_vortex(px, pz);
-			vortex_spawn_timer = dust_rand_range(4.0F, 9.0F);
+			vortex_spawn_timer = dust_rand_range(2.0F, 4.5F);
 		}
 		vortex_emit_timer += dt;
 		int vemits = 0;
-		while(vortex_emit_timer >= 0.0055F && vemits < 12) {
-			vortex_emit_timer -= 0.0055F;
+		while(vortex_emit_timer >= 0.0022F && vemits < 28) {
+			vortex_emit_timer -= 0.0022F;
 			spawn_vortex_mote();
 			vemits++;
 		}
@@ -507,6 +518,17 @@ void duststorm_update(float dt) {
 			continue;
 		v->age += dt;
 		if(v->age >= v->life || !dust_in_bounds(v->x, v->z)) {
+			/* Give surviving funnel particles a short lingering fade while
+			   they keep spiralling instead of popping out of existence. */
+			for(int j = 0; j < DUST_VORTEX_MOTE_MAX; j++) {
+				struct vortex_mote* q = &vortex_motes[j];
+				if(q->active && q->vortex == i && q->age < q->life) {
+					float rem = q->life - q->age;
+					float cap = dust_rand_range(1.2F, 2.2F);
+					if(rem > cap)
+						q->life = q->age + cap;
+				}
+			}
 			v->active = 0;
 			continue;
 		}
@@ -533,7 +555,7 @@ void duststorm_update(float dt) {
 		struct vortex_mote* q = &vortex_motes[i];
 		if(!q->active)
 			continue;
-		if(q->vortex < 0 || q->vortex >= DUST_VORTEX_MAX || !vortexes[q->vortex].active) {
+		if(q->vortex < 0 || q->vortex >= DUST_VORTEX_MAX) {
 			q->active = 0;
 			continue;
 		}
@@ -630,10 +652,7 @@ void duststorm_render(void) {
 		float dx = q->x - camera_x, dz = q->z - camera_z;
 		if(dx * dx + dz * dz > max_dist_sq)
 			continue;
-		float u = q->age / q->life;
-		float alpha = q->alpha * fminf(1.0F, q->age * 5.0F) * (1.0F - u);
-		if(alpha <= 0.008F)
-			continue;
+		float alpha = 0.7F;
 		if(settings.rain_snow_3d)
 			add_dust_cube(&dust_cube_tess, q->x, q->y, q->z,
 			              q->size * 1.15F, q->color, alpha);
@@ -648,17 +667,14 @@ void duststorm_render(void) {
 			continue;
 		if(q->vortex < 0 || q->vortex >= DUST_VORTEX_MAX)
 			continue;
-		struct dust_vortex* v = &vortexes[q->vortex];
-		if(!v->active)
-			continue;
 		float dx = q->x - camera_x, dz = q->z - camera_z;
 		if(dx * dx + dz * dz > max_dist_sq)
 			continue;
-		float u = q->age / q->life;
-		float vfade = fminf(1.0F, (v->life - v->age) / 1.4F)
-			* fminf(1.0F, v->age / 0.7F);
-		float alpha = q->alpha * fminf(1.0F, q->age * 6.0F) * (1.0F - u * u) * vfade;
-		if(alpha <= 0.008F)
+		float remain = q->life - q->age;
+		float fade_len = fmaxf(0.55F, q->life * 0.5F);
+		float fade = fminf(1.0F, remain / fade_len) * fminf(1.0F, q->age / 0.18F);
+		float alpha = 0.7F * fmaxf(0.0F, fminf(1.0F, fade));
+		if(alpha <= 0.01F)
 			continue;
 		if(settings.rain_snow_3d)
 			add_dust_cube(&dust_cube_tess, q->x, q->y, q->z,

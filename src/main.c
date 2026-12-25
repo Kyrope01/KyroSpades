@@ -90,6 +90,9 @@
 #include "main.h"
 
 int fps = 0;
+static int weather_rain_sound_active = 0;
+static int weather_snow_sound_active = 0;
+static int weather_dust_sound_active = 0;
 
 float dt_float = 0.0F;
 
@@ -501,6 +504,7 @@ void drawScene() {
         particle_render();
         duststorm_render();
         snowstorm_render();
+        lightning_render_3d();
         tracer_render();
         grenade_render();
         map_damaged_voxels_render();
@@ -2983,16 +2987,31 @@ int main(int argc, char** argv) {
                         duststorm_update(step);
                         snowstorm_update(step);
 
-                        static int rain_sound_active = 0;
-                        if(settings.rain && !rain_sound_active) {
+                        if(settings.rain && !weather_rain_sound_active) {
                                 sound_rain_start();
-                                rain_sound_active = 1;
-                        } else if(!settings.rain && rain_sound_active) {
+                                weather_rain_sound_active = 1;
+                        } else if(!settings.rain && weather_rain_sound_active) {
                                 sound_rain_stop();
-                                rain_sound_active = 0;
+                                weather_rain_sound_active = 0;
                         }
                         // Advance rain sound fade (Mineclonia-style -0.5/s fade-out when stopping).
                         sound_rain_update(step);
+                        if(settings.snow_storm && !weather_snow_sound_active) {
+                                sound_snow_start();
+                                weather_snow_sound_active = 1;
+                        } else if(!settings.snow_storm && weather_snow_sound_active) {
+                                sound_snow_stop();
+                                weather_snow_sound_active = 0;
+                        }
+                        sound_snow_update(step);
+                        if(settings.dust_storm && !weather_dust_sound_active) {
+                                sound_dust_start();
+                                weather_dust_sound_active = 1;
+                        } else if(!settings.dust_storm && weather_dust_sound_active) {
+                                sound_dust_stop();
+                                weather_dust_sound_active = 0;
+                        }
+                        sound_dust_update(step);
                         map_collapsing_update(step);
                         catchup_count++;
                 }
@@ -3014,6 +3033,13 @@ int main(int argc, char** argv) {
                         prof_stage_end(PROF_PHYSICS);
                 } else {
                         physics_tick_alpha = 1.0F;
+                        /* Leaving the world must silence weather loops and lightning. */
+                        if(weather_rain_sound_active) { sound_rain_stop(); weather_rain_sound_active = 0; }
+                        if(weather_snow_sound_active) { sound_snow_stop(); weather_snow_sound_active = 0; }
+                        if(weather_dust_sound_active) { sound_dust_stop(); weather_dust_sound_active = 0; }
+                        sound_rain_update(dt_float);
+                        sound_snow_update(dt_float);
+                        sound_dust_update(dt_float);
                 }
 
                 /* Pending jump builds must be checked even after a short click
@@ -3024,6 +3050,8 @@ int main(int argc, char** argv) {
                 /* Damage-feedback vignette fades out every frame, including
                    while a menu is open over the world. */
                 damagefx_update(dt_float);
+                if(hud_active->render_world || network_connected)
+                        lightning_update(dt_float);
                  display();
 
                  /* F9: toggle the CPU frame profiler overlay. Lets a settings

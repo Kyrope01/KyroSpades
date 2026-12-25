@@ -8,7 +8,7 @@ import zipfile
 root = Path(__file__).resolve().parents[1]
 base = root / 'resources.override'
 name = 'Kar-98K'
-data = (base / 'kv6' / f'semi({name}).kv6').read_bytes()
+data = (base / 'kv6' / 'weapons' / f'semi({name}).kv6').read_bytes()
 magic, xs, ys, zs, xp, yp, zp, n = struct.unpack_from('<4sIIIfffI', data)
 assert (magic, xs, ys, zs, xp, yp, zp) == (b'Kvxl', 27, 144, 48, 12., 78.75, 29.25)
 assert 3000 < n < 15000
@@ -90,14 +90,14 @@ assert rows[400][470 * 4 + 3] == 0 and rows[400][554 * 4 + 3] == 0
 assert all(rows[y][x * 4 + 3] == 0 for y in range(420,453)
            for x in list(range(450,467)) + list(range(558,575)))
 assert rows[600][350 * 4 + 3] == 255 and rows[600][674 * 4 + 3] == 0  # bolt on left
-with wave.open(str(base / 'wav' / f'semishoot({name}).wav')) as wav:
+with wave.open(str(base / 'wav' / 'weapons' / f'semishoot({name}).wav')) as wav:
     assert wav.getnchannels() in (1, 2)
     assert wav.getsampwidth() == 2 and wav.getframerate() >= 22050
     assert wav.getnframes() > wav.getframerate() // 4
 with zipfile.ZipFile(root / 'bsresources.zip') as archive:
-    assert data != archive.read('kv6/semi(Kar-98K).kv6')
-    assert (base / 'wav' / f'semishoot({name}).wav').read_bytes() != archive.read('wav/semishoot(Kar-98K).wav')
+    assert data != archive.read('kv6/weapons/semi(Kar-98K).kv6')
+    assert (base / 'wav' / 'weapons' / f'semishoot({name}).wav').read_bytes() != archive.read('wav/weapons/semishoot(Kar-98K).wav')
 skins = (root / 'src/skins.c').read_text()
 assert '"semi", 0.05F' in skins
-assert 'kv6/%s(%s).kv6' in skins
+assert '%s/%s(%s).kv6' in skins
 print('Kar-98K asset structure and skin integration checks passed')
