@@ -2930,6 +2930,9 @@ int main(int argc, char** argv) {
                         players[local_player_id].input.buttons.packed = 0;
                         button_map[0] = button_map[1] = button_map[2] = 0;
                 }
+                bool weather_world_ready = !network_map_transfer
+                        && !daytime_weather_awaiting_sky()
+                        && (hud_active->render_world || network_connected);
                 if(hud_active->render_world || network_connected) {
                         prof_stage_begin(PROF_PHYSICS);
 
@@ -2987,27 +2990,27 @@ int main(int argc, char** argv) {
                         duststorm_update(step);
                         snowstorm_update(step);
 
-                        if(settings.rain && !weather_rain_sound_active) {
+                        if(weather_world_ready && settings.rain && !weather_rain_sound_active) {
                                 sound_rain_start();
                                 weather_rain_sound_active = 1;
-                        } else if(!settings.rain && weather_rain_sound_active) {
+                        } else if((!weather_world_ready || !settings.rain) && weather_rain_sound_active) {
                                 sound_rain_stop();
                                 weather_rain_sound_active = 0;
                         }
                         // Advance rain sound fade (Mineclonia-style -0.5/s fade-out when stopping).
                         sound_rain_update(step);
-                        if(settings.snow_storm && !weather_snow_sound_active) {
+                        if(weather_world_ready && settings.snow_storm && !weather_snow_sound_active) {
                                 sound_snow_start();
                                 weather_snow_sound_active = 1;
-                        } else if(!settings.snow_storm && weather_snow_sound_active) {
+                        } else if((!weather_world_ready || !settings.snow_storm) && weather_snow_sound_active) {
                                 sound_snow_stop();
                                 weather_snow_sound_active = 0;
                         }
                         sound_snow_update(step);
-                        if(settings.dust_storm && !weather_dust_sound_active) {
+                        if(weather_world_ready && settings.dust_storm && !weather_dust_sound_active) {
                                 sound_dust_start();
                                 weather_dust_sound_active = 1;
-                        } else if(!settings.dust_storm && weather_dust_sound_active) {
+                        } else if((!weather_world_ready || !settings.dust_storm) && weather_dust_sound_active) {
                                 sound_dust_stop();
                                 weather_dust_sound_active = 0;
                         }
@@ -3050,7 +3053,7 @@ int main(int argc, char** argv) {
                 /* Damage-feedback vignette fades out every frame, including
                    while a menu is open over the world. */
                 damagefx_update(dt_float);
-                if(hud_active->render_world || network_connected)
+                if(weather_world_ready)
                         lightning_update(dt_float);
                  display();
 

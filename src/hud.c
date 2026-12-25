@@ -2981,6 +2981,9 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
         }
 
         if(network_map_transfer || daytime_weather_awaiting_sky()) {
+                /* The loading screen is a fixed composition; it must ignore
+                   the in-game HUD scale or its splash drifts off-screen. */
+                float loading_scalef = settings.window_height / 600.0F;
                 /* REMARK - THE LOADING SCREEN'S BACKDROP (read before
                    changing it):
                    The wallpaper is drawn HERE, first and ALWAYS, so the
@@ -3007,12 +3010,12 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                 float p = (compressed_chunk_data_estimate > 0) ?
                         ((float)compressed_chunk_data_offset / (float)compressed_chunk_data_estimate) :
                         0.0F;
-                float bar_height = fmaxf(8.0F, roundf(8.0F * scalef));
+                float bar_height = fmaxf(8.0F, roundf(8.0F * loading_scalef));
 
                 glColor3ub(255, 255, 255);
                 texture_draw(&texture_splash,
                         (settings.window_width - settings.window_height * 4.0F / 3.0F * 0.7F) * 0.5F,
-                         530 * scalef,
+                         530 * loading_scalef,
                          settings.window_height * 4.0F / 3.0F * 0.7F,
                          settings.window_height * 0.7F);
 
