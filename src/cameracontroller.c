@@ -121,33 +121,68 @@ void cameracontroller_death_init(int player, float x, float y, float z) {
 }
 
 void cameracontroller_death(float dt) {
-	AABB box = {0};
-	aabb_set_size(&box, camera_size, camera_height, camera_size);
-	aabb_set_center(&box, camera_x + cameracontroller_death_velocity_x * dt,
-					camera_y + (cameracontroller_death_velocity_y - dt * 32.0F) * dt,
-					camera_z + cameracontroller_death_velocity_z * dt);
+        if(dt <= 0.0F)
+                return;
+        /* Death cam runs at a bounded step so a low-FPS frame cannot tunnel
+           through thin terrain. */
+        if(dt > 1.0F / 30.0F)
+                dt = 1.0F / 30.0F;
 
-	if(!aabb_intersection_terrain(&box, 0)) {
-		cameracontroller_death_velocity_y -= dt * 32.0F;
-		camera_x += cameracontroller_death_velocity_x * dt;
-		camera_y += cameracontroller_death_velocity_y * dt;
-		camera_z += cameracontroller_death_velocity_z * dt;
-	} else {
-		cameracontroller_death_velocity_x *= 0.5F;
-		cameracontroller_death_velocity_y *= -0.5F;
-		cameracontroller_death_velocity_z *= 0.5F;
+        AABB box = {0};
+        aabb_set_size(&box, camera_size, camera_height, camera_size);
 
-		if(len3D(cameracontroller_death_velocity_x, cameracontroller_death_velocity_y,
-				 cameracontroller_death_velocity_z)
-		   < 0.05F) {
-			camera_mode = CAMERAMODE_BODYVIEW;
-		}
-	}
-	camera_vx = cameracontroller_death_velocity_x;
-	camera_vy = cameracontroller_death_velocity_y;
-	camera_vz = cameracontroller_death_velocity_z;
+        float vx = cameracontroller_death_velocity_x;
+        float vy = cameracontroller_death_velocity_y - dt * 32.0F;
+        float vz = cameracontroller_death_velocity_z;
+
+        /* Vertical axis: stop on block tops and minimal floor at y=0. */
+        float ny = camera_y + vy * dt;
+        if(ny < camera_height * 0.5F) {
+                ny = camera_height * 0.5F;
+                vy = -vy * 0.5F;
+        } else {
+                aabb_set_center(&box, camera_x, ny, camera_z);
+                if(aabb_intersection_terrain(&box, 0)) {
+                        vy = -vy * 0.5F;
+                } else {
+                        camera_y = ny;
+                }
+        }
+
+        /* Horizontal axes are checked separately so sliding along a wall
+           does not kill the whole motion or let the camera escape the map. */
+        float nx = camera_x + vx * dt;
+        if(nx < 1.0F || nx > (float)map_size_x - 1.0F) {
+                vx = -vx * 0.5F;
+        } else {
+                aabb_set_center(&box, nx, camera_y, camera_z);
+                if(aabb_intersection_terrain(&box, 0))
+                        vx = -vx * 0.5F;
+                else
+                        camera_x = nx;
+        }
+        float nz = camera_z + vz * dt;
+        if(nz < 1.0F || nz > (float)map_size_z - 1.0F) {
+                vz = -vz * 0.5F;
+        } else {
+                aabb_set_center(&box, camera_x, camera_y, nz);
+                if(aabb_intersection_terrain(&box, 0))
+                        vz = -vz * 0.5F;
+                else
+                        camera_z = nz;
+        }
+
+        cameracontroller_death_velocity_x = vx;
+        cameracontroller_death_velocity_y = vy;
+        cameracontroller_death_velocity_z = vz;
+
+        if(len3D(vx, vy, vz) < 0.05F)
+                camera_mode = CAMERAMODE_BODYVIEW;
+
+        camera_vx = cameracontroller_death_velocity_x;
+        camera_vy = cameracontroller_death_velocity_y;
+        camera_vz = cameracontroller_death_velocity_z;
 }
-
 void cameracontroller_death_render() {
 	if(local_player_id >= 0 && local_player_id < PLAYERS_MAX) {
 		matrix_lookAt(matrix_view, camera_x, camera_y, camera_z, camera_x + players[local_player_id].orientation.x,

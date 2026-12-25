@@ -26,6 +26,7 @@ float camera_x,camera_y,camera_z,camera_vx,camera_vy,camera_vz,camera_rot_x,came
 float cam_shake_value,cam_bob_strength,crouch_cam_offset,gunlag_vel_smooth;
 float cameracontroller_death_velocity_x,cameracontroller_death_velocity_y,cameracontroller_death_velocity_z;
 int snaps,uncrouch_ok=1;
+int map_size_x=512,map_size_y=64,map_size_z=512;
 void player_prev_snap(int n){(void)n;snaps++;}
 int player_uncrouch(struct Player*p){if(!uncrouch_ok)return 0;if(!p->physics.airborne){p->pos.y+=.9f;p->physics.eye.y+=.9f;}return 1;}
 int player_can_spectate(const struct Player*p){return p==&players[0];}
