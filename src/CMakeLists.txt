@@ -16,6 +16,16 @@ FetchContent_MakeAvailable(cglm)
 add_library(vxl STATIC ${KyroSpades_SOURCE_DIR}/deps/libvxl/libvxl.c)
 target_include_directories(vxl PUBLIC ${KyroSpades_SOURCE_DIR}/deps/libvxl)
 
+# The ngmap decoder (deps/ngmap/README.md), C++ behind a C header
+enable_language(CXX)
+add_library(ngmap STATIC
+        ${KyroSpades_SOURCE_DIR}/deps/ngmap/ngmap.cpp
+        ${KyroSpades_SOURCE_DIR}/deps/ngmap/vxl.cpp
+        ${KyroSpades_SOURCE_DIR}/deps/ngmap/zstd/zstddeclib.c)
+target_include_directories(ngmap PUBLIC ${KyroSpades_SOURCE_DIR}/deps/ngmap)
+target_compile_definitions(ngmap PRIVATE NGMAP_NO_ENCODER NGMAP_NO_ZLIB)
+set_target_properties(ngmap PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+
 # SDL2: prefer a system install (brew, MacPorts, etc.) to avoid a full source
 # build. Fall back to FetchContent only when nothing is found.
 if(ENABLE_SDL)
@@ -556,7 +566,7 @@ if(WIN32)
         target_compile_definitions(${KS_TARGET} PRIVATE LIBDEFLATE_STATIC)
 endif()
 
-target_link_libraries(${KS_TARGET} ${CMAKE_THREAD_LIBS_INIT} ${OPENGL_LIBRARIES} enet::enet deflate::deflate m cglm vxl)
+target_link_libraries(${KS_TARGET} ${CMAKE_THREAD_LIBS_INIT} ${OPENGL_LIBRARIES} enet::enet deflate::deflate m cglm vxl ngmap)
 target_include_directories(${KS_TARGET} PRIVATE ${OPENAL_INCLUDE_DIR} ${OPENAL_INCLUDE_DIRS} ${OPENGL_INCLUDE_DIR} ${OPENGL_EGL_INCLUDE_DIRS})
 
 # ── Singleplayer and friends by code (desktop) ────────────────────────────────

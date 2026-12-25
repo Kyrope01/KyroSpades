@@ -24,6 +24,7 @@ stub = r'''
 #define EXT_256PLAYERS 192
 #define EXT_MESSAGES 193
 #define EXT_KICKREASON 194
+#define EXT_NGMAP 195
 #define EXT_PLAYER_OUTFIT 0x35
 #define EXT_DAMAGE_MARKERS 0x20
 #define PIE_MENU_EXT_ID 0x31
@@ -109,6 +110,11 @@ int main(void) {
     assert(reply.entries[4].id==TEAMPLAY_EXTENSION_ID);
     assert(reply.entries[5].id==FLASHLIGHT_EXT_ID);
     assert(reply.entries[6].id==EXT_PLAYER_OUTFIT);
+    /* NGMap: in the reply only when offered. */
+    pkt.length=1;pkt.entries[0]=(struct PacketExtInfoEntry){EXT_NGMAP,1};
+    read_PacketExtInfo(&pkt,3);
+    assert(reply.length==5 && sent_len==11);
+    assert(reply.entries[4].id==EXT_NGMAP && reply.entries[4].version==1);
     /* Pie Menu v1: offered, answered with the v1 this client implements. */
     pkt.length=1;pkt.entries[0]=(struct PacketExtInfoEntry){PIE_MENU_EXT_ID,1};
     read_PacketExtInfo(&pkt,3);
