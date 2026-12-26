@@ -104,6 +104,31 @@ static const struct flash_profile profiles[3] = {
 	},
 };
 
+/* Grenade explosion: a much larger, slower, hotter version of the muzzle
+   burst, always paired with a thick smoke cloud. */
+static const struct flash_profile explosion_profile = {
+	.duration = 0.30F, .smoke_duration = 1.9F, .core = 1.25F,
+	.long_arm = 1.5F, .spread = 0.55F, .fire_life = 0.34F,
+	.fire_puffs = 64, .core_puffs = 14, .halo_puffs = 10,
+	.smoke_puffs = 18, .smoke_size = 1.45F,
+	.core_color = rgba(255, 255, 240, 255),
+	.hot_color = rgba(255, 226, 140, 255),
+	.mid_color = rgba(255, 146, 38, 235),
+	.edge_color = rgba(255, 58, 6, 0),
+	.smoke_color = rgba(150, 142, 130, 185),
+};
+
+#define EXPLOSION_OWNER (-2)
+#define EXPLOSION_SMOKE_MAX 16
+
+struct explosion_smoke {
+	double birth;
+	float x, y, z;
+	unsigned int seed;
+};
+static struct explosion_smoke explosion_smokes[EXPLOSION_SMOKE_MAX];
+static int explosion_smoke_cursor;
+
 enum { PART_FIRE, PART_CORE, PART_HALO };
 
 struct muzzle_particle {
@@ -423,6 +448,237 @@ static int render_particles(int owner, double now) {
 		drew++;
 	}
 	return drew;
+}
+
+static void ensure_tesselators(void) {
+	if(!tess_ready) {
+		tesselator_create(&cube_tess, VERTEX_FLOAT, 0, 0);
+		tesselator_create(&smoke_tess, VERTEX_FLOAT, 0, 1);
+		tess_ready = 1;
+	}
+}
+
+void muzzleflash_explosion(float x, float y, float z) {
+	const struct flash_profile* prof = &explosion_profile;
+	double now = window_time();
+	unsigned int seed = flash_hash((unsigned int)(now * 1000000.0)
+		^ (unsigned int)((int)(x * 131.0F) * 73856093)
+		^ (unsigned int)((int)(z * 131.0F) * 19349663));
+	float center[3] = {x, y, z};
+
+	/* Halo: large warm glow puffs. */
+	for(int i = 0; i < prof->halo_puffs; i++) {
+		struct muzzle_particle* q = next_particle();
+		q->owner = EXPLOSION_OWNER; q->kind = PART_HALO; q->birth = now;
+		float theta = flash_rand(&seed) * 6.2831853F;
+		float cz = flash_rand(&seed) * 2.0F - 1.0F;
+		float sz = sqrtf(fmaxf(0.0F, 1.0F - cz * cz));
+		float dx = cosf(theta) * sz, dy = cz, dz = sinf(theta) * sz;
+		float sp = prof->core * (0.45F + flash_rand(&seed) * 1.1F);
+		q->ox = x; q->oy = y; q->oz = z;
+		q->vx = dx * sp * 2.0F; q->vy = dy * sp * 2.0F; q->vz = dz * sp * 2.0F;
+		q->size0 = prof->core * (0.70F + flash_rand(&seed) * 0.45F);
+		q->size1 = prof->core * (2.0F + flash_rand(&seed) * 1.1F);
+		q->drag = 3.5F + flash_rand(&seed) * 2.5F;
+		q->stretch = 1.0F;
+		q->life = prof->duration * (1.3F + flash_rand(&seed) * 0.8F);
+		q->alpha = 0.16F + flash_rand(&seed) * 0.16F;
+		q->c0 = prof->mid_color; q->c1 = prof->edge_color;
+	}
+
+	/* Fire body: spheres of soft flame cubes. */
+	int fire_count = prof->fire_puffs + (int)(flash_rand(&seed) * 16.0F) - 7;
+	if(fire_count < 20) fire_count = 20;
+	for(int i = 0; i < fire_count; i++) {
+		struct muzzle_particle* q = next_particle();
+		q->owner = EXPLOSION_OWNER; q->kind = PART_FIRE; q->birth = now;
+		float theta = flash_rand(&seed) * 6.2831853F;
+		float cz = flash_rand(&seed) * 2.0F - 1.0F;
+		float sz = sqrtf(fmaxf(0.0F, 1.0F - cz * cz));
+		float dx = cosf(theta) * sz, dy = cz, dz = sinf(theta) * sz;
+		float speed = (2.4F + flash_rand(&seed) * 7.5F)
+			* (0.65F + prof->long_arm * 0.75F);
+		q->ox = x + dx * prof->core * 0.12F;
+		q->oy = y + dy * prof->core * 0.12F;
+		q->oz = z + dz * prof->core * 0.12F;
+		q->vx = dx * speed * 2.0F;
+		q->vy = dy * speed * 2.0F + 0.9F;
+		q->vz = dz * speed * 2.0F;
+		q->drag = 4.2F + flash_rand(&seed) * 5.0F;
+		q->gravity = 0.0F;
+		q->size0 = prof->core * (0.09F + flash_rand(&seed) * 0.10F);
+		q->size1 = prof->core * (0.65F + flash_rand(&seed) * 1.15F);
+		q->stretch = 1.15F + flash_rand(&seed) * 2.0F;
+		q->life = fminf(prof->smoke_duration * 0.92F,
+		                prof->fire_life * (0.50F + flash_rand(&seed) * 0.90F));
+		q->alpha = 0.34F + flash_rand(&seed) * 0.34F;
+		float pick = flash_rand(&seed);
+		if(pick < 0.36F) { q->c0 = prof->core_color; q->c1 = prof->hot_color; }
+		else if(pick < 0.58F) { q->c0 = prof->hot_color; q->c1 = prof->mid_color; }
+		else { q->c0 = prof->mid_color; q->c1 = prof->edge_color; }
+	}
+
+	/* Hot core flashes right at the blast centre. */
+	for(int i = 0; i < prof->core_puffs; i++) {
+		struct muzzle_particle* q = next_particle();
+		q->owner = EXPLOSION_OWNER; q->kind = PART_CORE; q->birth = now;
+		float theta = flash_rand(&seed) * 6.2831853F;
+		float cz = flash_rand(&seed) * 2.0F - 1.0F;
+		float sz = sqrtf(fmaxf(0.0F, 1.0F - cz * cz));
+		float dx = cosf(theta) * sz, dy = cz, dz = sinf(theta) * sz;
+		float sp = prof->core * (0.5F + flash_rand(&seed) * 1.4F);
+		q->ox = x + dx * prof->core * 0.15F;
+		q->oy = y + dy * prof->core * 0.15F;
+		q->oz = z + dz * prof->core * 0.15F;
+		q->vx = dx * sp * 2.0F; q->vy = dy * sp * 2.0F; q->vz = dz * sp * 2.0F;
+		q->drag = 8.0F;
+		q->gravity = 0.0F;
+		q->size0 = prof->core * (0.28F + flash_rand(&seed) * 0.24F);
+		q->size1 = prof->core * (0.90F + flash_rand(&seed) * 0.65F);
+		q->stretch = 1.0F + flash_rand(&seed) * 0.4F;
+		q->life = prof->duration * (0.40F + flash_rand(&seed) * 0.35F);
+		q->alpha = 0.78F + flash_rand(&seed) * 0.22F;
+		q->c0 = prof->core_color; q->c1 = prof->hot_color;
+	}
+
+	/* Remember this blast for the smoke pass. */
+	struct explosion_smoke* es = &explosion_smokes[explosion_smoke_cursor];
+	explosion_smoke_cursor = (explosion_smoke_cursor + 1) % EXPLOSION_SMOKE_MAX;
+	es->birth = now;
+	es->x = x; es->y = y; es->z = z;
+	es->seed = seed ^ 0x51ED270Bu;
+}
+
+static void draw_world_particles(int drew_particles, int draw_smoke) {
+	if(drew_particles == 0 && !draw_smoke)
+		return;
+	GLboolean blend_was = glIsEnabled(GL_BLEND);
+	GLboolean cull_was = glIsEnabled(GL_CULL_FACE);
+	GLboolean depth_was = glIsEnabled(GL_DEPTH_TEST);
+	GLboolean depth_mask_was = GL_TRUE;
+	glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask_was);
+	GLint blend_src = GL_SRC_ALPHA, blend_dst = GL_ONE_MINUS_SRC_ALPHA;
+	GLint blend_src_a = GL_SRC_ALPHA, blend_dst_a = GL_ONE_MINUS_SRC_ALPHA;
+	glGetIntegerv(GL_BLEND_SRC_RGB, &blend_src);
+	glGetIntegerv(GL_BLEND_DST_RGB, &blend_dst);
+	glGetIntegerv(GL_BLEND_SRC_ALPHA, &blend_src_a);
+	glGetIntegerv(GL_BLEND_DST_ALPHA, &blend_dst_a);
+
+#ifdef GLX_PROGRAMMABLE
+	GLint previous_program = (GLint)glx_current_program();
+	glx_use_default_shader();
+#endif
+	matrix_push(matrix_model);
+	matrix_identity(matrix_model);
+	matrix_upload();
+	glEnable(GL_BLEND);
+	glEnable(GL_DEPTH_TEST);
+	glDisable(GL_CULL_FACE);
+	glDepthMask(GL_FALSE);
+
+	if(drew_particles > 0) {
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+		glEnable(GL_CULL_FACE);
+#ifndef OPENGL_CORE
+#if !defined(OPENGL_ES)
+		glDisable(GL_TEXTURE_2D);
+#endif
+#endif
+#ifdef GLX_PROGRAMMABLE
+		glx_set_team_color(1.0F, 1.0F, 1.0F);
+#endif
+		if(cube_tess.quad_count > 0)
+			tesselator_draw(&cube_tess, 1);
+		glDisable(GL_CULL_FACE);
+	}
+
+	if(draw_smoke && smoke_tess.quad_count > 0) {
+		glDisable(GL_CULL_FACE);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, flash_glow.texture_id);
+#if !defined(OPENGL_CORE) && !defined(OPENGL_ES)
+		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		glEnable(GL_TEXTURE_2D);
+#endif
+#ifdef GLX_PROGRAMMABLE
+		glx_set_team_color(1.0F, 1.0F, 1.0F);
+#endif
+		tesselator_draw(&smoke_tess, 1);
+		glBindTexture(GL_TEXTURE_2D, 0);
+#if !defined(OPENGL_CORE) && !defined(OPENGL_ES)
+		glDisable(GL_TEXTURE_2D);
+#endif
+	}
+
+	glBlendFuncSeparate((GLenum)blend_src, (GLenum)blend_dst, (GLenum)blend_src_a, (GLenum)blend_dst_a);
+	if(!blend_was)
+		glDisable(GL_BLEND);
+	if(cull_was)
+		glEnable(GL_CULL_FACE);
+	if(!depth_was)
+		glDisable(GL_DEPTH_TEST);
+	glDepthMask(depth_mask_was);
+	matrix_pop(matrix_model);
+#ifdef GLX_PROGRAMMABLE
+	if(previous_program)
+		glx_use_program((GLuint)previous_program);
+#endif
+	matrix_upload();
+}
+
+void muzzleflash_explosion_render(void) {
+	double now = window_time();
+	ensure_tesselators();
+	ensure_glow_texture();
+	if(!flash_glow_ready)
+		return;
+
+	tesselator_clear(&cube_tess);
+	int drew_particles = render_particles(EXPLOSION_OWNER, now);
+
+	const struct flash_profile* prof = &explosion_profile;
+	float right[3] = {matrix_view[0][0], matrix_view[1][0], matrix_view[2][0]};
+	float up[3] = {matrix_view[0][1], matrix_view[1][1], matrix_view[2][1]};
+	float rl = sqrtf(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+	float ul = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+	if(rl < 0.0001F || ul < 0.0001F)
+		rl = ul = 1.0F;
+	right[0] /= rl; right[1] /= rl; right[2] /= rl;
+	up[0] /= ul; up[1] /= ul; up[2] /= ul;
+
+	int draw_smoke = 0;
+	tesselator_clear(&smoke_tess);
+	for(int i = 0; i < EXPLOSION_SMOKE_MAX; i++) {
+		struct explosion_smoke* es = &explosion_smokes[i];
+		if(es->birth <= 0.0)
+			continue;
+		float age = (float)(now - es->birth);
+		if(age < 0.0F || age >= prof->smoke_duration)
+			continue;
+		float us = age / prof->smoke_duration;
+		float fade = (1.0F - us);
+		fade *= fade;
+		unsigned int sseed = es->seed;
+		float center[3] = {es->x, es->y, es->z};
+		for(int k = 0; k < prof->smoke_puffs; k++) {
+			float a = flash_rand(&sseed) * 6.2831853F;
+			float sp = prof->smoke_size * (0.8F + flash_rand(&sseed) * 1.9F);
+			float travel = age * (0.6F + flash_rand(&sseed) * 0.5F);
+			float ox = cosf(a) * sp * travel;
+			float oy = sinf(a) * sp * travel * 0.5F + age * 0.55F;
+			float size = prof->smoke_size * (0.75F + flash_rand(&sseed) * 1.25F)
+				* (0.55F + us * 1.35F);
+			float a_smoke = fade * (0.34F + flash_rand(&sseed) * 0.40F);
+			add_soft_quad_to(&smoke_tess, center, right, up, ox, oy, size, size,
+			                 flash_rand(&sseed) * 6.2831853F, prof->smoke_color, a_smoke);
+		}
+		draw_smoke = 1;
+	}
+	/* Explosion smoke billboards are camera-facing quads built with the
+	   camera axes, but the smoke must stay in 3D; the helper offsets in the
+	   billboard plane. The puff cloud still expands around the blast point. */
+	draw_world_particles(drew_particles, draw_smoke && smoke_tess.quad_count > 0);
 }
 
 void muzzleflash_render(const struct Player* p, int id, const struct kv6_t* model) {

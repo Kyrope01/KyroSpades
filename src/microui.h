@@ -359,6 +359,10 @@ int mu_textbox_raw(mu_Context *ctx, char *buf, int bufsz, mu_Id id, mu_Rect r, i
 int mu_textbox_active(mu_Context *ctx);
 int mu_textbox_ex(mu_Context *ctx, char *buf, int bufsz, int opt);
 int mu_slider_ex(mu_Context *ctx, mu_Real *value, mu_Real low, mu_Real high, mu_Real step, const char *fmt, int opt);
+/* Slider over the real value in [low, high] that snaps to the listed values
+   while dragging, but lets right-click text entry edit the real value. */
+int mu_slider_snap_ex(mu_Context *ctx, mu_Real *value, mu_Real low, mu_Real high,
+  const mu_Real *snaps, int snap_count, const char *fmt, int opt);
 int mu_number_ex(mu_Context *ctx, mu_Real *value, mu_Real step, const char *fmt, int opt);
 int mu_header_ex(mu_Context *ctx, const char *label, int opt);
 int mu_begin_treenode_ex(mu_Context *ctx, const char *label, int opt);

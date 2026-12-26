@@ -77,13 +77,26 @@ static void spawn_target(int id, float angle) {
     player_reset(p);
     targets[id] = (struct Target){.hp = 100, .move_timer = random_unit()};
     p->input.keys.sprint = difficulty >= MEDIUM;
-    float radius = fminf(240.0F, fmaxf(14.0F, settings.render_distance - 0.75F));
-    float x = cosf(angle), z = sinf(angle);
-    float sx = center_x + x * radius, sz = center_z + z * radius;
+    float max_radius = fminf(240.0F, fmaxf(14.0F, settings.render_distance - 0.75F));
+    float min_radius = 14.0F;
+    float sx = center_x, sz = center_z;
+    for(int attempt = 0; attempt < 8; ++attempt) {
+        float a = attempt == 0 ? angle : 6.28318531F * random_unit();
+        float dist = min_radius + (max_radius - min_radius) * random_unit();
+        float x = cosf(a), z = sinf(a);
+        sx = center_x + x * dist;
+        sz = center_z + z * dist;
+        /* Never spawn over the moat water: it would kill the bot instantly. */
+        if(!map_isair((int)floorf(sx), (int)WATER_LEVEL, (int)floorf(sz)))
+            break;
+    }
     place_player(p, sx, standing_y(sx, sz), sz);
-    p->orientation.x = -x;
+    float odx = center_x - sx, odz = center_z - sz;
+    float olen = hypotf(odx, odz);
+    if(olen > 0.001F) { odx /= olen; odz /= olen; }
+    p->orientation.x = odx;
     p->orientation.y = 0;
-    p->orientation.z = -z;
+    p->orientation.z = odz;
     p->orientation_smooth = p->orientation;
     p->team = TEAM_2;
     p->held_item = TOOL_SPADE;

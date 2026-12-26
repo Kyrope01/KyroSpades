@@ -1528,6 +1528,51 @@ int mu_slider_ex(mu_Context *ctx, mu_Real *value, mu_Real low, mu_Real high,
 }
 
 
+int mu_slider_snap_ex(mu_Context *ctx, mu_Real *value, mu_Real low, mu_Real high,
+  const mu_Real *snaps, int snap_count, const char *fmt, int opt)
+{
+  char buf[MU_MAX_FMT + 1];
+  mu_Rect thumb;
+  int x, w, res = 0;
+  mu_Real last = *value, v = last;
+  mu_Id id = mu_get_id(ctx, &value, sizeof(value));
+  mu_Rect base = mu_layout_next(ctx);
+
+  if (number_textbox(ctx, &v, base, id)) { return res; }
+
+  mu_update_control(ctx, id, base, opt);
+  if (ctx->hover == id) { ctx->hover_is_draggable = 1; }
+
+  if (ctx->focus == id &&
+      (ctx->mouse_down | ctx->mouse_pressed) == MU_MOUSE_LEFT)
+  {
+    if (base.w > 0 && high > low)
+      v = low + (ctx->mouse_pos.x - base.x) * (high - low) / base.w;
+    if (snap_count > 0) {
+      mu_Real best = snaps[0];
+      mu_Real best_d = v > best ? v - best : best - v;
+      for (int i = 1; i < snap_count; i++) {
+        mu_Real d = v > snaps[i] ? v - snaps[i] : snaps[i] - v;
+        if (d < best_d) { best = snaps[i]; best_d = d; }
+      }
+      v = best;
+    }
+  }
+  *value = v = mu_clamp(v, low, high);
+  if (last != v) { res |= MU_RES_CHANGE; }
+
+  mu_draw_control_frame(ctx, id, base, MU_COLOR_BASE, opt);
+  w = ctx->style->thumb_size;
+  x = (base.w > 0 && high > low) ? (int)((v - low) * (base.w - w) / (high - low)) : 0;
+  thumb = mu_rect(base.x + x, base.y, w, base.h);
+  mu_draw_control_frame(ctx, id, thumb, MU_COLOR_BUTTON, opt);
+  sprintf(buf, fmt, v);
+  mu_draw_control_text(ctx, buf, base, MU_COLOR_TEXT, opt);
+
+  return res;
+}
+
+
 int mu_number_ex(mu_Context *ctx, mu_Real *value, mu_Real step,
   const char *fmt, int opt)
 {

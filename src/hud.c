@@ -3759,11 +3759,14 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                         font_select(FONT_FIXEDSYS);
                         float hs = g_hud_game_scale;
                         float right_edge = settings.window_width - 8.F * hs;
-                        /* Sit one line above the technical stats block on the
-                           right side, so the left side stays clear. */
-                        float tech_y = settings.window_height / 2.F - 44.F * hs;
-                        float y = tech_y - 7.F * hs;
                         float h = 16.F * hs;
+                        bool tech_enabled = settings.player_technical_stats && network_connected
+                                && network_logged_in && players[local_player_id].team != TEAM_SPECTATOR;
+                        /* Alone, keep the original vertical anchor; with technical
+                           stats on, stack one line above them on the right side. */
+                        float y = tech_enabled
+                                ? (settings.window_height / 2.F - 44.F * hs) - 7.F * h
+                                : settings.window_height / 2.F - 60.F * hs;
                         char line[64];
                         char num_buf[32];
 
@@ -4462,7 +4465,21 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
 }
 
 static void hud_ingame_scroll(double yoffset) {
-        if(aimtrainer_active()) return;
+        if(aimtrainer_active()) {
+                if(yoffset == 0.0F) return;
+                /* Tools and grenades are disabled in the aim trainer, so let the
+                   wheel cycle through the three guns directly. */
+                int dir = (yoffset < 0) ? 1 : -1;
+                int w = players[local_player_id].weapon + dir;
+                if(w < WEAPON_RIFLE) w = WEAPON_SHOTGUN;
+                if(w > WEAPON_SHOTGUN) w = WEAPON_RIFLE;
+                players[local_player_id].weapon = w;
+                players[local_player_id].held_item = TOOL_GUN;
+                weapon_set(false);
+                player_on_held_item_change(players + local_player_id);
+                sound_create(SOUND_LOCAL, &sound_switch, 0.0F, 0.0F, 0.0F);
+                return;
+        }
         if(pie_menu_opened()) return;
         /* The mode's page borrows the wheel for its scroll. */
         if(td_intro_open) {
@@ -8124,6 +8141,43 @@ static void hud_settings_commit(void) {
 }
 
 static int int_slider_defaults(mu_Context* ctx, struct config_setting* setting) {
+        /* Percentage settings edit the real percentage value (e.g. 125%),
+           not the default-list index that used to leave a single digit on
+           right-click. Dragging still snaps to the preset values. */
+        if(setting->label_callback == config_label_percent) {
+                float snaps[8];
+                int n = setting->defaults_length;
+                if(n > 8) n = 8;
+                for(int i = 0; i < n; i++)
+                        snaps[i] = (float)setting->defaults[i];
+                float low = (float)setting->min;
+                float high = (float)setting->max;
+                if(!(high > low) && n > 0) {
+                        low = snaps[0];
+                        high = snaps[n - 1];
+                }
+                float tmp = (float)*(int*)setting->value;
+                mu_push_id(ctx, setting, sizeof(setting));
+                int res = mu_slider_snap_ex(ctx, &tmp, low, high, snaps, n, "%.0f",
+                                            MU_OPT_ALIGNCENTER);
+                if(res & MU_RES_CHANGE) {
+                        int value = (int)round(tmp);
+                        if(setting->min < setting->max) {
+                                if(value < setting->min) value = setting->min;
+                                if(value > setting->max) value = setting->max;
+                        }
+                        *(int*)setting->value = value;
+                }
+                if(setting->label_callback) {
+                        char buf[64];
+                        int value = *(int*)setting->value;
+                        setting->label_callback(buf, sizeof(buf), value, 0);
+                        mu_draw_control_text(ctx, buf, ctx->last_rect, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+                }
+                mu_pop_id(ctx);
+                return res;
+        }
+
         int k = setting->defaults_length - 1;
         while(k > 0 && setting->defaults[k] > *(int*)setting->value)
                 k--;

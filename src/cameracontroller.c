@@ -36,6 +36,18 @@
 int cameracontroller_bodyview_mode = 0;
 int cameracontroller_bodyview_player = 0;
 float cameracontroller_bodyview_zoom = 0.0F;
+/* Set while the death cam is spectating the player who got the kill; lets us
+   spectate an enemy even though ordinary spectator rules restrict teams. */
+static int cameracontroller_killer_spectate_id = -1;
+
+static int cameracontroller_can_spectate(int id) {
+	if(id < 0 || id >= PLAYERS_MAX)
+		return 0;
+	if(id == cameracontroller_killer_spectate_id
+	   && players[id].connected && players[id].alive)
+		return 1;
+	return player_can_spectate(&players[id]);
+}
 
 /* Camera-position offset while crouching (crouch_instant mode): the
    collision state changes instantly (server parity), this eases only
@@ -95,8 +107,12 @@ float cameracontroller_death_velocity_x, cameracontroller_death_velocity_y, came
 
 void cameracontroller_death_init(int player, float x, float y, float z) {
 	camera_mode = CAMERAMODE_DEATH;
-	float dx = camera_x - x, dy = camera_y - y, dz = camera_z - z;
-	float len = hypotf(hypotf(dx, dy), dz);
+	cameracontroller_killer_spectate_id = -1;
+	float dx = 0.0F, dy = 0.0F, dz = 0.0F, len = 0.0F;
+	if(x != 0.0F || y != 0.0F || z != 0.0F) {
+		dx = camera_x - x; dy = camera_y - y; dz = camera_z - z;
+		len = hypotf(hypotf(dx, dy), dz);
+	}
 	if(isfinite(len) && len > 0.0001F) {
 		cameracontroller_death_velocity_x = dx / len * 3.0F;
 		cameracontroller_death_velocity_y = dy / len * 3.0F;
@@ -121,6 +137,22 @@ void cameracontroller_death_init(int player, float x, float y, float z) {
 	gunlag_vel_smooth = 0.0F;
 }
 
+void cameracontroller_spectate_killer(int killer_id) {
+	if(killer_id < 0 || killer_id >= PLAYERS_MAX)
+		return;
+	camera_mode = CAMERAMODE_BODYVIEW;
+	cameracontroller_killer_spectate_id = killer_id;
+	cameracontroller_bodyview_player = killer_id;
+	cameracontroller_bodyview_zoom = 0.0F;
+	cameracontroller_bodyview_mode = 0;
+	view_offset.x = view_offset.y = view_offset.z = 0.0F;
+	cam_shake_value = 0.0F;
+	cam_bob_strength = 0.0F;
+	crouch_cam_offset = 0.0F;
+	gunlag_vel_smooth = 0.0F;
+	camera_vx = camera_vy = camera_vz = 0.0F;
+}
+
 void cameracontroller_death(float dt) {
         if(dt <= 0.0F)
                 return;
@@ -135,6 +167,11 @@ void cameracontroller_death(float dt) {
         float vx = cameracontroller_death_velocity_x;
         float vy = cameracontroller_death_velocity_y - dt * 32.0F;
         float vz = cameracontroller_death_velocity_z;
+        /* Air/ground drag so the body never slides forever in the direction
+           it happened to be moving when the player died. */
+        float drag = expf(-dt * 4.0F);
+        vx *= drag;
+        vz *= drag;
 
         /* Vertical axis: stop on block tops and minimal floor at y=0. */
         float ny = camera_y + vy * dt;
@@ -726,7 +763,7 @@ void cameracontroller_spectator(float dt) {
 			if(cameracontroller_bodyview_player >= PLAYERS_MAX || cameracontroller_bodyview_player < 0) {
 				cameracontroller_bodyview_player = 0;
 			}
-			if(player_can_spectate(&players[cameracontroller_bodyview_player])) {
+			if(cameracontroller_can_spectate(cameracontroller_bodyview_player)) {
 				found = 1;
 				break;
 			}
@@ -841,7 +878,7 @@ void cameracontroller_bodyview(float dt) {
 		if(cameracontroller_bodyview_player >= PLAYERS_MAX || cameracontroller_bodyview_player < 0) {
 			cameracontroller_bodyview_player = 0;
 		}
-		if(player_can_spectate(&players[cameracontroller_bodyview_player])) {
+		if(cameracontroller_can_spectate(cameracontroller_bodyview_player)) {
 			found = 1;
 			break;
 		}

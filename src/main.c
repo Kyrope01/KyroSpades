@@ -1467,6 +1467,8 @@ void display() {
                         map_collapsing_render();
                         matrix_upload();
 
+                        muzzleflash_explosion_render();
+
                         /* Camera inside (or poking into) a solid voxel:
                            black out the view instead of showing the fog
                            color or seeing through the block.  The old code

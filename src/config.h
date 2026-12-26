@@ -263,6 +263,7 @@ struct config_setting {
 
 extern struct list config_settings;
 
+void config_label_percent(char* buffer, size_t length, int value, size_t index);
 void config_register_key(int internal, int def, const char* name, int toggle, const char* display,
                                                  const char* category);
 int config_key_translate(int key, int dir, int* results);

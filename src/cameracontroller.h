@@ -35,6 +35,8 @@ void cameracontroller_spectator_rotate(float rot_x_delta, float rot_y_delta);
 float cameracontroller_get_roll(void);
 
 void cameracontroller_death_init(int player, float x, float y, float z);
+/* Immediately spectate the player who killed the local player. */
+void cameracontroller_spectate_killer(int killer_id);
 
 void cameracontroller_fps(float dt);
 void cameracontroller_spectator(float dt);

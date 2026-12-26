@@ -22,6 +22,7 @@
 
 #include "window.h"
 #include "particle.h"
+#include "muzzleflash.h"
 #include "matrix.h"
 #include "model.h"
 #include "sound.h"
@@ -366,13 +367,6 @@ bool grenade_update_single(void* obj, void* user) {
 			return true;
 		}
 
-		/* The fury's thrown head ends in the grenade's whole show,
-		   plus a small plume of black smoke over it first - dark and
-		   brief, emitted once at the burst and left to rise. The
-		   burst below covers the rest, the way any grenade's does. */
-		if(g->head)
-			particle_create_smoke(0x0F0F0D, g->pos.x, g->pos.y + 0.5F, g->pos.z, 0.55F, 6);
-
 		sound_create(SOUND_WORLD, grenade_inwater(g) ? &sound_explode_water : &sound_explode, g->pos.x, g->pos.y,
 					 g->pos.z);
 
@@ -382,25 +376,17 @@ bool grenade_update_single(void* obj, void* user) {
 			cameracontroller_add_shake(fminf(9.0F / (dist + 2.0F), 1.0F) * 0.7F);
 		}
 		bool exploded_in_water = grenade_inwater(g);
-		/* the RPG own landing is the pared word: one orange bloom
-		   where the grenade threw its sixty-four motes, smoke the
-		   colour of fire standing in for the whole debris show -
-		   the engine's own colours read blue-first, so the fire's
-		   red rides the low byte and the orange is 0x0080FF */
-		if(g->rocket)
-			particle_create_smoke(0x0080FF, g->pos.x, g->pos.y + 0.5F,
-			                      g->pos.z, 1.0F, 12);
-		else
-			particle_create(exploded_in_water ? map_get(g->pos.x, 0, g->pos.z) : 0x505050, g->pos.x, g->pos.y + 1.5F,
-						g->pos.z, 20.0F, 1.5F, 64, 0.1F, 0.5F);
+		/* Explosion visual: same voxel fire puffs, hot core and drifting
+		   smoke as the muzzle flash, scaled up for the blast. */
+		muzzleflash_explosion(g->pos.x, g->pos.y + 0.5F, g->pos.z);
 		/* A decaying point light survives after the grenade entity is removed,
 		   so overlapping explosions can illuminate terrain simultaneously. */
 		if(settings.dynamic_lights && settings.flash_lights)
 			lighting_add_flash(g->pos.x, g->pos.y + 1.0F, g->pos.z,
 						   1.0F, exploded_in_water ? 0.35F : 0.42F,
 						   exploded_in_water ? 0.18F : 0.08F,
-						   exploded_in_water ? 12.0F : 20.0F,
-						   exploded_in_water ? 2.0F : 3.2F, 0.42F);
+						   exploded_in_water ? 24.0F : 40.0F,
+						   exploded_in_water ? 4.0F : 6.4F, 0.42F);
 
 		/* Blood + damage numbers for anyone caught in the blast, client-side
 		   estimate only (server remains authoritative for actual HP). Only

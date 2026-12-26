@@ -1135,8 +1135,16 @@ void read_PacketKillAction(void* data, int len) {
                                 local_player_last_damage_x = players[p->killer_id].pos.x;
                                 local_player_last_damage_y = players[p->killer_id].pos.y;
                                 local_player_last_damage_z = players[p->killer_id].pos.z;
-                                cameracontroller_death_init(local_player_id, players[p->killer_id].pos.x, players[p->killer_id].pos.y,
-                                                                                        players[p->killer_id].pos.z);
+                        }
+                        bool enemy_kill = p->killer_id != p->player_id
+                                && p->killer_id < PLAYERS_MAX
+                                && p->kill_type != KILLTYPE_FALL
+                                && p->kill_type != KILLTYPE_TEAMCHANGE
+                                && p->kill_type != KILLTYPE_CLASSCHANGE
+                                && players[p->killer_id].connected
+                                && players[p->killer_id].alive;
+                        if(enemy_kill) {
+                                cameracontroller_spectate_killer(p->killer_id);
                         } else {
                                 cameracontroller_death_init(local_player_id, 0, 0, 0);
                         }

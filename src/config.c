@@ -922,7 +922,7 @@ static void config_label_msaa(char* buffer, size_t length, int value, size_t ind
         }
 }
 
-static void config_label_percent(char* buffer, size_t length, int value, size_t index) {
+void config_label_percent(char* buffer, size_t length, int value, size_t index) {
         (void)index;
         snprintf(buffer, length, "%i%%", value);
 }
@@ -1948,6 +1948,8 @@ void config_reload() {
                          &(struct config_setting) {
                                  .value = &settings_tmp.hud_scale,
                                  .type = CONFIG_TYPE_INT,
+                                 .min = 50,
+                                 .max = 200,
                                  .defaults = 50, 75, 100, 125, 150, 175, 200,
                                  .defaults_length = 7,
                                  .label_callback = config_label_percent,
