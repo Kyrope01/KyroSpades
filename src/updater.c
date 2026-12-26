@@ -1297,7 +1297,10 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 		"/usr/bin/open \"$1\"\n";
 
 	/* The helper has to survive this process, so it gets its own
-	   session and its output is thrown away. */
+	   session and its output is thrown away. Capture the parent PID
+	   before forking: the child's own getpid() is the helper's PID, so
+	   waiting on it would never end. */
+	long update_parent_pid = (long)getpid();
 	pid_t pid = fork();
 	if(pid < 0) {
 		snprintf(err, err_size, "could not start the update helper");
@@ -1316,7 +1319,7 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 		}
 
 		char pid_text[32];
-		snprintf(pid_text, sizeof(pid_text), "%ld", (long)getpid());
+		snprintf(pid_text, sizeof(pid_text), "%ld", update_parent_pid);
 		char* argv[8];
 		argv[0] = (char*) "/bin/sh";
 		argv[1] = (char*) "-c";

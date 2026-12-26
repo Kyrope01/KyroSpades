@@ -6,6 +6,7 @@
    Dust storm and off by default. */
 void duststorm_update(float dt);
 void duststorm_render(void);
+void duststorm_reset(void);
 void duststorm_deinit(void);
 
 #endif

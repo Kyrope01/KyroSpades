@@ -811,6 +811,20 @@ void sound_deinit(void) {
 			alDeleteSources(1, &rain_source);
 			rain_source = 0;
 		}
+		if(snow_source) {
+			alSourceStop(snow_source);
+			alDeleteSources(1, &snow_source);
+			snow_source = 0;
+		}
+		if(dust_source) {
+			alSourceStop(dust_source);
+			alDeleteSources(1, &dust_source);
+			dust_source = 0;
+		}
+		snow_fade_state = 0;
+		snow_gain = 0.0F;
+		dust_fade_state = 0;
+		dust_gain = 0.0F;
 		for(size_t k = 0; k < sound_sources.count; k++) {
 			struct Sound_source* source = (struct Sound_source*)sound_sources.buffer + k;
 			if(source->openal_handle || source->filter) sound_source_free(source);
@@ -822,6 +836,8 @@ void sound_deinit(void) {
         efx_ok = 0;
         rain_playing = rain_fade_state = 0;
         rain_gain = 0.0F;
+        snow_playing = 0;
+        dust_playing = 0;
         room_head = room_filled = 0;
         sound_enabled = 0;
         if(sound_context) {

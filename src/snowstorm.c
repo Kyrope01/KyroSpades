@@ -98,6 +98,7 @@ static float gust_left;
 static float gust_duration;
 static float gust_strength;
 static float gust_angle;
+static int snow_was_active;
 
 static unsigned int snow_rand(void) {
 	snow_rng ^= snow_rng << 13;
@@ -354,6 +355,16 @@ static void update_snow_vortex_mote_position(struct snow_vortex_mote* q,
 void snowstorm_update(float dt) {
 	if(dt <= 0.0F)
 		return;
+	if(!settings.snow_storm) {
+		/* Snow is not drawn when the storm is off; clear leftover flakes once
+		   and skip the full-array simulation while disabled. */
+		if(snow_was_active) {
+			snowstorm_reset();
+			snow_was_active = 0;
+		}
+		return;
+	}
+	snow_was_active = 1;
 	if(!snow_tess_ready) {
 		tesselator_create(&snow_tess, VERTEX_FLOAT, 0, 0);
 		snow_tess_ready = 1;
@@ -702,10 +713,23 @@ void snowstorm_render(void) {
 	}
 }
 
-void snowstorm_deinit(void) {
+void snowstorm_reset(void) {
 	memset(snow, 0, sizeof(snow));
 	memset(snow_vortexes, 0, sizeof(snow_vortexes));
 	memset(snow_vortex_motes, 0, sizeof(snow_vortex_motes));
+	snow_emit_timer = 0.0F;
+	snow_vortex_emit_timer = 0.0F;
+	snow_vortex_spawn_timer = 2.0F;
+	gust_timer = 4.0F;
+	gust_left = 0.0F;
+	gust_duration = 0.0F;
+	gust_strength = 0.0F;
+	gust_angle = 0.0F;
+	snow_was_active = 0;
+}
+
+void snowstorm_deinit(void) {
+	snowstorm_reset();
 	if(snow_tess_ready) {
 		tesselator_free(&snow_tess);
 		snow_tess_ready = 0;

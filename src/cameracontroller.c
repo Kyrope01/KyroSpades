@@ -31,6 +31,7 @@
 #include "config.h"
 #include "demo.h"
 #include "network.h"
+#include "edit_mode.h"
 
 int cameracontroller_bodyview_mode = 0;
 int cameracontroller_bodyview_player = 0;
@@ -237,7 +238,8 @@ void cameracontroller_fps(float dt) {
 		cooldown = 1;
 	}
 
-	if(players[local_player_id].held_item == TOOL_BLOCK && local_player_blocks == 0) {
+	if(players[local_player_id].held_item == TOOL_BLOCK && local_player_blocks == 0
+	   && !edit_mode_local()) {
 		players[local_player_id].held_item = local_player_lasttool;
 		cooldown = 1;
 	}
@@ -246,7 +248,8 @@ void cameracontroller_fps(float dt) {
 		/* If the remembered tool is also empty, fall back to the spade. */
 		if((players[local_player_id].held_item == TOOL_GRENADE && local_player_grenades == 0)
 		   || (players[local_player_id].held_item == TOOL_GUN && local_player_ammo + local_player_ammo_reserved == 0)
-		   || (players[local_player_id].held_item == TOOL_BLOCK && local_player_blocks == 0))
+		   || (players[local_player_id].held_item == TOOL_BLOCK && local_player_blocks == 0
+		       && !edit_mode_local()))
 			players[local_player_id].held_item = TOOL_SPADE;
 		player_on_held_item_change(players + local_player_id);
 		/* This is an automatic fallback, not a deliberate selection: keep

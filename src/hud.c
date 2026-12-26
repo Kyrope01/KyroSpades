@@ -586,6 +586,10 @@ static float hud_chat_row_h(void) {
         return CHAT_INPUT_ROW_H * hud_game_scale();
 }
 
+static float hud_chat_avail_w(void) {
+        return (float)settings.window_width - (11.0F + 16.0F) * hud_game_scale();
+}
+
 static int chat_wrap(float available_w, int* row_starts, int* row_lens, int max_rows) {
         char* s = chat[0][0];
         int len = (int)strlen(s);
@@ -651,7 +655,7 @@ static int chat_input_offset_at(double sx_pixel, double sy_pixel) {
         float sy = (float)settings.window_height - (float)sy_pixel;
         float hs = hud_game_scale();
         float row_h = hud_chat_row_h();
-        float avail_w = (float)settings.window_width - (11.0F + 16.0F) * hs;
+        float avail_w = hud_chat_avail_w();
         int row_starts[CHAT_INPUT_MAX_ROWS], row_lens[CHAT_INPUT_MAX_ROWS];
         int rows = chat_wrap(avail_w, row_starts, row_lens, CHAT_INPUT_MAX_ROWS);
 
@@ -3157,8 +3161,12 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                 }
                         }
 
-                        float scoreboard_top = 450.0F * scalef;
-                        float scoreboard_bottom = 24.0F * scalef;
+                        /* The scoreboard has fixed pixel dimensions; anchor it
+                           to the window height, ignoring the in-game HUD scale,
+                           so high HUD scales cannot push it off-screen. */
+                        float scoreboard_scale = (float)settings.window_height / 600.0F;
+                        float scoreboard_top = 450.0F * scoreboard_scale;
+                        float scoreboard_bottom = 24.0F * scoreboard_scale;
                         struct scoreboard_layout layout = scoreboard_layout_calculate(
                                 count_team1, count_team2, count_spec, scoreboard_top, scoreboard_bottom);
                         int section_counts[3] = {count_team1, count_team2, count_spec};
@@ -3525,7 +3533,10 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                                                         dyn += 1.0F - since / delay;
                                                         }
                                                         dyn += 1.0F - weapon_raise_state;
-                                                        hud_custom_crosshair_draw(&settings, sx, sy, dyn);
+                                                        /* hud_project_aim returns GL bottom-up Y;
+                                                           the target geometry expects top-down. */
+                                                        hud_custom_crosshair_draw(&settings, sx,
+                                                                (float)settings.window_height - sy, dyn);
                                                 } else {
                                                         glColor3f(1.0F, 1.0F, 1.0F);
                                                         hud_draw_target_at(sx, sy, 20.0F);
@@ -3747,8 +3758,11 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                    && players[local_player_id].team != TEAM_SPECTATOR) {
                         font_select(FONT_FIXEDSYS);
                         float hs = g_hud_game_scale;
-                        float x = 8.F * hs;
-                        float y = settings.window_height / 2.F - 60.F * hs;
+                        float right_edge = settings.window_width - 8.F * hs;
+                        /* Sit one line above the technical stats block on the
+                           right side, so the left side stays clear. */
+                        float tech_y = settings.window_height / 2.F - 44.F * hs;
+                        float y = tech_y - 7.F * hs;
                         float h = 16.F * hs;
                         char line[64];
                         char num_buf[32];
@@ -3756,27 +3770,27 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                         glColor3ub(255, 255, 255);
                         format_comma(num_buf, player_stats_blocks_placed);
                         sprintf(line, "Blocks Placed: %s", num_buf);
-                        hud_font_render_outlined(x, y, h, line, 1.F);
+                        hud_font_render_outlined(right_edge - font_length(h, line), y, h, line, 1.F);
 
                         format_comma(num_buf, player_stats_kills);
                         sprintf(line, "Kills: %s", num_buf);
-                        hud_font_render_outlined(x, y + h, h, line, 1.F);
+                        hud_font_render_outlined(right_edge - font_length(h, line), y + h, h, line, 1.F);
 
                         format_comma(num_buf, player_stats_headshots);
                         sprintf(line, "Headshot Kills: %s", num_buf);
-                        hud_font_render_outlined(x, y + h * 2, h, line, 1.F);
+                        hud_font_render_outlined(right_edge - font_length(h, line), y + h * 2, h, line, 1.F);
 
                         format_comma(num_buf, player_stats_deaths);
                         sprintf(line, "Deaths: %s", num_buf);
-                        hud_font_render_outlined(x, y + h * 3, h, line, 1.F);
+                        hud_font_render_outlined(right_edge - font_length(h, line), y + h * 3, h, line, 1.F);
 
                         format_comma(num_buf, (int)player_stats_distance);
                         sprintf(line, "Distance Traveled: %s blocks", num_buf);
-                        hud_font_render_outlined(x, y + h * 4, h, line, 1.F);
+                        hud_font_render_outlined(right_edge - font_length(h, line), y + h * 4, h, line, 1.F);
 
                         format_comma(num_buf, player_stats_jumps);
                         sprintf(line, "Jumps: %s", num_buf);
-                        hud_font_render_outlined(x, y + h * 5, h, line, 1.F);
+                        hud_font_render_outlined(right_edge - font_length(h, line), y + h * 5, h, line, 1.F);
 
                         font_select(FONT_FIXEDSYS);
                 }
@@ -3887,7 +3901,7 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                         if(chat_input_mode != CHAT_NO_INPUT) {
                                 chat_cursor_clamp();
                                 float chat_row_h = 16.0F * hs;
-                                float avail_w = (float)settings.window_width - (11.0F + 16.0F) * hs;
+                                float avail_w = hud_chat_avail_w();
                                 int row_starts[CHAT_INPUT_MAX_ROWS], row_lens[CHAT_INPUT_MAX_ROWS];
                                 int rows = chat_wrap(avail_w, row_starts, row_lens, CHAT_INPUT_MAX_ROWS);
                                 chat_input_rows = rows;
@@ -4439,7 +4453,9 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
 #endif
         teamplay_draw_world();
         hud_colorpicker_render();
-        demo_playback_render_overlay(scalef);
+        /* Demo controls are touched in unscaled screen space (see
+           hud_ingame_touch), so draw them at the same scale. */
+        demo_playback_render_overlay((float)settings.window_height / 600.0F);
         pie_menu_draw();
         hud_td_render(scalef);
         td_store_render(scalef);
@@ -5533,7 +5549,7 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                         }
 
                         if(key == WINDOW_KEY_HISTORY_PREVIOUS) {
-                                float avail_w = (float)settings.window_width - 11.0F - 16.0F;
+                                float avail_w = hud_chat_avail_w();
                                 int rs[CHAT_INPUT_MAX_ROWS], rl[CHAT_INPUT_MAX_ROWS];
                                 int rows = chat_wrap(avail_w, rs, rl, CHAT_INPUT_MAX_ROWS);
                                 int cr = 0, cc = 0;
@@ -5553,7 +5569,7 @@ static void hud_ingame_keyboard(int key, int action, int mods, int internal) {
                         }
 
                         if(key == WINDOW_KEY_HISTORY_NEXT) {
-                                float avail_w = (float)settings.window_width - 11.0F - 16.0F;
+                                float avail_w = hud_chat_avail_w();
                                 int rs[CHAT_INPUT_MAX_ROWS], rl[CHAT_INPUT_MAX_ROWS];
                                 int rows = chat_wrap(avail_w, rs, rl, CHAT_INPUT_MAX_ROWS);
                                 int cr = 0, cc = 0;
@@ -6637,9 +6653,28 @@ static void server_c(char* address, char* name, int slots) {
                 free(data);
                 chunk_rebuild_all();
                 camera_mode = CAMERAMODE_FPS;
+                /* Offline local map: there is no server login packet to mark
+                   the local player connected/alive, and the FPS controller no
+                   longer forces those bits (that used to revive dead networked
+                   players). Set up the local player here so physics, HUD and
+                   input work. */
+                local_player_id = 0;
+                players[local_player_id].connected = 1;
+                players[local_player_id].alive = 1;
+                players[local_player_id].team = TEAM_1;
                 players[local_player_id].pos.x = map_size_x / 2.0F;
                 players[local_player_id].pos.y = map_size_y - 1.0F;
                 players[local_player_id].pos.z = map_size_z / 2.0F;
+                players[local_player_id].physics.eye.x = players[local_player_id].pos.x;
+                players[local_player_id].physics.eye.y = players[local_player_id].pos.y;
+                players[local_player_id].physics.eye.z = players[local_player_id].pos.z;
+                players[local_player_id].orientation.x = players[local_player_id].orientation_smooth.x = 1.0F;
+                players[local_player_id].orientation.y = players[local_player_id].orientation_smooth.y = 0.0F;
+                players[local_player_id].orientation.z = players[local_player_id].orientation_smooth.z = 0.0F;
+                local_player_health = 100;
+                local_player_blocks = 50;
+                local_player_grenades = 3;
+                weapon_set(false);
                 player_prev_snap(local_player_id);
                 window_title(address);
                 hud_change(&hud_ingame);

@@ -335,10 +335,11 @@ void localserver_stop(void) {
 		pid_t r = 0;
 		while(ls_now() < until) {
 			r = waitpid(ls_pid, &status, WNOHANG);
-			if(r != 0) break;
+			if(r == ls_pid || (r < 0 && errno != EINTR))
+				break;
 			usleep(20000);
 		}
-		if(r == 0) {
+		if(r != ls_pid) {
 			kill(ls_pid, SIGKILL);
 			while(waitpid(ls_pid, &status, 0) < 0 && errno == EINTR) {}
 		}

@@ -27,6 +27,9 @@ static struct {
     struct Position view_offset;
     int health, blocks, grenades;
     unsigned char lasttool;
+    unsigned char ammo, ammo_reserved;
+    unsigned char reload_inprogress;
+    float reload_start, weapon_last_shot;
     int button_map[3];
 } saved_view;
 enum Difficulty { EASY, MEDIUM, HARD, PRO, DIFFICULTY_COUNT };
@@ -118,6 +121,11 @@ bool aimtrainer_start(void) {
     saved_view.blocks = local_player_blocks;
     saved_view.grenades = local_player_grenades;
     saved_view.lasttool = local_player_lasttool;
+    saved_view.ammo = local_player_ammo;
+    saved_view.ammo_reserved = local_player_ammo_reserved;
+    saved_view.reload_inprogress = weapon_reload_inprogress;
+    saved_view.reload_start = weapon_reload_start;
+    saved_view.weapon_last_shot = weapon_last_shot;
     memcpy(saved_view.button_map, button_map, sizeof saved_view.button_map);
     memset(&gamestate, 0, sizeof(gamestate));
     gamestate.gamemode_type = GAMEMODE_TC; /* No bases, flags or objectives. */
@@ -179,6 +187,11 @@ void aimtrainer_stop(void) {
     local_player_blocks = saved_view.blocks;
     local_player_grenades = saved_view.grenades;
     local_player_lasttool = saved_view.lasttool;
+    local_player_ammo = saved_view.ammo;
+    local_player_ammo_reserved = saved_view.ammo_reserved;
+    weapon_reload_inprogress = saved_view.reload_inprogress;
+    weapon_reload_start = saved_view.reload_start;
+    weapon_last_shot = saved_view.weapon_last_shot;
     memcpy(button_map, saved_view.button_map, sizeof button_map);
 }
 

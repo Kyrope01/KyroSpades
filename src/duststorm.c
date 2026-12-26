@@ -112,6 +112,7 @@ static float gust_left;               /* seconds remaining in the active gust */
 static float gust_duration;           /* total duration of the active gust */
 static float gust_strength;           /* peak strength of this gust */
 static float gust_angle;              /* direction of this gust */
+static int dust_was_active;           /* particles from the previous frame need clearing */
 
 static unsigned int dust_rand(void) {
 	dust_rng ^= dust_rng << 13;
@@ -417,6 +418,16 @@ static void update_vortex_mote_position(struct vortex_mote* q, struct dust_vorte
 void duststorm_update(float dt) {
 	if(dt <= 0.0F)
 		return;
+	if(!settings.dust_storm) {
+		/* Nothing is drawn when the storm is off; drop leftover particles
+		   once and skip the full-array simulation while disabled. */
+		if(dust_was_active) {
+			duststorm_reset();
+			dust_was_active = 0;
+		}
+		return;
+	}
+	dust_was_active = 1;
 	if(!dust_tess_ready) {
 		tesselator_create(&dust_bill_tess, VERTEX_FLOAT, 0, 0);
 		tesselator_create(&dust_cube_tess, VERTEX_FLOAT, 0, 0);
@@ -750,6 +761,7 @@ void duststorm_render(void) {
 		matrix_identity(matrix_model);
 		matrix_upload_p();
 		matrix_upload();
+		GLboolean cull_was = glIsEnabled(GL_CULL_FACE);
 		glDisable(GL_DEPTH_TEST);
 		glDisable(GL_CULL_FACE);
 		glEnable(GL_BLEND);
@@ -770,6 +782,10 @@ void duststorm_render(void) {
 			glDisable(GL_BLEND);
 		if(depth_was)
 			glEnable(GL_DEPTH_TEST);
+		if(cull_was)
+			glEnable(GL_CULL_FACE);
+		else
+			glDisable(GL_CULL_FACE);
 		glDepthMask(depth_mask_was);
 		matrix_pop(matrix_model);
 		matrix_pop(matrix_view);
@@ -779,10 +795,23 @@ void duststorm_render(void) {
 	}
 }
 
-void duststorm_deinit(void) {
+void duststorm_reset(void) {
 	memset(motes, 0, sizeof(motes));
 	memset(vortexes, 0, sizeof(vortexes));
 	memset(vortex_motes, 0, sizeof(vortex_motes));
+	mote_emit_timer = 0.0F;
+	vortex_emit_timer = 0.0F;
+	vortex_spawn_timer = 1.5F;
+	gust_timer = 5.0F;
+	gust_left = 0.0F;
+	gust_duration = 0.0F;
+	gust_strength = 0.0F;
+	gust_angle = 0.0F;
+	dust_was_active = 0;
+}
+
+void duststorm_deinit(void) {
+	duststorm_reset();
 	if(dust_tess_ready) {
 		tesselator_free(&dust_bill_tess);
 		tesselator_free(&dust_cube_tess);

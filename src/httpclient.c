@@ -755,19 +755,24 @@ static int httpclient_tls_recv(void* ctx, unsigned char* buf, size_t len) {
 	httpclient_socket fd = *(httpclient_socket*) ctx;
 	int received = 0;
 	while(received < (int) len) {
-		if(httpclient_wait_readable(fd, HTTPCLIENT_ABORT_SLICE_MS) == 0)
+		if(httpclient_wait_readable(fd, HTTPCLIENT_ABORT_SLICE_MS) == 0) {
+			/* Never discard bytes already read into buf: returning WANT_READ
+			   after a partial read would corrupt the TLS record stream. */
+			if(received > 0)
+				return received;
 			return MBEDTLS_ERR_SSL_WANT_READ;
+		}
 		int n = (int) recv(fd, (char*) buf + received, (int) (len - received), 0);
 		if(n < 0) {
 			int err = httpclient_socket_errno();
 			if(err == HTTPCLIENT_EINTR)
 				continue;
 			if(err == HTTPCLIENT_EWOULDBLOCK)
-				return MBEDTLS_ERR_SSL_WANT_READ;
-			return MBEDTLS_ERR_NET_RECV_FAILED;
+				return received > 0 ? received : MBEDTLS_ERR_SSL_WANT_READ;
+			return received > 0 ? received : MBEDTLS_ERR_NET_RECV_FAILED;
 		}
 		if(n == 0)
-			return 0;
+			return received > 0 ? received : 0;
 		received += n;
 	}
 	return received;

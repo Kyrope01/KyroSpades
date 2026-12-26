@@ -795,10 +795,13 @@ void window_poll() {
 
 			float gy = state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y];
 			float gx = state.axes[GLFW_GAMEPAD_AXIS_LEFT_X];
-			if(gy < -0.25F) window_pressed_keys[WINDOW_KEY_UP] = 1;
-			else if(gy > 0.25F) window_pressed_keys[WINDOW_KEY_DOWN] = 1;
-			if(gx < -0.25F) window_pressed_keys[WINDOW_KEY_LEFT] = 1;
-			else if(gx > 0.25F) window_pressed_keys[WINDOW_KEY_RIGHT] = 1;
+			/* Assign both directions each poll: an analog axis has no release
+			   event, so setting only the active side latches a movement key
+			   forever after the first tilt. */
+			window_pressed_keys[WINDOW_KEY_UP] = gy < -0.25F;
+			window_pressed_keys[WINDOW_KEY_DOWN] = gy > 0.25F;
+			window_pressed_keys[WINDOW_KEY_LEFT] = gx < -0.25F;
+			window_pressed_keys[WINDOW_KEY_RIGHT] = gx > 0.25F;
 
 			joystick_mouse[0] += state.axes[GLFW_GAMEPAD_AXIS_RIGHT_X] * 15.0F;
 			joystick_mouse[1] += state.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y] * 15.0F;
@@ -1322,7 +1325,12 @@ static int window_aim_zone(float x, float y) {
 	   tool is held in FPS. Fractions mirror hud.c's palette helpers. x,y are
 	   screen coordinates (y DOWN), so convert the GL-space vertical bounds. */
 	if(camera_mode == CAMERAMODE_FPS && players[local_player_id].held_item == TOOL_BLOCK) {
-		float psize = settings.window_height * 0.024F * 8.0F;
+		/* Mirror hud.c's hud_game_scale(): the in-game HUD scale changes the
+		   drawn palette size, so the touch exclusion must use the same value. */
+		int hud_pct = settings.hud_scale;
+		if(hud_pct < 50 || hud_pct > 200)
+			hud_pct = 100;
+		float psize = settings.window_height * 0.024F * 8.0F * ((float)hud_pct / 100.0F);
 		float pleft = (settings.window_width - psize) * 0.5F;
 		float pright = pleft + psize;
 		float pbottom_gl = settings.window_height * 0.045F;

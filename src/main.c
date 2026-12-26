@@ -2987,8 +2987,10 @@ int main(int argc, char** argv) {
                         if(settings.snow && !storm_weather) {
                                 particle_create_snow();
                         }
-                        duststorm_update(step);
-                        snowstorm_update(step);
+                        if(weather_world_ready) {
+                                duststorm_update(step);
+                                snowstorm_update(step);
+                        }
 
                         if(weather_world_ready && settings.rain && !weather_rain_sound_active) {
                                 sound_rain_start();

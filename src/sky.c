@@ -234,11 +234,22 @@ void lightning_render_3d(void) {
         GLboolean depth_was = glIsEnabled(GL_DEPTH_TEST);
         GLboolean cull_was = glIsEnabled(GL_CULL_FACE);
         GLboolean blend_was = glIsEnabled(GL_BLEND);
+        GLboolean depth_mask_was = GL_TRUE;
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask_was);
+        GLint blend_src_rgb = GL_ONE, blend_dst_rgb = GL_ZERO;
+        GLint blend_src_a = GL_ONE, blend_dst_a = GL_ZERO;
+        glGetIntegerv(GL_BLEND_SRC_RGB, &blend_src_rgb);
+        glGetIntegerv(GL_BLEND_DST_RGB, &blend_dst_rgb);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &blend_src_a);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &blend_dst_a);
         matrix_push(matrix_model);
         matrix_identity(matrix_model);
         matrix_upload();
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
+        /* Additive transparent geometry must not write depth, or it
+           depth-rejects later transparent passes drawn over it. */
+        glDepthMask(GL_FALSE);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE);
 #ifndef OPENGL_CORE
@@ -251,10 +262,12 @@ void lightning_render_3d(void) {
         glx_set_team_color(1.0F, 1.0F, 1.0F);
 #endif
         tesselator_draw(&lightning_tess, 1);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glBlendFuncSeparate((GLenum)blend_src_rgb, (GLenum)blend_dst_rgb,
+                            (GLenum)blend_src_a, (GLenum)blend_dst_a);
         if(!blend_was) glDisable(GL_BLEND);
-        if(depth_was) glEnable(GL_DEPTH_TEST);
-        if(cull_was) glEnable(GL_CULL_FACE);
+        if(depth_was) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+        if(cull_was) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+        glDepthMask(depth_mask_was);
         matrix_pop(matrix_model);
         matrix_upload();
 }

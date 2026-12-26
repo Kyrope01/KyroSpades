@@ -45,6 +45,8 @@
 #include "flashlight_ext.h"
 #include "flashlight_glare.h"
 #include "edit_mode.h"
+#include "duststorm.h"
+#include "snowstorm.h"
 #include "vr_presence_ext.h"
 #include "pie_menu_ext.h"
 #include "particle.h"
@@ -828,6 +830,8 @@ void read_PacketMapStart(void* data, int len) {
         /* Seeking skips map decompression, not the extension's state reset. */
         flashlight_ext_reset_map();
         flashlight_glare_reset();
+        duststorm_reset();
+        snowstorm_reset();
         vr_presence_ext_reset_map();
         player_outfit_ext_reset_map();
         if(demo_is_seeking()) return;
@@ -2173,6 +2177,8 @@ void network_disconnect() {
         flashlight_ext_reset_connection();
         flashlight_glare_reset();
         edit_mode_reset_connection();
+        duststorm_reset();
+        snowstorm_reset();
         vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         smoke_ext_reset_connection();
@@ -2297,6 +2303,8 @@ int network_connect(char* ip, int port) {
         flashlight_ext_reset_connection();
         flashlight_glare_reset();
         edit_mode_reset_connection();
+        duststorm_reset();
+        snowstorm_reset();
         vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         smoke_ext_reset_connection();
@@ -2417,6 +2425,8 @@ int network_connect_room(const char* code, const char* password) {
         flashlight_ext_reset_connection();
         flashlight_glare_reset();
         edit_mode_reset_connection();
+        duststorm_reset();
+        snowstorm_reset();
         vr_presence_ext_reset_connection();
         pie_menu_ext_reset_connection();
         smoke_ext_reset_connection();
@@ -2596,6 +2606,8 @@ void network_service(void) {
                                 flashlight_ext_reset_connection();
                                 flashlight_glare_reset();
                                 edit_mode_reset_connection();
+                                duststorm_reset();
+                                snowstorm_reset();
                                 vr_presence_ext_reset_connection();
                                 pie_menu_ext_reset_connection();
                                 smoke_ext_reset_connection();
