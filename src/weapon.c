@@ -538,9 +538,9 @@ void weapon_shoot() {
 	   view-matrix level after all rays are computed) */
 	if(settings.camera_shake) {
 		switch(players[local_player_id].weapon) {
-			case WEAPON_RIFLE: cameracontroller_add_shake(0.16F); break;
-			case WEAPON_SMG: cameracontroller_add_shake(0.08F); break;
-			case WEAPON_SHOTGUN: cameracontroller_add_shake(0.28F); break;
+			case WEAPON_RIFLE: cameracontroller_add_shake(0.50F); break;
+			case WEAPON_SMG: cameracontroller_add_shake(0.28F); break;
+			case WEAPON_SHOTGUN: cameracontroller_add_shake(0.80F); break;
 			default: break;
 		}
 	}

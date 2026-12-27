@@ -6486,9 +6486,9 @@ static int hud_serverlist_sort(const void* a, const void* b) {
            overflow for an extreme count, and a comparator that overflows
            breaks the contract qsort expects of it. */
         if(aa->current != bb->current)
-                return bb->current > aa->current ? -1 : 1;
+                return aa->current > bb->current ? -1 : 1;
         if(aa->max != bb->max)
-                return bb->max > aa->max ? -1 : 1;
+                return aa->max > bb->max ? -1 : 1;
         if(aa->ping != bb->ping)
                 return aa->ping > bb->ping ? 1 : -1;
 
@@ -6504,9 +6504,9 @@ static int hud_serverlist_sort_players(const void* a, const void* b) {
 
         /* Highest player count first; max slots break ties, then name. */
         if(aa->current != bb->current)
-                return bb->current > aa->current ? -1 : 1;
+                return aa->current > bb->current ? -1 : 1;
         if(aa->max != bb->max)
-                return bb->max > aa->max ? -1 : 1;
+                return aa->max > bb->max ? -1 : 1;
         return strcmp(aa->name, bb->name);
 }
 
@@ -8158,7 +8158,7 @@ static int int_slider_defaults(mu_Context* ctx, struct config_setting* setting) 
                 }
                 float tmp = (float)*(int*)setting->value;
                 mu_push_id(ctx, setting, sizeof(setting));
-                int res = mu_slider_snap_ex(ctx, &tmp, low, high, snaps, n, "%.0f",
+                int res = mu_slider_snap_ex(ctx, &tmp, low, high, snaps, n, "",
                                             MU_OPT_ALIGNCENTER);
                 if(res & MU_RES_CHANGE) {
                         int value = (int)round(tmp);
@@ -8167,8 +8167,12 @@ static int int_slider_defaults(mu_Context* ctx, struct config_setting* setting) 
                                 if(value > setting->max) value = setting->max;
                         }
                         *(int*)setting->value = value;
+                        /* Apply immediately: commit otherwise only runs on a
+                           left-mouse release, so a right-click typed value
+                           (or any committed slider change) would look inert. */
+                        hud_settings_commit();
                 }
-                if(setting->label_callback) {
+                if(setting->label_callback && !mu_textbox_active(ctx)) {
                         char buf[64];
                         int value = *(int*)setting->value;
                         setting->label_callback(buf, sizeof(buf), value, 0);
@@ -8190,7 +8194,7 @@ static int int_slider_defaults(mu_Context* ctx, struct config_setting* setting) 
         if(res & MU_RES_CHANGE)
                 *(int*)setting->value = setting->defaults[(int)round(tmp)];
 
-        if(setting->label_callback) {
+        if(setting->label_callback && !mu_textbox_active(ctx)) {
                 char buf[64];
                 setting->label_callback(buf, sizeof(buf), setting->defaults[(int)round(tmp)], (int)round(tmp));
                 mu_draw_control_text(ctx, buf, ctx->last_rect, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
@@ -8206,6 +8210,45 @@ static int int_slider(mu_Context* ctx, int* value, int low, int high) {
         int res = mu_slider_ex(ctx, &tmp, low, high, 0, "%.0f", MU_OPT_ALIGNCENTER);
         mu_pop_id(ctx);
         *value = round(tmp);
+        return res;
+}
+
+/* Plain text entry for an integer setting (used by the percentage scale
+   fields): type a number, it clamps and applies immediately. */
+static int int_textbox_setting(mu_Context* ctx, struct config_setting* setting) {
+        struct slot { struct config_setting* setting; char buf[16]; };
+        static struct slot slots[8];
+        static int used;
+        struct slot* sl = NULL;
+        for(int i = 0; i < used; i++)
+                if(slots[i].setting == setting) { sl = &slots[i]; break; }
+        if(!sl) {
+                if(used >= 8) used = 0;
+                sl = &slots[used++];
+                sl->setting = setting;
+                snprintf(sl->buf, sizeof(sl->buf), "%d", *(int*)setting->value);
+        }
+
+        int active = mu_textbox_active(ctx);
+        if(!active)
+                snprintf(sl->buf, sizeof(sl->buf), "%d", *(int*)setting->value);
+
+        int res = hud_textbox(ctx, sl->buf, sizeof(sl->buf), 0);
+        if(res & MU_RES_CHANGE) {
+                char* end = NULL;
+                long v = strtol(sl->buf, &end, 10);
+                if(end != sl->buf) {
+                        if(setting->max > setting->min) {
+                                if(v < setting->min) v = setting->min;
+                                if(v > setting->max) v = setting->max;
+                        }
+                        *(int*)setting->value = (int)v;
+                        hud_settings_commit();
+                }
+        }
+        if(res & MU_RES_SUBMIT) {
+                snprintf(sl->buf, sizeof(sl->buf), "%d", *(int*)setting->value);
+        }
         return res;
 }
 
@@ -8267,6 +8310,9 @@ static void render_setting_row(mu_Context* ctx, struct config_setting* a, int wi
                         if(a->max == 1 && a->min == 0) {
                                 mu_text(ctx, a->name);
                                 mu_checkbox(ctx, "", a->value);
+                        } else if(a->numeric_input) {
+                                mu_text(ctx, a->name);
+                                int_textbox_setting(ctx, a);
                         } else if(a->defaults_length > 0) {
                                 mu_text(ctx, a->name);
                                 int_slider_defaults(ctx, a);

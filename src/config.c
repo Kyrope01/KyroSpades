@@ -58,7 +58,9 @@ struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login =
                                   .custom_crosshair_outline_thickness = 1,
                                   .custom_crosshair_outline_rounded = 0,
                                   .custom_crosshair_dynamic = 1,
-                                  .custom_crosshair_dynamic_splitdist = 7}, settings_tmp;
+                                  .custom_crosshair_dynamic_splitdist = 7,
+                                  .camera_shake = 1, .camera_shake_intensity = 100.0F,
+                                  .free_aim_follow = 0, .free_aim_follow_speed = 1.0F}, settings_tmp;
 /* Settings controls use window-manager points, not drawable pixels. */
 int settings_windowed_width, settings_windowed_height;
 struct list config_keys;
@@ -355,6 +357,8 @@ void config_save() {
         config_seti("client", "free_aim", settings.free_aim);
         config_setf("client", "free_aim_deadzone_h", settings.free_aim_deadzone_h);
         config_setf("client", "free_aim_deadzone_v", settings.free_aim_deadzone_v);
+        config_seti("client", "free_aim_follow", settings.free_aim_follow);
+        config_setf("client", "free_aim_follow_speed", settings.free_aim_follow_speed);
         config_seti("client", "multisamples", settings.multisamples);
         config_seti("client", "render_scale", settings.render_scale);
         config_seti("client", "greedy_meshing", settings.greedy_meshing);
@@ -484,6 +488,7 @@ void config_save() {
         config_setf("client", "view_bob_intensity", settings.view_bob_intensity);
         config_seti("client", "land_dip", settings.land_dip);
         config_seti("client", "camera_shake", settings.camera_shake);
+        config_setf("client", "camera_shake_intensity", settings.camera_shake_intensity);
         config_seti("client", "textured_blocks", settings.textured_blocks);
         config_seti("client", "skin_spade", settings.skin_spade);
         config_seti("client", "skin_grenade", settings.skin_grenade);
@@ -619,6 +624,9 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.free_aim, free_aim, atoi(value) ? 1 : 0);
                 IMPORT_SETTING(settings.free_aim_deadzone_h, free_aim_deadzone_h, fmaxf(0.0F, fminf(45.0F, atof(value))));
                 IMPORT_SETTING(settings.free_aim_deadzone_v, free_aim_deadzone_v, fmaxf(0.0F, fminf(45.0F, atof(value))));
+                IMPORT_SETTING(settings.free_aim_follow, free_aim_follow, atoi(value) ? 1 : 0);
+                IMPORT_SETTING(settings.free_aim_follow_speed, free_aim_follow_speed,
+                               fmaxf(0.0F, fminf(4.0F, atof(value))));
                 IMPORT_SETTING(settings.spectator_speed, spectator_speed, max(0.1F, min(4.F, atof(value))));
                 IMPORT_SETTING(settings.spectator_acceleration, spectator_acceleration, max(10.0F, min(200.0F, atof(value))));
                 IMPORT_SETTING(settings.spectator_fog_distance, spectator_fog_distance, max(5.f, min(512.f, atof(value))));
@@ -729,6 +737,8 @@ IMPORT_SETTING(settings.camera_movement, camera_movement, atoi(value));
                 IMPORT_SETTING(settings.view_bob_intensity, view_bob_intensity, fmaxf(0.0F, fminf(10.0F, atof(value))));
                 IMPORT_SETTING(settings.land_dip, land_dip, atoi(value));
                 IMPORT_SETTING(settings.camera_shake, camera_shake, atoi(value));
+                IMPORT_SETTING(settings.camera_shake_intensity, camera_shake_intensity,
+                               fmaxf(0.0F, fminf(200.0F, atof(value))));
                 IMPORT_SETTING(settings.textured_blocks, textured_blocks, atoi(value));
                 IMPORT_SETTING(settings.skin_spade, skin_spade, max(0, atoi(value)));
                 IMPORT_SETTING(settings.skin_grenade, skin_grenade, max(0, atoi(value)));
@@ -1930,6 +1940,7 @@ void config_reload() {
                          &(struct config_setting) {
                                  .value = &settings_tmp.ui_scale,
                                  .type = CONFIG_TYPE_INT,
+                                 .numeric_input = 1,
                                  .min = 100,
                                  .max = 200,
                                  .help = "Scales menu text and controls for your screen: 125% default, 200% largest",
@@ -1948,6 +1959,7 @@ void config_reload() {
                          &(struct config_setting) {
                                  .value = &settings_tmp.hud_scale,
                                  .type = CONFIG_TYPE_INT,
+                                 .numeric_input = 1,
                                  .min = 50,
                                  .max = 200,
                                  .defaults = 50, 75, 100, 125, 150, 175, 200,
@@ -2249,12 +2261,56 @@ void config_reload() {
                          });
         list_add(&config_settings,
                          &(struct config_setting) {
+                                 .value = &settings_tmp.camera_shake,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .help = "Camera shake from gunfire and explosions (view-only)",
+                                 .name = "Camera shake",
+                                 .category = "Weapon Settings",
+                                 .subcategory = "Camera Shake",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.camera_shake_intensity,
+                                 .type = CONFIG_TYPE_FLOAT,
+                                 .min = 0,
+                                 .max = 200,
+                                 .help = "Camera shake strength in percent (100 = default)",
+                                 .name = "Camera shake intensity",
+                                 .category = "Weapon Settings",
+                                 .subcategory = "Camera Shake",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
                                  .value = &settings_tmp.free_aim,
                                  .type = CONFIG_TYPE_INT,
                                  .min = 0,
                                  .max = 1,
                                  .help = "Move the crosshair inside a deadzone before the view follows",
                                  .name = "Free aim",
+                                 .category = "Weapon Settings",
+                                 .subcategory = "Free Aim",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.free_aim_follow,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .help = "Camera slowly turns toward the crosshair while in free aim",
+                                 .name = "Camera follows crosshair",
+                                 .category = "Weapon Settings",
+                                 .subcategory = "Free Aim",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.free_aim_follow_speed,
+                                 .type = CONFIG_TYPE_FLOAT,
+                                 .min = 0,
+                                 .max = 4,
+                                 .help = "How quickly the camera turns toward the crosshair in free aim",
+                                 .name = "Crosshair follow speed",
                                  .category = "Weapon Settings",
                                  .subcategory = "Free Aim",
                          });
@@ -2289,6 +2345,28 @@ void config_reload() {
                                  .max = 1,
                                  .help = "Dead player models remain permanently on the map",
                                  .name = "Disable corpse despawn",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.camera_shake,
+                                 .type = CONFIG_TYPE_INT,
+                                 .min = 0,
+                                 .max = 1,
+                                 .help = "Camera shake from gunfire and explosions (view-only)",
+                                 .name = "Camera shake",
+                                 .category = "General",
+                                 .subcategory = "Camera Shake",
+                         });
+        list_add(&config_settings,
+                         &(struct config_setting) {
+                                 .value = &settings_tmp.camera_shake_intensity,
+                                 .type = CONFIG_TYPE_FLOAT,
+                                 .min = 0,
+                                 .max = 200,
+                                 .help = "Camera shake strength in percent (100 = default)",
+                                 .name = "Camera shake intensity",
+                                 .category = "General",
+                                 .subcategory = "Camera Shake",
                          });
 
         /* ── Gameplay feel / network smoothing (all client-side, view-only) ── */
@@ -2613,6 +2691,7 @@ void config_reload() {
                                  .help = "Base field of view used to calculate 2x rifle sight zoom",
                                  .name = "Rifle ADS FOV",
                                  .category = "Weapon Settings",
+                                 .subcategory = "ADS FOV",
                          });
 
         list_add(&config_settings,
@@ -2624,6 +2703,7 @@ void config_reload() {
                                  .help = "Base field of view used to calculate 2x shotgun sight zoom",
                                  .name = "Shotgun ADS FOV",
                                  .category = "Weapon Settings",
+                                 .subcategory = "ADS FOV",
                          });
 
         list_add(&config_settings,
@@ -2635,6 +2715,7 @@ void config_reload() {
                                  .help = "Base field of view used to calculate 2x SMG sight zoom",
                                  .name = "SMG ADS FOV",
                                  .category = "Weapon Settings",
+                                 .subcategory = "ADS FOV",
                          });
 
         list_add(&config_settings,

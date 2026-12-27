@@ -191,8 +191,18 @@ void camera_freeaim_reset(void) {
 	camera_crosshair_rot_y = camera_muzzle_rot_y = camera_rot_y;
 }
 
+/* ADS holds the crosshair dead-centre so shots stay precise: free aim is
+   suspended while aiming down sights. */
+static int camera_freeaim_ads_active(void) {
+	if(camera_mode != CAMERAMODE_FPS || local_player_id < 0 || local_player_id >= PLAYERS_MAX)
+		return 0;
+	struct Player* p = &players[local_player_id];
+	return p->alive && p->held_item == TOOL_GUN && p->input.buttons.rmb
+		&& (!p->input.keys.sprint || p->input.keys.crouch);
+}
+
 void camera_freeaim_update_muzzle(float dt) {
-	if(!settings.free_aim || camera_mode != CAMERAMODE_FPS) {
+	if(!settings.free_aim || camera_mode != CAMERAMODE_FPS || camera_freeaim_ads_active()) {
 		camera_freeaim_reset();
 		return;
 	}
@@ -205,10 +215,21 @@ void camera_freeaim_update_muzzle(float dt) {
 	if(a > 1.0F) a = 1.0F;
 	camera_muzzle_rot_x += camera_angle_delta(camera_crosshair_rot_x, camera_muzzle_rot_x) * a;
 	camera_muzzle_rot_y += (camera_crosshair_rot_y - camera_muzzle_rot_y) * a;
+
+	/* Optional: the character slowly turns its view toward the crosshair so the
+	   offset closes on its own instead of staying parked off-centre. Off by
+	   default; the slider scales the turn rate (1 = base slow speed). */
+	if(settings.free_aim_follow && settings.free_aim_follow_speed > 0.01F) {
+		const float look_tau = 0.70F / settings.free_aim_follow_speed;
+		float la = isfinite(dt) && dt > 0.0F ? -expm1f(-dt / look_tau) : 0.0F;
+		camera_rot_x += camera_angle_delta(camera_crosshair_rot_x, camera_rot_x) * la;
+		camera_rot_y += (camera_crosshair_rot_y - camera_rot_y) * la;
+		camera_overflow_adjust();
+	}
 }
 
 void camera_look_delta(float yaw_delta, float pitch_delta) {
-	if(settings.free_aim && camera_mode == CAMERAMODE_FPS) {
+	if(settings.free_aim && camera_mode == CAMERAMODE_FPS && !camera_freeaim_ads_active()) {
 		camera_crosshair_rot_x -= yaw_delta;
 		camera_crosshair_rot_y += pitch_delta;
 

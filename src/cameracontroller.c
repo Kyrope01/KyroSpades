@@ -338,7 +338,7 @@ void cameracontroller_fps(float dt) {
 		view_offset.x = view_offset.y = view_offset.z = 0.0F;
 	}
 	cam_land_dip *= expf(-dt * 7.5F);
-	cam_shake_value *= expf(-dt * 5.0F);
+	cam_shake_value *= expf(-dt * 10.0F);
 	if(crouch_cam_offset != 0.0F) {
 		crouch_cam_offset *= expf(-40.0F * fmaxf(dt, 0.0F));
 		if(fabsf(crouch_cam_offset) < 0.001F)
@@ -502,6 +502,7 @@ void cameracontroller_fps_render() {
 		   wallop (the original pure-quadratic 0.006 was sub-perceptual) */
 		float t = game_time();
 		float amp = cam_shake_value * cam_shake_value * 0.02F + cam_shake_value * 0.012F;
+		amp *= fmaxf(0.0F, settings.camera_shake_intensity) / 100.0F;
 		rx += (sinf(t * 137.0F) + 0.5F * sinf(t * 311.0F)) * amp;
 		ry += (sinf(t * 181.0F + 1.3F) + 0.5F * sinf(t * 271.0F + 0.4F)) * amp * 0.8F;
 	}
