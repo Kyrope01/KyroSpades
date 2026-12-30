@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess,tempfile
 root=Path(__file__).resolve().parents[1];s=(root/'src/recorder.c').read_text();enabled=s[s.index('#else /* NO_FFMPEG */'):]
-cap=enabled[enabled.index('void recorder_capture_frame(void) {'):enabled.index('\nvoid recorder_shutdown')]
+cap=enabled[enabled.index('/* \u2500\u2500 Capture buffer pool'):enabled.index('/* \u2500\u2500 Recording (F7) state')]+enabled[enabled.index('void recorder_capture_frame(void) {'):enabled.index('\nvoid recorder_shutdown')]
 audio=enabled[enabled.index('static void recorder_encode_audio('):enabled.index('\n/* Timestamps are measured')]
 cap_stub=r'''
 #include <stdlib.h>
@@ -17,6 +17,7 @@ cap_stub=r'''
 #define GL_RGBA 1
 #define GL_UNSIGNED_BYTE 2
 #define log_warn(...) ((void)0)
+#define log_info(...) ((void)0)
 typedef struct {unsigned char*data;int size;int64_t capture_time_us;} RawFrame;
 static RawFrame rec_raw_frames[8],raw_frames[8];
 static int rec_running=1,buf_running=1,rec_encode_thread_running=1,encode_thread_running=1;
@@ -25,6 +26,8 @@ static pthread_mutex_t rec_raw_mutex=PTHREAD_MUTEX_INITIALIZER,raw_mutex=PTHREAD
 static pthread_cond_t rec_raw_cond=PTHREAD_COND_INITIALIZER,raw_cond=PTHREAD_COND_INITIALIZER;
 static struct {int window_width,window_height;} settings={2,2};
 static double last_capture_time;static int target_fps=60,reads,stops,buffer_stops;
+static int64_t rec_start_time=0;
+#define REC_MAX_SECONDS 600
 static double window_time(void){static double x;return x+=1;}
 static int64_t av_gettime(void){return 55;}
 static void glReadBuffer(int b){(void)b;}
@@ -56,6 +59,11 @@ int main(void){recorder_capture_frame();assert(reads==1&&rec_raw_count==1&&raw_c
  /* A failed readback must not queue an uninitialised frame. */
  last_capture_time=0;read_error=1;rec_raw_count=0;raw_count=0;
  recorder_capture_frame();assert(rec_raw_count==0&&raw_count==0);
+ /* A recording longer than the cap stops itself instead of growing forever. */
+ last_capture_time=0;read_error=0;rec_running=1;buf_running=0;stops=0;
+ rec_start_time=-2000000000LL;reads=0;
+ recorder_capture_frame();assert(stops==1&&reads==0);
+ frame_pool_clear();
  puts("recorder shared read and resize stop passed");}
 '''
 audio_stub=r'''
