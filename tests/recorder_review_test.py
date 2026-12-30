@@ -48,8 +48,12 @@ int main(void){recorder_capture_frame();assert(reads==1&&rec_raw_count==1&&raw_c
  free(rec_raw_frames[0].data);free(raw_frames[0].data);
  rec_raw_count=MAX_RAW_FRAMES;raw_count=MAX_RAW_FRAMES;recorder_capture_frame();assert(reads==2);
  settings.window_width=3;recorder_capture_frame();assert(stops==1&&buffer_stops==1&&reads==2);
- /* A failed readback must not queue an uninitialised frame. */
+ /* A leftover GL error from earlier in the frame must not cost the capture. */
  rec_running=1;buf_running=1;settings.window_width=2;settings.window_height=2;
+ last_capture_time=0;pending_gl_error=1;rec_raw_count=0;raw_count=0;
+ recorder_capture_frame();assert(rec_raw_count==1&&raw_count==1);
+ free(rec_raw_frames[0].data);free(raw_frames[0].data);
+ /* A failed readback must not queue an uninitialised frame. */
  last_capture_time=0;read_error=1;rec_raw_count=0;raw_count=0;
  recorder_capture_frame();assert(rec_raw_count==0&&raw_count==0);
  puts("recorder shared read and resize stop passed");}
@@ -207,8 +211,8 @@ with tempfile.TemporaryDirectory() as d:
 int main(void){
  /* 35 s PCM ring against a 30 s video ring: the video starts 5 s into the audio. */
  int64_t lead=-1;int skip=recorder_replay_audio_align(5000000,35000000,35*192000,35*48000/1024,&lead);
- assert(skip==(int)((5000000LL*48000/1024)/1000000));
- assert(lead>=0&&lead<21334);
+ /* rounded up: 235 blocks = 5.013 s, leaving the first kept block 13.255 ms late */
+ assert(skip==235);assert(lead==235*(1024LL*1000000/48000)-5000000);
  /* Same windows: nothing to drop, nothing to delay. */
  lead=-1;skip=recorder_replay_audio_align(0,30000000,30*192000,30*48000/1024,&lead);
  assert(skip==0&&lead==0);

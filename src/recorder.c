@@ -1227,9 +1227,14 @@ void recorder_buffer_start(void) {
     vbuf_write_idx = 0;
     vbuf_count = 0;
     vbuf_duration = 0;
+    /* The audio thread stays alive across a stop/start (a running recording
+       keeps it), so the ring state it also touches is reset under its lock. */
+    pthread_mutex_lock(&pcm_mutex);
     pcm_write_byte = 0;
     pcm_bytes = 0;
     pcm_audio_end_us = 0;
+    pthread_mutex_unlock(&pcm_mutex);
+    buf_last_pts = -1;
 
     buffer_start_time = av_gettime();
 
@@ -1260,7 +1265,6 @@ void recorder_buffer_start(void) {
 
     buf_set_running(1);
     last_capture_time = 0;
-    buf_last_pts = -1;
     if(audio_thread_running && audio_has_failed())
         chat_add(0, 0xFFFF44, "Audio capture unavailable; stop both recorder modes to retry");
     log_info("Recorder: replay buffer started");
@@ -1343,29 +1347,41 @@ void recorder_toggle_buffer(void) {
 
 /* The PCM ring keeps a few seconds more history than the video ring. Return
    how many whole 1024-frame blocks of audio pre-date the first video frame
-   and put the remaining sub-block offset (or the delay, when the audio starts
-   later than the video) into *lead_us. */
+   and put the delay of the first kept block into *lead_us. */
 static int recorder_replay_audio_align(int64_t video_start_us, int64_t audio_end_us,
                                        int pcm_bytes_total, int pcm_frames, int64_t* lead_us) {
     *lead_us = 0;
     if(pcm_frames <= 1 || audio_end_us == 0 || pcm_bytes_total <= 0)
         return 0;
+    const int64_t block_us = (int64_t)1024 * 1000000 / 48000;
     const int64_t audio_start_us = audio_end_us
             - (int64_t)pcm_bytes_total * 1000000 / (48000 * 2 * 2);
-    int64_t offset_us = video_start_us - audio_start_us;
-    int skip_blocks = 0;
-    if(offset_us > 0) {
-        const int64_t block_us = (int64_t)1024 * 1000000 / 48000;
-        int64_t blocks = offset_us / block_us;
-        if(blocks > (int64_t)pcm_frames - 1)
-            blocks = (int64_t)pcm_frames - 1;
-        skip_blocks = (int)blocks;
-        offset_us -= (int64_t)skip_blocks * block_us;
-    } else {
-        offset_us = -offset_us;
+
+    /* Audio that only starts after the first video frame is delayed by the
+       gap; there is nothing in front of it to drop. */
+    if(audio_start_us >= video_start_us) {
+        *lead_us = audio_start_us - video_start_us;
+        return 0;
     }
-    *lead_us = offset_us;
-    return skip_blocks;
+
+    /* Drop every block that ends at or before the first video frame. Rounding
+       up (never down) keeps the first kept sample at or after the video start,
+       so the residue is a positive delay that can be applied exactly instead
+       of pushing the audio past it by the remainder twice. */
+    int64_t blocks = (video_start_us - audio_start_us + block_us - 1) / block_us;
+    if(blocks > (int64_t)pcm_frames - 1)
+        blocks = (int64_t)pcm_frames - 1;
+    const int64_t first_kept_us = audio_start_us + blocks * block_us;
+    int64_t lead = first_kept_us - video_start_us;
+    /* The cap above can leave the audio entirely in the past (a capture that
+       stopped long ago); pinning the lead to one block keeps that from turning
+       into a delay of minutes. */
+    if(lead < 0)
+        lead = 0;
+    if(lead > block_us)
+        lead = block_us;
+    *lead_us = lead;
+    return (int)blocks;
 }
 
 int recorder_save_replay(void) {
@@ -1717,7 +1733,7 @@ void recorder_capture_frame(void) {
        would give a mismatch readback instead of the frame the player sees.
        Pending errors are drained first so the check below only answers for
        this readback and not for anything the frame did earlier. */
-    while(glGetError() != GL_NO_ERROR) {}
+    for(int guard = 0; guard < 64 && glGetError() != GL_NO_ERROR; guard++) {}
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)window_gl_default_framebuffer);
     glReadBuffer(GL_BACK);
     glReadPixels(0, 0, cur_w, cur_h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
