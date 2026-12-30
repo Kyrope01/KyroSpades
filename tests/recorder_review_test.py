@@ -32,10 +32,10 @@ static void glReadBuffer(int b){(void)b;}
 #define GL_NO_ERROR 0
 typedef unsigned int GLuint;
 int window_gl_default_framebuffer=0;
-static int bound_fbo=-1,read_error=0;
+static int bound_fbo=-1,read_error=0,pending_gl_error=0;
 static void glBindFramebuffer(int t,int fbo){(void)t;bound_fbo=fbo;}
-static int glGetError(void){return read_error;}
-static void glReadPixels(int x,int y,int w,int h,int fmt,int type,void*p){(void)x;(void)y;(void)fmt;(void)type;reads++;memset(p,42,w*h*4);}
+static int glGetError(void){int e=pending_gl_error;pending_gl_error=0;return e;}
+static void glReadPixels(int x,int y,int w,int h,int fmt,int type,void*p){(void)x;(void)y;(void)fmt;(void)type;reads++;memset(p,42,w*h*4);pending_gl_error=read_error;}
 static void chat_add(int a,int b,const char*c){(void)a;(void)b;(void)c;}
 static void audio_notify_events(void){}
 static void recorder_stop_recording(void){stops++;rec_running=0;}
@@ -101,7 +101,7 @@ ring_stub=r'''
 #define AV_PKT_FLAG_KEY 1
 typedef struct {int64_t pts,duration;int flags;int id;} AVPacket;
 typedef struct {int num,den;} AVRational;
-static int av_q2d(AVRational t){return t.num*(1.0/t.den);}
+static double av_q2d(AVRational t){return t.num*(1.0/t.den);}
 static void av_packet_free(AVPacket**p){free(*p);*p=NULL;}
 typedef struct {AVRational time_base;} AVCodecContext;
 static AVCodecContext* venc_ctx;
@@ -116,10 +116,11 @@ int main(void){
  for(int i=0;i<8;i++){AVPacket*p=calloc(1,sizeof*p);p->pts=i;p->duration=1;p->id=i;
   p->flags=(i==0||i==5)?AV_PKT_FLAG_KEY:0;vbuf_push(p);}
  assert(vbuf_count==8);
- vbuf_trim(3.0/60.0);
+ vbuf_trim(4.0/60.0);
+ assert(vbuf_count==3); /* the four oldest packets really were dropped */
  int old=oldest_idx(vbuf_write_idx,vbuf_count);
  assert(vbuf_count>0&&vbuf[old]->flags&AV_PKT_FLAG_KEY);
- assert(vbuf_duration<=1.001*3.0/60.0+1e-9);
+ assert(vbuf_duration<=1.001*4.0/60.0+1e-9);
  /* trimming never empties the ring */
  vbuf_trim(0.0);
  assert(vbuf_count>=1);assert(vbuf[oldest_idx(vbuf_write_idx,vbuf_count)]!=NULL);

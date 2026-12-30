@@ -1714,7 +1714,10 @@ void recorder_capture_frame(void) {
     if(!pixels) return;
     /* Read the on-screen framebuffer and not whatever FBO a pass may have left
        bound, exactly as screenshot_capture() does: a stale FBO of another size
-       would give a mismatch readback instead of the frame the player sees. */
+       would give a mismatch readback instead of the frame the player sees.
+       Pending errors are drained first so the check below only answers for
+       this readback and not for anything the frame did earlier. */
+    while(glGetError() != GL_NO_ERROR) {}
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)window_gl_default_framebuffer);
     glReadBuffer(GL_BACK);
     glReadPixels(0, 0, cur_w, cur_h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
