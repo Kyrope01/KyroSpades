@@ -28,6 +28,13 @@ static double last_capture_time;static int target_fps=60,reads,stops,buffer_stop
 static double window_time(void){static double x;return x+=1;}
 static int64_t av_gettime(void){return 55;}
 static void glReadBuffer(int b){(void)b;}
+#define GL_FRAMEBUFFER 3
+#define GL_NO_ERROR 0
+typedef unsigned int GLuint;
+int window_gl_default_framebuffer=0;
+static int bound_fbo=-1,read_error=0;
+static void glBindFramebuffer(int t,int fbo){(void)t;bound_fbo=fbo;}
+static int glGetError(void){return read_error;}
 static void glReadPixels(int x,int y,int w,int h,int fmt,int type,void*p){(void)x;(void)y;(void)fmt;(void)type;reads++;memset(p,42,w*h*4);}
 static void chat_add(int a,int b,const char*c){(void)a;(void)b;(void)c;}
 static void audio_notify_events(void){}
@@ -35,12 +42,16 @@ static void recorder_stop_recording(void){stops++;rec_running=0;}
 static void recorder_buffer_stop(void){buffer_stops++;buf_running=0;}
 '''
 cap_check=r'''
-int main(void){recorder_capture_frame();assert(reads==1&&rec_raw_count==1&&raw_count==1);
+int main(void){recorder_capture_frame();assert(reads==1&&rec_raw_count==1&&raw_count==1);assert(bound_fbo==window_gl_default_framebuffer);
  assert(rec_raw_frames[0].data!=raw_frames[0].data&&rec_raw_frames[0].data[0]==42&&raw_frames[0].data[0]==42);
  assert(rec_raw_frames[0].capture_time_us==raw_frames[0].capture_time_us);
  free(rec_raw_frames[0].data);free(raw_frames[0].data);
  rec_raw_count=MAX_RAW_FRAMES;raw_count=MAX_RAW_FRAMES;recorder_capture_frame();assert(reads==2);
  settings.window_width=3;recorder_capture_frame();assert(stops==1&&buffer_stops==1&&reads==2);
+ /* A failed readback must not queue an uninitialised frame. */
+ rec_running=1;buf_running=1;settings.window_width=2;settings.window_height=2;
+ last_capture_time=0;read_error=1;rec_raw_count=0;raw_count=0;
+ recorder_capture_frame();assert(rec_raw_count==0&&raw_count==0);
  puts("recorder shared read and resize stop passed");}
 '''
 audio_stub=r'''
@@ -77,6 +88,50 @@ assert 'while(pkt && avcodec_receive_packet(rec_venc_ctx, pkt)' in enabled
 assert 'while(pkt && avcodec_receive_packet(venc_ctx, pkt)' in enabled
 assert 'avcodec_parameters_copy(vs->codecpar, buf_codecpar)' in enabled
 assert 'if(!buf_running || !buf_codecpar)' in enabled
+
+# --- Replay ring trimming must stop on a keyframe -------------------------
+ring=enabled[enabled.index('static int oldest_idx('):enabled.index('/* \u2550')]
+ring_stub=r'''
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <assert.h>
+#include <pthread.h>
+#define MAX_PACKETS 8
+#define AV_PKT_FLAG_KEY 1
+typedef struct {int64_t pts,duration;int flags;int id;} AVPacket;
+typedef struct {int num,den;} AVRational;
+static int av_q2d(AVRational t){return t.num*(1.0/t.den);}
+static void av_packet_free(AVPacket**p){free(*p);*p=NULL;}
+typedef struct {AVRational time_base;} AVCodecContext;
+static AVCodecContext* venc_ctx;
+static int vbuf_write_idx,vbuf_count;static double vbuf_duration;
+static AVPacket* vbuf[MAX_PACKETS];
+static pthread_mutex_t vbuf_mutex=PTHREAD_MUTEX_INITIALIZER;
+'''
+ring_check=r'''
+int main(void){
+ static AVCodecContext ctx={.time_base={1,60}};venc_ctx=&ctx;
+ /* 8 packets, 1 tick each, keyframes at 0 and 5 */
+ for(int i=0;i<8;i++){AVPacket*p=calloc(1,sizeof*p);p->pts=i;p->duration=1;p->id=i;
+  p->flags=(i==0||i==5)?AV_PKT_FLAG_KEY:0;vbuf_push(p);}
+ assert(vbuf_count==8);
+ vbuf_trim(3.0/60.0);
+ int old=oldest_idx(vbuf_write_idx,vbuf_count);
+ assert(vbuf_count>0&&vbuf[old]->flags&AV_PKT_FLAG_KEY);
+ assert(vbuf_duration<=1.001*3.0/60.0+1e-9);
+ /* trimming never empties the ring */
+ vbuf_trim(0.0);
+ assert(vbuf_count>=1);assert(vbuf[oldest_idx(vbuf_write_idx,vbuf_count)]!=NULL);
+ while(vbuf_count>0) vbuf_drop_oldest();
+ puts("replay ring trims to a keyframe passed");}
+'''
+with tempfile.TemporaryDirectory() as d:
+ p=Path(d);(p/'ring.c').write_text(ring_stub+ring+ring_check)
+ subprocess.run(['cc','-std=gnu99','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',str(p/'ring.c'),'-o',str(p/'ring')],check=True)
+ subprocess.run([str(p/'ring')],check=True)
+
+
 assert 'int mux_a_count = a_count;' in enabled
 assert 'int idx = (oldest_idx(vbuf_write_idx, vbuf_count) + i) % MAX_PACKETS;' in enabled
 # Run the actual PulseAudio worker with a read paused across replay stop.
@@ -93,13 +148,16 @@ worker_stub=r'''
 #define log_warn(...) ((void)0)
 #define PA_SAMPLE_S16LE 1
 #define PA_STREAM_RECORD 1
+#define PA_STREAM_ADJUST_LATENCY 2
 typedef struct {int format,rate,channels;} pa_sample_spec;typedef int pa_simple;
+typedef struct {uint32_t maxlength,tlength,prebuf,minreq,fragsize;} pa_buffer_attr;
 static pthread_mutex_t pcm_mutex=PTHREAD_MUTEX_INITIALIZER,rec_pcm_mutex=PTHREAD_MUTEX_INITIALIZER,audio_state_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;static pthread_cond_t cond=PTHREAD_COND_INITIALIZER;
 static int ready,proceed,reads,audio_thread_running=1,buf_running=1,rec_running=1;
 static unsigned char* pcm_buf;static int pcm_write_byte,pcm_bytes,pcm_max_bytes=8192;
 static int16_t*rec_pcm_buf;static int rec_pcm_frames,rec_pcm_capacity=48000,rec_pcm_truncated;
 static int64_t rec_audio_start_us,rec_start_time=1000000;
+static int64_t pcm_audio_end_us;
 #define AUDIO_EVENT_CAPTURE_LOST 1
 #define AUDIO_EVENT_PCM_FULL 2
 static int reported;
@@ -112,6 +170,7 @@ static struct {char audio_monitor_source[16];} settings;
 static int audio_is_running(void){pthread_mutex_lock(&audio_state_mutex);int a=audio_thread_running;pthread_mutex_unlock(&audio_state_mutex);return a;}
 static pa_simple* pa_simple_new(void*a,const char*b,int c,const char*d,const char*e,const pa_sample_spec*f,void*g,void*h,int*i){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;static int x;return &x;}
 #define pa_strerror(i) "error"
+static int pa_simple_get_latency(pa_simple*s,int*e){(void)s;(void)e;return 0;}
 static int pa_simple_read(pa_simple*s,void*buf,int n,void*e){(void)s;(void)e;if(reads++)return -1;pthread_mutex_lock(&gate);ready=1;pthread_cond_signal(&cond);while(!proceed)pthread_cond_wait(&cond,&gate);pthread_mutex_unlock(&gate);memset(buf,7,n);return 0;}
 static void pa_simple_free(pa_simple*s){(void)s;}
 '''
@@ -138,3 +197,32 @@ int main(void) {assert(recorder_audio_lead_us(4000000,1000000)==3000000);assert(
 ''')
  subprocess.run(['cc','-std=gnu99','-Wall','-Wextra','-Werror',str(p/'lead.c'),'-o',str(p/'lead')],check=True);subprocess.run([str(p/'lead')],check=True)
 assert 'a_pts_arr[a_written] - a_pts_offset + audio_lead' in enabled
+
+# Replay audio alignment: the PCM ring keeps 5 s more history than the video
+# ring, so the audio that predates the first video frame must be dropped.
+align=enabled[enabled.index('static int recorder_replay_audio_align('):enabled.index('\nint recorder_save_replay')]
+with tempfile.TemporaryDirectory() as d:
+ p=Path(d);(p/'align.c').write_text('#include <stdint.h>\n#include <assert.h>\n#include <stdio.h>\n'+align+r'''
+int main(void){
+ /* 35 s PCM ring against a 30 s video ring: the video starts 5 s into the audio. */
+ int64_t lead=-1;int skip=recorder_replay_audio_align(5000000,35000000,35*192000,35*48000/1024,&lead);
+ assert(skip==(int)((5000000LL*48000/1024)/1000000));
+ assert(lead>=0&&lead<21334);
+ /* Same windows: nothing to drop, nothing to delay. */
+ lead=-1;skip=recorder_replay_audio_align(0,30000000,30*192000,30*48000/1024,&lead);
+ assert(skip==0&&lead==0);
+ /* The audio starts 1 s after the video: no drop, a positive delay. */
+ lead=-1;skip=recorder_replay_audio_align(0,2000000,192000,48000/1024,&lead);
+ assert(skip==0&&lead==1000000);
+ /* Guards: no timestamp, no frames, or a single frame. */
+ lead=-1;assert(recorder_replay_audio_align(5000000,0,192000,100,&lead)==0&&lead==0);
+ lead=-1;assert(recorder_replay_audio_align(5000000,9000000,0,100,&lead)==0&&lead==0);
+ lead=-1;assert(recorder_replay_audio_align(5000000,9000000,192000,1,&lead)==0&&lead==0);
+ /* The skip can never consume the whole recording. */
+ lead=-1;assert(recorder_replay_audio_align(999999999,9000000,3*4096,3,&lead)==2);
+ puts("replay audio alignment passed");}
+''')
+ subprocess.run(['cc','-std=gnu99','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',str(p/'align.c'),'-o',str(p/'align')],check=True)
+ subprocess.run([str(p/'align')],check=True)
+assert 'recorder_replay_audio_align(v_start_us, pcm_end_us' in enabled
+assert 'a_pts_arr[a_written] - a_pts_offset + replay_audio_lead' in enabled

@@ -80,6 +80,8 @@ typedef struct {
 static int rec_running = 0;
 static int rec_frames = 0;
 static int64_t rec_start_time = 0;
+/* Last pts handed to the recording encoder; -1 before the first frame. */
+static int64_t rec_last_pts = -1;
 static int rec_buf_w = 0, rec_buf_h = 0;
 
 /* Recording-specific encoder pipeline */
@@ -138,10 +140,15 @@ static unsigned char* pcm_buf = NULL;
 static int pcm_write_byte = 0;
 static int pcm_bytes = 0;
 static int pcm_max_bytes = 0;
+/* Wall-clock time (av_gettime) of the end of the newest PCM block in the
+   ring, so a replay can be aligned to the video's first frame. */
+static int64_t pcm_audio_end_us = 0;
 
 /* Buffer-specific dimensions (set at start, never change) */
 static int buf_w = 0, buf_h = 0;
 static int64_t buffer_start_time = 0;
+/* Last pts handed to the replay encoder; -1 before the first frame. */
+static int64_t buf_last_pts = -1;
 
 /* ── Shared state ──────────────────────────────────────────────────── */
 static pthread_t audio_thread;
@@ -307,16 +314,30 @@ static void vbuf_push(AVPacket* pkt) {
     pthread_mutex_unlock(&vbuf_mutex);
 }
 
+static void vbuf_drop_oldest(void) {
+    int old = oldest_idx(vbuf_write_idx, vbuf_count);
+    if(vbuf[old]) {
+        vbuf_duration -= packet_duration_sec(vbuf[old], venc_ctx->time_base);
+        av_packet_free(&vbuf[old]);
+        vbuf[old] = NULL;
+    }
+    vbuf_count--;
+}
+
 static void vbuf_trim(double max_dur) {
     pthread_mutex_lock(&vbuf_mutex);
     while(vbuf_duration > max_dur && vbuf_count > 1) {
-        int old = oldest_idx(vbuf_write_idx, vbuf_count);
-        if(vbuf[old]) {
-            vbuf_duration -= packet_duration_sec(vbuf[old], venc_ctx->time_base);
-            av_packet_free(&vbuf[old]);
-            vbuf[old] = NULL;
+        vbuf_drop_oldest();
+        /* A saved replay has to start on a keyframe. The ring is cut by time,
+           so the packet that becomes the oldest is usually a P-frame whose
+           references were just dropped: the first GOP of the replay would
+           decode as garbage. Drop the rest of that open GOP too. */
+        while(vbuf_count > 1) {
+            int nxt = oldest_idx(vbuf_write_idx, vbuf_count);
+            if(vbuf[nxt] && (vbuf[nxt]->flags & AV_PKT_FLAG_KEY))
+                break;
+            vbuf_drop_oldest();
         }
-        vbuf_count--;
     }
     pthread_mutex_unlock(&vbuf_mutex);
 }
@@ -452,6 +473,7 @@ static void recorder_free_buffer_resources(void) {
     free(vbuf); vbuf = NULL;
     pthread_mutex_lock(&pcm_mutex);
     free(pcm_buf); pcm_buf = NULL; pcm_bytes = pcm_write_byte = pcm_max_bytes = 0;
+    pcm_audio_end_us = 0;
     pthread_mutex_unlock(&pcm_mutex);
     if(vsws) { sws_freeContext(vsws); vsws = NULL; }
     if(vframe) av_frame_free(&vframe);
@@ -519,6 +541,7 @@ static void recorder_start_recording(void) {
     rec_set_running(1);
     rec_frames = 0;
     last_capture_time = 0;
+    rec_last_pts = -1;
 
     /* Start recording's own encode thread */
     rec_raw_head = rec_raw_tail = rec_raw_count = 0;
@@ -859,13 +882,25 @@ static void* rec_encode_worker_thread(void* arg) {
             rec_vframe->pts = av_rescale_q(rf.capture_time_us - rec_start_time,
                                           (AVRational){1, 1000000},
                                           rec_venc_ctx->time_base);
+            /* The capture gate allows frames 0.9 output ticks apart, and the
+               wall clock is rounded onto the 1/fps grid, so two frames can land
+               on the same tick. A repeated pts makes the MP4 muxer reject the
+               second packet; the frame is then missing from the bitstream while
+               later P-frames still reference it, smearing the picture until the
+               next keyframe. Keep pts strictly increasing instead. */
+            if(rec_vframe->pts <= rec_last_pts)
+                rec_vframe->pts = rec_last_pts + 1;
+            int64_t rec_gap = rec_last_pts >= 0 ? rec_vframe->pts - rec_last_pts : 1;
+            rec_last_pts = rec_vframe->pts;
             int ret = avcodec_send_frame(rec_venc_ctx, rec_vframe);
             if(ret < 0) {
                 log_error("Recorder: recording video encode send failed");
             } else {
                 AVPacket* pkt = av_packet_alloc();
                 while(pkt && avcodec_receive_packet(rec_venc_ctx, pkt) == 0) {
-                    pkt->duration = 1;
+                    /* Real frame spacing rather than a fixed tick: the muxer and
+                       the replay ring both used to over-count a slow capture. */
+                    pkt->duration = rec_gap;
                     pthread_mutex_lock(&rec_vmutex);
                     if(rec_vcount >= rec_vcapacity) {
                         rec_vcapacity = rec_vcapacity ? rec_vcapacity * 2 : 4096;
@@ -907,9 +942,26 @@ static void* audio_capture_thread(void* arg) {
         .channels = 2
     };
     int error;
+    /* An explicit small record buffer is essential: with attr == NULL the
+       server hands out its default (~2 s) record buffer, so every read
+       returns audio that was captured seconds earlier (and the newest
+       seconds are still buffered when capture stops). The fragment is one
+       1024-frame block; four blocks of buffer keep a slow consumer from
+       overrunning while the standing latency stays measured and compensated
+       by pa_simple_get_latency() below rather than ignored. */
+    const int block_frames = 1024;
+    const int frame_bytes = block_frames * 2 * 2; /* S16LE, stereo */
+    const int64_t block_us = (int64_t)block_frames * 1000000 / 48000;
+    pa_buffer_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.maxlength = (uint32_t)(frame_bytes * 4);
+    attr.tlength = (uint32_t)-1;
+    attr.prebuf = (uint32_t)-1;
+    attr.minreq = (uint32_t)-1;
+    attr.fragsize = (uint32_t)frame_bytes;
     pa_simple* s = pa_simple_new(NULL, "KyroSpades", PA_STREAM_RECORD,
                                  settings.audio_monitor_source[0] ? settings.audio_monitor_source : NULL,
-                                 "replay-buffer", &ss, NULL, NULL, &error);
+                                 "replay-buffer", &ss, NULL, &attr, &error);
     if(!s) {
         log_warn("Recorder: audio capture unavailable: %s", pa_strerror(error));
         audio_report_event(AUDIO_EVENT_CAPTURE_LOST);
@@ -917,7 +969,6 @@ static void* audio_capture_thread(void* arg) {
     }
 
     unsigned char read_buf[1024 * 2 * 2];
-    const int frame_bytes = sizeof(read_buf);
 
     while(audio_is_running()) {
         if(pa_simple_read(s, read_buf, frame_bytes, &error) < 0) {
@@ -927,10 +978,16 @@ static void* audio_capture_thread(void* arg) {
             }
             break;
         }
-        /* pa_simple does not supply per-sample timestamps. Approximate the
-           first sample as one block before read completion; server buffering
-           can make this later than the actual capture time. */
-        int64_t chunk_start_us = av_gettime() - (int64_t)1024 * 1000000 / 48000;
+        /* pa_simple supplies no per-sample timestamps. pa_simple_get_latency()
+           reports how far the read pointer trails the source, so the block we
+           just read ends that long before now; the block itself is one block
+           long. Only an estimate (device-initiated delays are invisible), but
+           it is measured instead of assumed. */
+        int64_t latency_us = (int64_t)pa_simple_get_latency(s, &error);
+        if(latency_us < 0)
+            latency_us = 0;
+        int64_t chunk_end_us = av_gettime() - latency_us;
+        int64_t chunk_start_us = chunk_end_us - block_us;
 
         /* Write to PCM ring buffer for replay (fast, never blocks) */
         pthread_mutex_lock(&pcm_mutex);
@@ -947,6 +1004,7 @@ static void* audio_capture_thread(void* arg) {
                 pcm_bytes += frame_bytes;
             else
                 pcm_bytes = pcm_max_bytes;
+            pcm_audio_end_us = chunk_end_us;
         }
         pthread_mutex_unlock(&pcm_mutex);
 
@@ -1018,13 +1076,23 @@ static void* encode_worker_thread(void* arg) {
             vframe->pts = av_rescale_q(rf.capture_time_us - buffer_start_time,
                                       (AVRational){1, 1000000},
                                       venc_ctx->time_base);
+            /* Two captures can round to the same output tick (see the recording
+               worker for the same guard): keep the timeline strictly increasing
+               so no packet gets rejected by the muxer later. */
+            if(vframe->pts <= buf_last_pts)
+                vframe->pts = buf_last_pts + 1;
+            int64_t frame_gap = buf_last_pts >= 0 ? vframe->pts - buf_last_pts : 1;
+            buf_last_pts = vframe->pts;
             int ret = avcodec_send_frame(venc_ctx, vframe);
             if(ret < 0) {
                 log_error("Recorder: buffer video encode send failed");
             } else {
                 AVPacket* pkt = av_packet_alloc();
                 while(pkt && avcodec_receive_packet(venc_ctx, pkt) == 0) {
-                    pkt->duration = 1;
+                    /* Real frame spacing, not a fixed 1 tick: the replay ring
+                       measures its span with this, so a fixed duration made a
+                       30 s buffer hold minutes of video. */
+                    pkt->duration = frame_gap;
                     vbuf_push(pkt);
                     pkt = av_packet_alloc();
                 }
@@ -1161,6 +1229,7 @@ void recorder_buffer_start(void) {
     vbuf_duration = 0;
     pcm_write_byte = 0;
     pcm_bytes = 0;
+    pcm_audio_end_us = 0;
 
     buffer_start_time = av_gettime();
 
@@ -1191,6 +1260,7 @@ void recorder_buffer_start(void) {
 
     buf_set_running(1);
     last_capture_time = 0;
+    buf_last_pts = -1;
     if(audio_thread_running && audio_has_failed())
         chat_add(0, 0xFFFF44, "Audio capture unavailable; stop both recorder modes to retry");
     log_info("Recorder: replay buffer started");
@@ -1249,6 +1319,7 @@ void recorder_buffer_stop(void) {
     pcm_bytes = 0;
     pcm_write_byte = 0;
     pcm_max_bytes = 0;
+    pcm_audio_end_us = 0;
     pthread_mutex_unlock(&pcm_mutex);
 
     /* Always free buffer's encoder resources */
@@ -1269,6 +1340,33 @@ void recorder_toggle_buffer(void) {
 }
 
 /* ── Replay save (F8) — mux from RAM buffers ────────────────────────── */
+
+/* The PCM ring keeps a few seconds more history than the video ring. Return
+   how many whole 1024-frame blocks of audio pre-date the first video frame
+   and put the remaining sub-block offset (or the delay, when the audio starts
+   later than the video) into *lead_us. */
+static int recorder_replay_audio_align(int64_t video_start_us, int64_t audio_end_us,
+                                       int pcm_bytes_total, int pcm_frames, int64_t* lead_us) {
+    *lead_us = 0;
+    if(pcm_frames <= 1 || audio_end_us == 0 || pcm_bytes_total <= 0)
+        return 0;
+    const int64_t audio_start_us = audio_end_us
+            - (int64_t)pcm_bytes_total * 1000000 / (48000 * 2 * 2);
+    int64_t offset_us = video_start_us - audio_start_us;
+    int skip_blocks = 0;
+    if(offset_us > 0) {
+        const int64_t block_us = (int64_t)1024 * 1000000 / 48000;
+        int64_t blocks = offset_us / block_us;
+        if(blocks > (int64_t)pcm_frames - 1)
+            blocks = (int64_t)pcm_frames - 1;
+        skip_blocks = (int)blocks;
+        offset_us -= (int64_t)skip_blocks * block_us;
+    } else {
+        offset_us = -offset_us;
+    }
+    *lead_us = offset_us;
+    return skip_blocks;
+}
 
 int recorder_save_replay(void) {
     if(!buf_running || !buf_codecpar) {
@@ -1314,6 +1412,8 @@ int recorder_save_replay(void) {
     /* Snapshot PCM buffer */
     int16_t* pcm_copy = NULL;
     int pcm_num_frames = 0;
+    int pcm_snapshot_bytes = 0;
+    int64_t pcm_end_us = 0;
     pthread_mutex_lock(&pcm_mutex);
     if(pcm_bytes > 0) {
         int oldest_byte = (int)(((int64_t)pcm_write_byte - pcm_bytes + pcm_max_bytes) % pcm_max_bytes);
@@ -1325,9 +1425,29 @@ int recorder_save_replay(void) {
             if(first_part < pcm_bytes)
                 memcpy((unsigned char*)pcm_copy + first_part, pcm_buf, pcm_bytes - first_part);
             pcm_num_frames = pcm_bytes / (1024 * 2 * 2);
+            pcm_snapshot_bytes = pcm_bytes;
+            pcm_end_us = pcm_audio_end_us;
         }
     }
     pthread_mutex_unlock(&pcm_mutex);
+
+    /* The PCM ring keeps a few seconds more history than the video ring. With
+       both tracks normalised to their own first packet the saved audio started
+       seconds before the first video frame - heard as audio lagging behind the
+       picture. Align it to the first video frame instead: drop whole 1024-frame
+       blocks that pre-date it and keep the remainder as a positive lead. */
+    int16_t* pcm_encode = pcm_copy;
+    int64_t replay_audio_lead_us = 0;
+    if(pcm_copy && pcm_end_us != 0) {
+        int64_t v_start_us = buffer_start_time
+                + av_rescale_q(v_pts_arr[0], buf_time_base, (AVRational){1, 1000000});
+        int skip_blocks = recorder_replay_audio_align(v_start_us, pcm_end_us, pcm_snapshot_bytes,
+                                                      pcm_num_frames, &replay_audio_lead_us);
+        if(skip_blocks > 0) {
+            pcm_encode = pcm_copy + (size_t)skip_blocks * 2048;
+            pcm_num_frames -= skip_blocks;
+        }
+    }
 
     /* On-save AAC encode from PCM */
     int a_count = 0;
@@ -1377,7 +1497,7 @@ int recorder_save_replay(void) {
         }
 
         if(save_aenc && save_aframe && save_aswr)
-            recorder_encode_audio(save_aenc, save_aframe, save_aswr, pcm_copy,
+            recorder_encode_audio(save_aenc, save_aframe, save_aswr, pcm_encode,
                                   pcm_num_frames, &a_packets, &a_pts_arr, &a_count);
     }
 
@@ -1488,6 +1608,8 @@ int recorder_save_replay(void) {
     int v_written = 0, a_written = 0;
     int64_t v_pts_offset = v_clones[0]->pts;
     int64_t a_pts_offset = mux_a_count > 0 ? a_pts_arr[0] : 0;
+    int64_t replay_audio_lead = mux_a_count > 0
+            ? av_rescale_q(replay_audio_lead_us, AV_TIME_BASE_Q, save_aenc->time_base) : 0;
 
     while(v_written < v_count || a_written < mux_a_count) {
         int use_video = 0;
@@ -1498,7 +1620,7 @@ int recorder_save_replay(void) {
                     v_pts_arr[v_written] - v_pts_offset,
                     buf_time_base, AV_TIME_BASE_Q, AV_ROUND_NEAR_INF);
             int64_t a_abs = av_rescale_q_rnd(
-                    a_pts_arr[a_written] - a_pts_offset,
+                    a_pts_arr[a_written] - a_pts_offset + replay_audio_lead,
                     save_aenc->time_base, AV_TIME_BASE_Q, AV_ROUND_NEAR_INF);
             use_video = (v_abs <= a_abs);
         }
@@ -1521,7 +1643,8 @@ int recorder_save_replay(void) {
         } else {
             AVPacket out = {0};
             av_packet_ref(&out, a_packets[a_written]);
-            out.pts = av_rescale_q(a_pts_arr[a_written] - a_pts_offset, save_aenc->time_base, as->time_base);
+            out.pts = av_rescale_q(a_pts_arr[a_written] - a_pts_offset + replay_audio_lead,
+                                   save_aenc->time_base, as->time_base);
             out.dts = out.pts;
             out.duration = av_rescale_q(a_packets[a_written]->duration, save_aenc->time_base, as->time_base);
             out.stream_index = 1;
@@ -1589,8 +1712,18 @@ void recorder_capture_frame(void) {
     if(!capture_rec && !capture_buf) return;
     unsigned char* pixels = malloc((size_t)buf_size);
     if(!pixels) return;
+    /* Read the on-screen framebuffer and not whatever FBO a pass may have left
+       bound, exactly as screenshot_capture() does: a stale FBO of another size
+       would give a mismatch readback instead of the frame the player sees. */
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)window_gl_default_framebuffer);
     glReadBuffer(GL_BACK);
     glReadPixels(0, 0, cur_w, cur_h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if(glGetError() != GL_NO_ERROR) {
+        /* A failed readback leaves `pixels` uninitialised; encoding that
+           garbage would drop a garbage frame into the video. Skip it. */
+        free(pixels);
+        return;
+    }
     int64_t captured = av_gettime();
     unsigned char* rec_pixels = capture_rec ? pixels : NULL;
     unsigned char* buf_pixels = capture_buf ? pixels : NULL;
