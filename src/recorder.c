@@ -76,10 +76,61 @@ typedef struct {
     int64_t capture_time_us;
 } RawFrame;
 
+/* ── Capture buffer pool ────────────────────────────────────────────────
+   One RGBA frame is several MB, which glibc serves with mmap/munmap: the
+   capture ran that path on the render thread every frame while recording.
+   Frames are handed to the encode workers and freed there, so the pool is
+   shared and locked. Buffers of another size (window resize) are dropped on
+   the next acquire. */
+#define FRAME_POOL_MAX MAX_RAW_FRAMES
+static unsigned char* frame_pool[FRAME_POOL_MAX];
+static int frame_pool_bytes[FRAME_POOL_MAX];
+static int frame_pool_count = 0;
+static pthread_mutex_t frame_pool_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned char* frame_buf_acquire(int bytes) {
+    unsigned char* out = NULL;
+    pthread_mutex_lock(&frame_pool_mutex);
+    for(int i = 0; i < frame_pool_count; ) {
+        if(frame_pool_bytes[i] != bytes) {
+            free(frame_pool[i]);
+            frame_pool[i] = frame_pool[--frame_pool_count];
+            frame_pool_bytes[i] = frame_pool_bytes[frame_pool_count];
+        } else i++;
+    }
+    if(frame_pool_count > 0) out = frame_pool[--frame_pool_count];
+    pthread_mutex_unlock(&frame_pool_mutex);
+    return out ? out : (unsigned char*)malloc((size_t)bytes);
+}
+
+static void frame_buf_release(unsigned char* buf, int bytes) {
+    if(!buf) return;
+    pthread_mutex_lock(&frame_pool_mutex);
+    if(frame_pool_count < FRAME_POOL_MAX) {
+        frame_pool[frame_pool_count] = buf;
+        frame_pool_bytes[frame_pool_count] = bytes;
+        frame_pool_count++;
+        buf = NULL;
+    }
+    pthread_mutex_unlock(&frame_pool_mutex);
+    free(buf);
+}
+
+static void frame_pool_clear(void) {
+    pthread_mutex_lock(&frame_pool_mutex);
+    for(int i = 0; i < frame_pool_count; i++) free(frame_pool[i]);
+    frame_pool_count = 0;
+    pthread_mutex_unlock(&frame_pool_mutex);
+}
+
 /* ── Recording (F7) state — fully independent pipeline ─────────────── */
 static int rec_running = 0;
 static int rec_frames = 0;
 static int64_t rec_start_time = 0;
+/* Packets stay in memory until the recording is stopped, so an unbounded
+   recording is an unbounded allocation (video bitrate + 192 kB/s PCM).
+   Stop on our own terms well before that becomes dangerous. */
+#define REC_MAX_SECONDS 600
 /* Last pts handed to the recording encoder; -1 before the first frame. */
 static int64_t rec_last_pts = -1;
 static int rec_buf_w = 0, rec_buf_h = 0;
@@ -460,6 +511,7 @@ static int64_t recorder_audio_lead_us(int64_t first_audio_us, int64_t first_vide
 }
 
 static void recorder_free_recording_resources(void) {
+    for(int i = 0; i < rec_vcount; i++) av_packet_free(&rec_vbuf[i]);
     free(rec_vbuf); rec_vbuf = NULL; rec_vcount = rec_vcapacity = 0;
     pthread_mutex_lock(&rec_pcm_mutex);
     free(rec_pcm_buf); rec_pcm_buf = NULL; rec_pcm_frames = rec_pcm_capacity = 0;
@@ -572,105 +624,52 @@ static void recorder_start_recording(void) {
     chat_add(0, 0x44FF44, "Recording started");
 }
 
-static void recorder_stop_recording(void) {
-    if(!rec_running)
-        return;
+/* ── Recording save (F7 stop) ───────────────────────────────────────────
+   The packets and PCM are snapshotted on the main thread (fast: clones and
+   one memcpy) and the AAC encode plus the MP4 mux run on this worker, so
+   stopping a recording no longer freezes the game for the length of the
+   encode. Everything the worker touches is private to the job. */
+typedef struct {
+    AVPacket** v_clones;
+    int64_t* v_pts_arr;
+    int v_count;
+    int16_t* pcm_copy;
+    int pcm_num_frames;
+    int64_t pcm_start_us;
+    int64_t rec_start_time;
+    AVCodecParameters* video_codecpar;
+    AVRational video_time_base;
+    char filename[512];
+} RecSaveJob;
 
-    audio_notify_events();
-    log_info("Recorder: stopping recording, %d frames captured", rec_frames);
-    rec_set_running(0);
+static pthread_t rec_save_thread;
+static int rec_save_thread_running = 0;
 
-    /* Always stop recording's own encode thread */
-    if(rec_encode_thread_running) {
-        pthread_mutex_lock(&rec_raw_mutex);
-        rec_encode_thread_running = 0;
-        pthread_cond_broadcast(&rec_raw_cond);
-        pthread_mutex_unlock(&rec_raw_mutex);
-        pthread_join(rec_encode_thread, NULL);
-    }
+static void rec_save_job_free(RecSaveJob* job) {
+    if(!job) return;
+    for(int i = 0; i < job->v_count; i++) av_packet_free(&job->v_clones[i]);
+    free(job->v_clones);
+    free(job->v_pts_arr);
+    free(job->pcm_copy);
+    if(job->video_codecpar) avcodec_parameters_free(&job->video_codecpar);
+    free(job);
+}
 
-    /* Always drain recording's own encoder */
-    if(rec_venc_ctx) {
-        avcodec_send_frame(rec_venc_ctx, NULL);
-        AVPacket* pkt = av_packet_alloc();
-        while(pkt && avcodec_receive_packet(rec_venc_ctx, pkt) == 0) {
-            pkt->duration = 1;
-            pthread_mutex_lock(&rec_vmutex);
-            if(rec_vcount >= rec_vcapacity) {
-                rec_vcapacity = rec_vcapacity ? rec_vcapacity * 2 : 4096;
-                AVPacket** new_buf = realloc(rec_vbuf, rec_vcapacity * sizeof(AVPacket*));
-                if(!new_buf) { rec_vcapacity = rec_vcount; av_packet_free(&pkt); pthread_mutex_unlock(&rec_vmutex); break; }
-                rec_vbuf = new_buf;
-            }
-            rec_vbuf[rec_vcount++] = pkt;
-            pthread_mutex_unlock(&rec_vmutex);
-            pkt = av_packet_alloc();
-        }
-        av_packet_free(&pkt);
-    }
+/* Always free recording's own encoder resources (main thread). */
+static void rec_finalize_encoder(void) {
+    if(rec_vsws) { sws_freeContext(rec_vsws); rec_vsws = NULL; }
+    if(rec_vframe) { av_frame_free(&rec_vframe); rec_vframe = NULL; }
+    if(rec_venc_ctx) { avcodec_free_context(&rec_venc_ctx); rec_venc_ctx = NULL; }
+}
 
-    /* Stop audio thread only if buffer isn't running */
-    if(audio_thread_running && !buf_running) {
-        audio_set_running(0);
-        pthread_join(audio_thread, NULL);
-        audio_notify_events();
-    }
-
-    /* Snapshot video packets */
-    pthread_mutex_lock(&rec_vmutex);
-    int v_count = rec_vcount;
-    int64_t* v_pts_arr = v_count > 0 ? malloc(v_count * sizeof(int64_t)) : NULL;
-    AVPacket** v_clones = v_count > 0 ? malloc(v_count * sizeof(AVPacket*)) : NULL;
-    if(v_count > 0 && (!v_pts_arr || !v_clones)) {
-        for(int i = 0; i < rec_vcount; i++) av_packet_free(&rec_vbuf[i]);
-        free(rec_vbuf); rec_vbuf = NULL;
-        rec_vcount = 0; rec_vcapacity = 0;
-        pthread_mutex_unlock(&rec_vmutex);
-        free(v_pts_arr); free(v_clones);
-        log_error("Recorder: malloc failed for video clones");
-        recorder_free_recording_resources();
-        return;
-    }
-    for(int i = 0; i < v_count; i++) {
-        v_pts_arr[i] = rec_vbuf[i]->pts;
-        v_clones[i] = av_packet_clone(rec_vbuf[i]);
-        if(!v_clones[i]) {
-            for(int j = 0; j < i; j++) av_packet_free(&v_clones[j]);
-            free(v_clones); free(v_pts_arr);
-            for(int j = 0; j < rec_vcount; j++) av_packet_free(&rec_vbuf[j]);
-            pthread_mutex_unlock(&rec_vmutex);
-            log_error("Recorder: could not clone recording video packet");
-            recorder_free_recording_resources();
-            return;
-        }
-    }
-    /* Free recording video buffer */
-    for(int i = 0; i < rec_vcount; i++) av_packet_free(&rec_vbuf[i]);
-    free(rec_vbuf); rec_vbuf = NULL;
-    rec_vcount = 0; rec_vcapacity = 0;
-    pthread_mutex_unlock(&rec_vmutex);
-
-    /* Snapshot PCM buffer */
-    int16_t* pcm_copy = NULL;
-    int pcm_num_frames = 0;
-    pthread_mutex_lock(&rec_pcm_mutex);
-    int64_t pcm_start_us = rec_audio_start_us;
-    if(rec_pcm_frames > 0 && rec_pcm_buf) {
-        pcm_copy = malloc((size_t)rec_pcm_frames * 2 * sizeof(*rec_pcm_buf));
-        if(pcm_copy) {
-            memcpy(pcm_copy, rec_pcm_buf, (size_t)rec_pcm_frames * 2 * sizeof(*rec_pcm_buf));
-            pcm_num_frames = rec_pcm_frames / 1024;
-        }
-    }
-    free(rec_pcm_buf); rec_pcm_buf = NULL;
-    rec_pcm_frames = 0; rec_pcm_capacity = 0;
-    pthread_mutex_unlock(&rec_pcm_mutex);
-
-    if(v_count == 0) {
-        log_warn("Recorder: no video frames captured");
-        free(v_pts_arr); free(v_clones); free(pcm_copy);
-        goto rec_finalize;
-    }
+static void* rec_save_worker(void* arg) {
+    RecSaveJob* job = (RecSaveJob*)arg;
+    int v_count = job->v_count;
+    AVPacket** v_clones = job->v_clones;
+    int64_t* v_pts_arr = job->v_pts_arr;
+    int16_t* pcm_copy = job->pcm_copy;
+    int pcm_num_frames = job->pcm_num_frames;
+    int64_t pcm_start_us = job->pcm_start_us;
 
     /* ── Encode audio from PCM ─────────────────────────────────────── */
     int a_count = 0;
@@ -723,16 +722,16 @@ static void recorder_stop_recording(void) {
     /* ── Mux video + audio into final MP4 ──────────────────────────── */
     {
         AVFormatContext* oc = NULL;
-        avformat_alloc_output_context2(&oc, NULL, "mp4", current_filename);
+        avformat_alloc_output_context2(&oc, NULL, "mp4", job->filename);
         if(!oc) {
             log_error("Recorder: failed to create muxer for recording");
             goto rec_cleanup;
         }
 
         AVStream* vs = avformat_new_stream(oc, NULL);
-        if(!vs) goto rec_cleanup;
-        avcodec_parameters_from_context(vs->codecpar, rec_venc_ctx);
-        vs->time_base = rec_venc_ctx->time_base;
+        if(!vs || !job->video_codecpar || avcodec_parameters_copy(vs->codecpar, job->video_codecpar) < 0)
+            goto rec_cleanup;
+        vs->time_base = job->video_time_base;
 
         int mux_a_count = a_count;
         AVStream* as = NULL;
@@ -754,7 +753,7 @@ static void recorder_stop_recording(void) {
             }
         }
 
-        if(avio_open(&oc->pb, current_filename, AVIO_FLAG_WRITE) < 0) {
+        if(avio_open(&oc->pb, job->filename, AVIO_FLAG_WRITE) < 0) {
             log_error("Recorder: failed to open output file");
             goto rec_cleanup;
         }
@@ -769,7 +768,7 @@ static void recorder_stop_recording(void) {
         int64_t a_pts_offset = mux_a_count > 0 ? a_pts_arr[0] : 0;
         /* PCM starts when the first capture read completes, which may be
            seconds after video starts if the audio device opens slowly. */
-        int64_t video_start_us = rec_start_time + av_rescale_q(v_pts_offset, rec_venc_ctx->time_base, AV_TIME_BASE_Q);
+        int64_t video_start_us = job->rec_start_time + av_rescale_q(v_pts_offset, job->video_time_base, AV_TIME_BASE_Q);
         int64_t audio_lead_us = recorder_audio_lead_us(pcm_start_us, video_start_us);
         int64_t audio_lead = mux_a_count ? av_rescale_q(audio_lead_us, AV_TIME_BASE_Q, save_aenc->time_base) : 0;
         log_info("Recorder: PCM start offset %.3fs, captured audio %.3fs", audio_lead_us / 1000000.0, pcm_num_frames * (1024.0 / 48000.0));
@@ -781,7 +780,7 @@ static void recorder_stop_recording(void) {
             else {
                 int64_t v_abs = av_rescale_q_rnd(
                         v_pts_arr[v_written] - v_pts_offset,
-                        rec_venc_ctx->time_base, AV_TIME_BASE_Q, AV_ROUND_NEAR_INF);
+                        job->video_time_base, AV_TIME_BASE_Q, AV_ROUND_NEAR_INF);
                 int64_t a_abs = av_rescale_q_rnd(
                         a_pts_arr[a_written] - a_pts_offset + audio_lead,
                         save_aenc->time_base, AV_TIME_BASE_Q, AV_ROUND_NEAR_INF);
@@ -793,10 +792,10 @@ static void recorder_stop_recording(void) {
                 av_packet_ref(&out, v_clones[v_written]);
                 out.pts = av_rescale_q_rnd(
                         v_pts_arr[v_written] - v_pts_offset,
-                        rec_venc_ctx->time_base, vs->time_base, AV_ROUND_NEAR_INF);
+                        job->video_time_base, vs->time_base, AV_ROUND_NEAR_INF);
                 out.dts = out.pts;
                 out.duration = av_rescale_q(
-                        v_clones[v_written]->duration, rec_venc_ctx->time_base, vs->time_base);
+                        v_clones[v_written]->duration, job->video_time_base, vs->time_base);
                 out.stream_index = 0;
                 if(av_interleaved_write_frame(oc, &out) < 0)
                     log_error("Recorder: av_interleaved_write_frame failed for video");
@@ -820,27 +819,154 @@ static void recorder_stop_recording(void) {
         oc = NULL;
 
         log_info("Recorder: saved recording as %s (%d video, %d audio packets)",
-                 current_filename, v_count, a_count);
+                 job->filename, v_count, a_count);
 
     rec_cleanup:
         if(oc) { avio_closep(&oc->pb); avformat_free_context(oc); }
     }
 
-    free(v_pts_arr); free(a_pts_arr);
-    for(int i = 0; i < v_count; i++) av_packet_free(&v_clones[i]);
-    free(v_clones);
-    free(pcm_copy);
+    free(a_pts_arr);
     for(int i = 0; i < a_count; i++) av_packet_free(&a_packets[i]);
     free(a_packets);
     if(save_aswr) swr_free(&save_aswr);
     if(save_aframe) av_frame_free(&save_aframe);
     if(save_aenc) avcodec_free_context(&save_aenc);
+    rec_save_job_free(job);
+    return NULL;
+}
 
-rec_finalize:
-    /* Always free recording's own encoder resources */
-    if(rec_vsws) { sws_freeContext(rec_vsws); rec_vsws = NULL; }
-    if(rec_vframe) { av_frame_free(&rec_vframe); rec_vframe = NULL; }
-    if(rec_venc_ctx) { avcodec_free_context(&rec_venc_ctx); rec_venc_ctx = NULL; }
+
+
+static void recorder_stop_recording(void) {
+    if(!rec_running)
+        return;
+
+    audio_notify_events();
+    log_info("Recorder: stopping recording, %d frames captured", rec_frames);
+    rec_set_running(0);
+
+    /* Always stop recording's own encode thread */
+    if(rec_encode_thread_running) {
+        pthread_mutex_lock(&rec_raw_mutex);
+        rec_encode_thread_running = 0;
+        pthread_cond_broadcast(&rec_raw_cond);
+        pthread_mutex_unlock(&rec_raw_mutex);
+        pthread_join(rec_encode_thread, NULL);
+    }
+
+    /* Always drain recording's own encoder */
+    if(rec_venc_ctx) {
+        avcodec_send_frame(rec_venc_ctx, NULL);
+        AVPacket* pkt = av_packet_alloc();
+        while(pkt && avcodec_receive_packet(rec_venc_ctx, pkt) == 0) {
+            pkt->duration = 1;
+            pthread_mutex_lock(&rec_vmutex);
+            if(rec_vcount >= rec_vcapacity) {
+                rec_vcapacity = rec_vcapacity ? rec_vcapacity * 2 : 4096;
+                AVPacket** new_buf = realloc(rec_vbuf, rec_vcapacity * sizeof(AVPacket*));
+                if(!new_buf) { rec_vcapacity = rec_vcount; av_packet_free(&pkt); pthread_mutex_unlock(&rec_vmutex); break; }
+                rec_vbuf = new_buf;
+            }
+            rec_vbuf[rec_vcount++] = pkt;
+            pthread_mutex_unlock(&rec_vmutex);
+            pkt = av_packet_alloc();
+        }
+        av_packet_free(&pkt);
+    }
+
+    /* Stop audio thread only if buffer isn't running */
+    if(audio_thread_running && !buf_running) {
+        audio_set_running(0);
+        pthread_join(audio_thread, NULL);
+        audio_notify_events();
+    }
+
+    /* Snapshot video packets */
+    RecSaveJob* job = calloc(1, sizeof(*job));
+    if(!job) {
+        log_error("Recorder: out of memory for the recording save");
+        recorder_free_recording_resources();
+        return;
+    }
+    pthread_mutex_lock(&rec_vmutex);
+    job->v_count = rec_vcount;
+    job->v_pts_arr = job->v_count > 0 ? malloc(job->v_count * sizeof(int64_t)) : NULL;
+    job->v_clones = job->v_count > 0 ? malloc(job->v_count * sizeof(AVPacket*)) : NULL;
+    if(job->v_count > 0 && (!job->v_pts_arr || !job->v_clones)) {
+        for(int i = 0; i < rec_vcount; i++) av_packet_free(&rec_vbuf[i]);
+        free(rec_vbuf); rec_vbuf = NULL;
+        rec_vcount = 0; rec_vcapacity = 0;
+        pthread_mutex_unlock(&rec_vmutex);
+        log_error("Recorder: malloc failed for video clones");
+        rec_save_job_free(job);
+        recorder_free_recording_resources();
+        return;
+    }
+    for(int i = 0; i < job->v_count; i++) {
+        job->v_pts_arr[i] = rec_vbuf[i]->pts;
+        job->v_clones[i] = av_packet_clone(rec_vbuf[i]);
+        if(!job->v_clones[i]) {
+            pthread_mutex_unlock(&rec_vmutex);
+            log_error("Recorder: could not clone recording video packet");
+            rec_save_job_free(job);
+            recorder_free_recording_resources();
+            return;
+        }
+    }
+    /* Free recording video buffer */
+    for(int i = 0; i < rec_vcount; i++) av_packet_free(&rec_vbuf[i]);
+    free(rec_vbuf); rec_vbuf = NULL;
+    rec_vcount = 0; rec_vcapacity = 0;
+    pthread_mutex_unlock(&rec_vmutex);
+
+    /* Snapshot PCM buffer */
+    pthread_mutex_lock(&rec_pcm_mutex);
+    job->pcm_start_us = rec_audio_start_us;
+    if(rec_pcm_frames > 0 && rec_pcm_buf) {
+        job->pcm_copy = malloc((size_t)rec_pcm_frames * 2 * sizeof(*rec_pcm_buf));
+        if(job->pcm_copy) {
+            memcpy(job->pcm_copy, rec_pcm_buf, (size_t)rec_pcm_frames * 2 * sizeof(*rec_pcm_buf));
+            job->pcm_num_frames = rec_pcm_frames / 1024;
+        }
+    }
+    free(rec_pcm_buf); rec_pcm_buf = NULL;
+    rec_pcm_frames = 0; rec_pcm_capacity = 0;
+    pthread_mutex_unlock(&rec_pcm_mutex);
+
+    if(job->v_count == 0) {
+        log_warn("Recorder: no video frames captured");
+        rec_save_job_free(job);
+        rec_finalize_encoder();
+        return;
+    }
+
+    /* The muxer needs the encoder's parameters, not the encoder itself. */
+    if(!rec_venc_ctx) {
+        log_error("Recorder: no encoder to save from");
+        rec_save_job_free(job);
+        rec_finalize_encoder();
+        return;
+    }
+    job->video_codecpar = avcodec_parameters_alloc();
+    if(job->video_codecpar)
+        avcodec_parameters_from_context(job->video_codecpar, rec_venc_ctx);
+    job->video_time_base = rec_venc_ctx->time_base;
+    job->rec_start_time = rec_start_time;
+    snprintf(job->filename, sizeof(job->filename), "%s", current_filename);
+
+    /* Encoder resources can go now; the job owns everything the save uses. */
+    rec_finalize_encoder();
+
+    if(rec_save_thread_running) {
+        pthread_join(rec_save_thread, NULL);
+        rec_save_thread_running = 0;
+    }
+    if(pthread_create(&rec_save_thread, NULL, rec_save_worker, job) == 0) {
+        rec_save_thread_running = 1;
+    } else {
+        log_warn("Recorder: could not start the save thread; writing the file inline");
+        rec_save_worker(job);
+    }
 }
 
 void recorder_toggle_recording(void) {
@@ -924,7 +1050,7 @@ static void* rec_encode_worker_thread(void* arg) {
             }
         }
 
-        free(pixels);
+        frame_buf_release(pixels, rf.size);
     }
 
     log_info("Recorder: recording encode thread stopped");
@@ -1102,7 +1228,7 @@ static void* encode_worker_thread(void* arg) {
             vbuf_trim(buf_replay_duration);
         }
 
-        free(pixels);
+        frame_buf_release(pixels, rf.size);
     }
 
     log_info("Recorder: buffer encode thread stopped");
@@ -1110,6 +1236,17 @@ static void* encode_worker_thread(void* arg) {
 }
 
 /* ── Replay buffer start / stop ────────────────────────────────────── */
+
+/* The replay ring is trimmed to keyframe boundaries and the encoder's GOP is
+   one second (gop_size = target_fps), so a window of only a second or two
+   could not hold a whole GOP and the trim would leave the ring without a
+   keyframe at all. The UI's minimum is 10 s; the config file can ask for any
+   value, so keep a floor. */
+static int replay_buffer_seconds(void) {
+    int secs = settings.replay_duration;
+    if(secs < 5) secs = 5;
+    return secs;
+}
 
 void recorder_buffer_start(void) {
     log_info("Recorder: starting replay buffer...");
@@ -1169,7 +1306,7 @@ void recorder_buffer_start(void) {
         return;
     }
     buf_time_base = venc_ctx->time_base;
-    buf_replay_duration = settings.replay_duration;
+    buf_replay_duration = replay_buffer_seconds();
 
     vframe = av_frame_alloc();
     if(!vframe) { log_error("Recorder: failed to alloc video frame"); avcodec_free_context(&venc_ctx); venc_ctx = NULL; avcodec_parameters_free(&buf_codecpar); return; }
@@ -1212,7 +1349,7 @@ void recorder_buffer_start(void) {
         recorder_free_buffer_resources();
         return;
     }
-    pcm_max_bytes = (settings.replay_duration + 5) * 48000 * 2 * 2;
+    pcm_max_bytes = (replay_buffer_seconds() + 5) * 48000 * 2 * 2;
     pcm_buf = calloc(pcm_max_bytes, 1);
     if(!pcm_buf) {
         log_error("Recorder: failed to allocate PCM ring buffer (%d bytes)", pcm_max_bytes);
@@ -1524,7 +1661,17 @@ int recorder_save_replay(void) {
     char buf[64];
     if(!tm || !strftime(buf, sizeof(buf), "Replay_%Y-%m-%d_%H-%M-%S.mp4", tm)) {
         log_warn("Recorder: could not name the replay file");
-        return -1;
+        free(v_pts_arr);
+        for(int i = 0; i < v_count; i++) av_packet_free(&v_clones[i]);
+        free(v_clones);
+        free(pcm_copy);
+        free(a_pts_arr);
+        for(int i = 0; i < a_count; i++) av_packet_free(&a_packets[i]);
+        free(a_packets);
+        if(save_aswr) swr_free(&save_aswr);
+        if(save_aframe) av_frame_free(&save_aframe);
+        if(save_aenc) avcodec_free_context(&save_aenc);
+        return 0;
     }
     char replay_filename[512];
     snprintf(replay_filename, sizeof(replay_filename), "videos/replays/%s", buf);
@@ -1714,6 +1861,11 @@ void recorder_capture_frame(void) {
         chat_add(0, 0xFFFF44, "Replay buffer cleared: window size changed");
         recorder_buffer_stop();
     }
+    if(rec_running && (av_gettime() - rec_start_time) > (int64_t)REC_MAX_SECONDS * 1000000) {
+        log_info("Recorder: maximum recording length (%d s) reached", REC_MAX_SECONDS);
+        chat_add(0, 0xFFFF44, "Recording stopped: maximum length reached");
+        recorder_stop_recording();
+    }
     if(!rec_running && !buf_running) return;
     double now = window_time();
     if(target_fps <= 0 || now - last_capture_time < 0.9 / target_fps) return;
@@ -1726,7 +1878,7 @@ void recorder_capture_frame(void) {
     int capture_rec = rec_running && rec_encode_thread_running;
     int capture_buf = buf_running && encode_thread_running;
     if(!capture_rec && !capture_buf) return;
-    unsigned char* pixels = malloc((size_t)buf_size);
+    unsigned char* pixels = frame_buf_acquire(buf_size);
     if(!pixels) return;
     /* Read the on-screen framebuffer and not whatever FBO a pass may have left
        bound, exactly as screenshot_capture() does: a stale FBO of another size
@@ -1740,14 +1892,14 @@ void recorder_capture_frame(void) {
     if(glGetError() != GL_NO_ERROR) {
         /* A failed readback leaves `pixels` uninitialised; encoding that
            garbage would drop a garbage frame into the video. Skip it. */
-        free(pixels);
+        frame_buf_release(pixels, buf_size);
         return;
     }
     int64_t captured = av_gettime();
     unsigned char* rec_pixels = capture_rec ? pixels : NULL;
     unsigned char* buf_pixels = capture_buf ? pixels : NULL;
     if(capture_rec && capture_buf) {
-        buf_pixels = malloc((size_t)buf_size);
+        buf_pixels = frame_buf_acquire(buf_size);
         if(buf_pixels) memcpy(buf_pixels, pixels, (size_t)buf_size);
     }
     if(rec_pixels) {
@@ -1759,7 +1911,7 @@ void recorder_capture_frame(void) {
             rec_raw_count++;
             pthread_cond_signal(&rec_raw_cond);
             rec_frames++;
-        } else free(rec_pixels);
+        } else frame_buf_release(rec_pixels, buf_size);
         pthread_mutex_unlock(&rec_raw_mutex);
     }
     if(buf_pixels) {
@@ -1770,7 +1922,7 @@ void recorder_capture_frame(void) {
             raw_tail = (raw_tail + 1) % MAX_RAW_FRAMES;
             raw_count++;
             pthread_cond_signal(&raw_cond);
-        } else free(buf_pixels);
+        } else frame_buf_release(buf_pixels, buf_size);
         pthread_mutex_unlock(&raw_mutex);
     }
 }
@@ -1780,6 +1932,12 @@ void recorder_shutdown(void) {
         recorder_stop_recording();
     if(buf_running)
         recorder_buffer_stop();
+    /* Let a save that is still running finish writing before the process exits. */
+    if(rec_save_thread_running) {
+        pthread_join(rec_save_thread, NULL);
+        rec_save_thread_running = 0;
+    }
+    frame_pool_clear();
 }
 
 #endif /* NO_FFMPEG */
