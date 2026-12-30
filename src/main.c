@@ -1165,12 +1165,21 @@ void display() {
                 glLightfv(GL_LIGHT0, GL_POSITION, lpos);
 #endif
 
-                /* The local eye beam follows the rendered view. On V1 servers
-                   its on/off state and beam come from the server; without the
-                   extension the established client-only toggle remains. */
-                float flashlight_dx = sinf(camera_rot_x) * sinf(camera_rot_y);
-                float flashlight_dy = cosf(camera_rot_y);
-                float flashlight_dz = cosf(camera_rot_x) * sinf(camera_rot_y);
+                /* The local eye beam follows the rendered view. Free aim moves
+                   the crosshair away from the camera centre, so the beam then
+                   follows the crosshair, which is where the shots go. On V1
+                   servers its on/off state and beam come from the server;
+                   without the extension the established client-only toggle
+                   remains. */
+                float flashlight_rot_x = camera_rot_x;
+                float flashlight_rot_y = camera_rot_y;
+                if(settings.free_aim && camera_mode == CAMERAMODE_FPS) {
+                        flashlight_rot_x = camera_crosshair_rot_x;
+                        flashlight_rot_y = camera_crosshair_rot_y;
+                }
+                float flashlight_dx = sinf(flashlight_rot_x) * sinf(flashlight_rot_y);
+                float flashlight_dy = cosf(flashlight_rot_y);
+                float flashlight_dz = cosf(flashlight_rot_x) * sinf(flashlight_rot_y);
                 bool flashlight_usable = network_connected && !network_map_transfer
                         && players[local_player_id].connected
                         && players[local_player_id].alive

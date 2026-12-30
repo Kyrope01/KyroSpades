@@ -14,6 +14,15 @@ assert network.index('flashlight_ext_reset_map();', network.index('void read_Pac
 assert 'flashlight_ext_request(local_player_id, request)' in hud
 assert 'network_send(FLASHLIGHT_PACKET_ID, request, sizeof(request))' in hud
 assert 'lighting_flashlight_set_server_state(flashlight_ext_on(local_player_id))' in main
+# Free aim moves the crosshair off the camera axis; the local eye beam follows
+# the crosshair there, the same direction shots take.
+beam = main[main.index('float flashlight_rot_x'):main.index('lighting_flashlight_update(')]
+assert 'if(settings.free_aim && camera_mode == CAMERAMODE_FPS) {' in beam
+assert 'flashlight_rot_x = camera_crosshair_rot_x;' in beam
+assert 'flashlight_rot_y = camera_crosshair_rot_y;' in beam
+assert 'sinf(flashlight_rot_x) * sinf(flashlight_rot_y)' in beam
+assert 'cosf(flashlight_rot_y)' in beam
+assert 'cosf(flashlight_rot_x) * sinf(flashlight_rot_y)' in beam
 assert 'flashlight_ext_negotiated() ? !flashlight_ext_on(i)' in lighting
 assert 'if(!beam.reach || !beam.cone) continue;' in lighting
 for name in ('lighting.c', 'glx.c', 'water.c'):
