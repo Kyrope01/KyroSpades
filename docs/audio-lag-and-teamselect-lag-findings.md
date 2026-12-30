@@ -178,3 +178,28 @@ Not changed: the legacy renderer still rebuilds the water mesh every frame (the 
 wave path has no shader to displace vertices). Eliminating that completely needs a
 GPU wave path for the non-Core renderer, which was judged too invasive to do blind.
 
+
+### Follow-up recorder fixes
+
+- Stopping a recording (F7) used to encode the AAC track and mux the MP4 on the main
+  thread, freezing the game for about a second per stop. The snapshot is still taken on
+  the main thread (packet clones plus one PCM memcpy); the encode and the mux now run in
+  `rec_save_worker()` on a private `RecSaveJob` (packets, PCM, codec parameters, time
+  base, start time, file name). The worker is joined before the next save and in
+  `recorder_shutdown()`. Verified end to end against real libx264/libavformat: the MP4
+  reopens, all frames decode, timestamps are monotonic and the audio stream starts at the
+  expected offset.
+- The multi-megabyte capture buffers are recycled through a small locked pool instead of
+  being `malloc`/`free`d per frame on the render thread (glibc serves those with
+  `mmap`/`munmap`, so every captured frame faulted in new pages).
+- Recording now stops itself after 10 minutes (`REC_MAX_SECONDS`); packets stay in memory
+  until the file is written, so a long recording was an unbounded allocation.
+- The replay window has a 5 s floor (`replay_buffer_seconds()`): the ring is trimmed to a
+  keyframe and its GOP is one second, so a 1-2 s window from the config file could not
+  hold a whole GOP.
+- Leaks fixed: the PCM/video snapshot when the replay file cannot be named, and the queued
+  packets in `recorder_free_recording_resources()`.
+
+Not changed: `glReadPixels` is still a synchronous readback on the draw thread (a PBO or
+async readback is a larger change), and the saved video still uses bilinear `sws_scale`
+for its chroma planes.
