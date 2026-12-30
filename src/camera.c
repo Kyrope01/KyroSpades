@@ -228,6 +228,38 @@ void camera_freeaim_update_muzzle(float dt) {
 	}
 }
 
+/* Weapon recoil kick. Without free aim it moves the view, as it always has.
+   With free aim the crosshair is the aim point, so the kick goes there and
+   the camera stays where the player is looking; the crosshair is held inside
+   its deadzone exactly like a mouse movement, so a burst pins the aim at the
+   top of the deadzone instead of dragging the whole view up. ADS suspends
+   free aim and reseats the crosshair on the camera, so it keeps the old view
+   kick. */
+void camera_freeaim_recoil(float yaw_delta, float pitch_delta) {
+	if(!settings.free_aim || camera_mode != CAMERAMODE_FPS || camera_freeaim_ads_active()) {
+		camera_rot_x += yaw_delta;
+		camera_rot_y -= pitch_delta;
+		camera_overflow_adjust();
+		return;
+	}
+	float h = settings.free_aim_deadzone_h * PI / 180.0F;
+	float v = settings.free_aim_deadzone_v * PI / 180.0F;
+	if(h < 0.0F) h = 0.0F;
+	if(v < 0.0F) v = 0.0F;
+
+	/* An axis with no deadzone leaves the crosshair no room to move, so that
+	   axis keeps the plain view kick rather than losing the recoil. */
+	if(h > 0.0F) camera_crosshair_rot_x += yaw_delta;
+	else camera_rot_x += yaw_delta;
+	if(v > 0.0F) camera_crosshair_rot_y -= pitch_delta;
+	else camera_rot_y -= pitch_delta;
+	camera_overflow_adjust();
+
+	camera_crosshair_rot_x = camera_clamp_angle_around(camera_rot_x, camera_crosshair_rot_x, h);
+	camera_crosshair_rot_y = fmaxf(camera_rot_y - v, fminf(camera_rot_y + v, camera_crosshair_rot_y));
+	camera_overflow_adjust();
+}
+
 void camera_look_delta(float yaw_delta, float pitch_delta) {
 	if(settings.free_aim && camera_mode == CAMERAMODE_FPS && !camera_freeaim_ads_active()) {
 		camera_crosshair_rot_x -= yaw_delta;

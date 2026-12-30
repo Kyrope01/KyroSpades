@@ -109,6 +109,9 @@ void camera_inside_block_render(void);
 void camera_vector_from_angles(float yaw, float pitch, float* x, float* y, float* z);
 void camera_freeaim_reset(void);
 void camera_freeaim_update_muzzle(float dt);
+/* Weapon recoil: in free aim the kick moves the crosshair (the aim), not the
+   view, and stays inside the free-aim deadzone. */
+void camera_freeaim_recoil(float yaw_delta, float pitch_delta);
 void camera_look_delta(float yaw_delta, float pitch_delta);
 void camera_overflow_adjust(void);
 void camera_apply(void);

@@ -529,10 +529,8 @@ void weapon_shoot() {
 						 - players[local_player_id].orientation.y * players[local_player_id].orientation.y
 							 * players[local_player_id].orientation.y * players[local_player_id].orientation.y);
 
-	camera_rot_x += horiz_recoil;
-	camera_rot_y -= vert_recoil;
-
-	camera_overflow_adjust();
+	/* Free aim kicks the crosshair (the actual aim), not the view. */
+	camera_freeaim_recoil(horiz_recoil, vert_recoil);
 
 	/* small view-only kick on firing (does not touch aim: applied at the
 	   view-matrix level after all rays are computed) */
