@@ -1468,7 +1468,12 @@ void chunk_update_all() {
            the very chunk that was too expensive to upload would be uploaded
            unbudgeted as the first upload of the new frame. */
         static float chunk_ms_per_quad = 0.0F;
-        float budget = (chunk_bulk_pending > 0) ? 0.050F : 0.006F;
+        /* A map load queues every chunk at once. 50 ms of upload work in one
+           frame guaranteed ~20 fps for the whole drain (and landed on the
+           team-select screen); spreading the same uploads over more frames at
+           a frame-sized budget keeps the screen responsive without changing
+           what is uploaded. */
+        float budget = (chunk_bulk_pending > 0) ? 0.010F : 0.006F;
 
         struct chunk_result_packet result;
         bool shadow_dirty = false;

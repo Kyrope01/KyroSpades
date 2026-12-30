@@ -30,7 +30,7 @@ glx_src = (root / "src" / "glx.c").read_text()
 
 # 1. CPU vertex path clamps all four corners, matching tiled mode's floor.
 assert "float wave_floor = y - 1.0F + 0.05F;" in water_src
-assert water_src.count("fmaxf(y + WAVE3") == 4, "all four WAVE3 corners must be clamped"
+assert water_src.count("fmaxf(y + wave_row") == 4, "all four wave corners must be clamped"
 
 # 2. The Core vertex shader displaces vertex-mode waves itself, with the same
 #    coefficients and the same clamp, and never touches tiled-mode geometry.

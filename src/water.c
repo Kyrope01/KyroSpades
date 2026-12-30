@@ -980,9 +980,11 @@ static uint32_t water_animated_color(uint32_t color, float x, float z, float ren
 }
 
 /* The fallback renderer has no lighting shader. Dim the generated water
-   vertices instead; the Core shader scales its base color at draw time. */
-static uint32_t water_sunlit_color(uint32_t color) {
-        float sun = lighting_sunlight_scale();
+   vertices instead; the Core shader scales its base color at draw time.
+   The sun scale is passed in: querying it per water cell meant an atomic
+   load, a settings read and two function calls for each of ~50,000 cells,
+   while the value cannot change inside one frame. */
+static uint32_t water_sunlit_color(uint32_t color, float sun) {
         return rgba(red(color) * sun, green(color) * sun, blue(color) * sun, alpha(color));
 }
 
@@ -1041,7 +1043,7 @@ static bool water_sample_surface_cell(int wx, int wz, int size_x, int size_z,
 static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
                               int size_x, int size_z, float rd, float y,
                               float render_time, const float fog[3], bool trust_snapshot,
-                              size_t* n) {
+                              float sun_scale, size_t* n) {
         /* Hoisted out of the per-cell loop: these were re-read for every cell
            in the tile, i.e. ~70k times per frame. */
         const bool tile_waves = settings.water_waves && settings.water_wave_mode == 1;
@@ -1064,11 +1066,35 @@ static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
         if(tile_waves)
                 za = water_align_up(za, wave_tile);
 
+        /* The CPU vertex waves ask for the same three-sine height at every
+           shared corner. Cache the corner heights of one row for this tile so
+           each corner is evaluated once instead of four times; the vertices
+           keep exactly the same values. */
+#define WATER_WAVE_H(vx, vz) \
+        ((sinf(wave_t * 0.9F + (float)(vx) * 0.7F + (float)(vz) * 0.5F) * 0.08F \
+          + sinf(wave_t * 1.3F + (float)(vx) * 0.4F + (float)(vz) * 1.1F) * 0.06F \
+          + sinf(wave_t * 1.8F + (float)(vx) * 1.5F + (float)(vz) * 0.2F) * 0.04F) * wave_amp)
+        const int wave_tile_xa = max(tx, x0);
+        const int wave_tile_w = max(0, min(tx + WATER_TILE, x1) - wave_tile_xa);
+        float wave_row[2][WATER_TILE + 1];
+        int wave_row_z = 0;
+        bool wave_row_valid = false;
+
         for(int z = za; z < zb; z += cell_step) {
                 float dz = z + 0.5F - camera_z;
                 float w2 = rd * rd - dz * dz;
                 if(w2 < 0.0F)
                         continue;
+                if(!tile_waves && settings.water_waves) {
+                        if(!wave_row_valid || wave_row_z != z) {
+                                for(int i = 0; i <= wave_tile_w; i++)
+                                        wave_row[0][i] = WATER_WAVE_H(wave_tile_xa + i, z);
+                                wave_row_z = z;
+                                wave_row_valid = true;
+                        }
+                        for(int i = 0; i <= wave_tile_w; i++)
+                                wave_row[1][i] = WATER_WAVE_H(wave_tile_xa + i, z + 1);
+                }
                 int hw = (int)sqrtf(w2) + 1;
 
                 int xa = max(max(tx, x0), (int)camera_x - hw);
@@ -1087,9 +1113,9 @@ static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
                                         continue;
 #ifdef OPENGL_CORE
                                 if(!water_program)
-                                        c = water_sunlit_color(water_animated_color(c, (float)wrapped_x, (float)wrapped_z, render_time));
+                                        c = water_sunlit_color(water_animated_color(c, (float)wrapped_x, (float)wrapped_z, render_time), sun_scale);
 #else
-                                c = water_sunlit_color(water_animated_color(c, (float)wrapped_x, (float)wrapped_z, render_time));
+                                c = water_sunlit_color(water_animated_color(c, (float)wrapped_x, (float)wrapped_z, render_time), sun_scale);
 #endif
                         }
 
@@ -1149,9 +1175,9 @@ static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
 
 #ifdef OPENGL_CORE
                                         if(!water_program)
-                                                tile_color = water_sunlit_color(tile_color);
+                                                tile_color = water_sunlit_color(tile_color, sun_scale);
 #else
-                                        tile_color = water_sunlit_color(tile_color);
+                                        tile_color = water_sunlit_color(tile_color, sun_scale);
 #endif
                                         /* Tile coordinate for wave */
                                         int tlx = x / ts;
@@ -1224,17 +1250,13 @@ static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
                                                    interpenetrate shoreline terrain. */
                                                 tesselator_set_color(&wr.tess, c);
                                                 tesselator_set_normal(&wr.tess, 0, 127, 0);
-                                                #define WAVE3(vx, vz) \
-                                                    ((sinf(t * 0.9F + (float)(vx) * 0.7F + (float)(vz) * 0.5F) * 0.08F \
-                                                   + sinf(t * 1.3F + (float)(vx) * 0.4F + (float)(vz) * 1.1F) * 0.06F \
-                                                   + sinf(t * 1.8F + (float)(vx) * 1.5F + (float)(vz) * 0.2F) * 0.04F) * amp)
                                                 /* Matches tiled mode: never invert below yb + 0.05. */
                                                 float wave_floor = y - 1.0F + 0.05F;
-                                                float y0 = fmaxf(y + WAVE3(x    , z    ), wave_floor);
-                                                float y1 = fmaxf(y + WAVE3(x    , z + 1), wave_floor);
-                                                float y2 = fmaxf(y + WAVE3(x + 1, z + 1), wave_floor);
-                                                float y3 = fmaxf(y + WAVE3(x + 1, z    ), wave_floor);
-                                                #undef WAVE3
+                                                int wi = x - wave_tile_xa;
+                                                float y0 = fmaxf(y + wave_row[0][wi], wave_floor);
+                                                float y1 = fmaxf(y + wave_row[1][wi], wave_floor);
+                                                float y2 = fmaxf(y + wave_row[1][wi + 1], wave_floor);
+                                                float y3 = fmaxf(y + wave_row[0][wi + 1], wave_floor);
                                                 tesselator_addf_simple(&wr.tess,
                                                         (float[]){x, y0, z, x, y1, z + 1.0F, x + 1.0F, y2, z + 1.0F, x + 1.0F, y3, z});
                                                 (*n)++;
@@ -1248,7 +1270,15 @@ static void water_render_tile(int tx, int tz, int x0, int x1, int z0, int z1,
                                 (*n)++;
                         }
                 }
+                if(!tile_waves && settings.water_waves) {
+                        /* The row just built for z + 1 is this row for the next
+                           iteration. */
+                        for(int i = 0; i <= wave_tile_w; i++)
+                                wave_row[0][i] = wave_row[1][i];
+                        wave_row_z = z + 1;
+                }
         }
+#undef WATER_WAVE_H
 }
 
 static void water_snapshot_refresh_locked(void) {
@@ -1365,6 +1395,7 @@ void water_render(void) {
                 int x1 = (int)camera_x + half;
                 int z1 = (int)camera_z + half;
                 float y = WATER_LEVEL + 0.008F;
+                float sun_scale = lighting_sunlight_scale();
                 tesselator_clear(&wr.tess);
                 size_t n = 0;
 
@@ -1374,7 +1405,7 @@ void water_render(void) {
                                 for(int tx = x0 & ~(WATER_TILE - 1); tx < x1; tx += WATER_TILE)
                                         if(camera_CubeInFrustum(tx + WATER_TILE / 2, 0.0F, tz + WATER_TILE / 2, WATER_TILE / 2, 2.0F))
                                                 water_render_tile(tx, tz, x0, x1, z0, z1, size_x, size_z, rd, y,
-                                                                  render_time, fog, trust_snapshot, &n);
+                                                                  render_time, fog, trust_snapshot, sun_scale, &n);
                 }
                 map_read_unlock();
                 wr.last_quads = n;
