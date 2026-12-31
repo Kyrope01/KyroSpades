@@ -97,10 +97,21 @@ assert 'flashlight_glare_capture();' in main
 assert 'flashlight_glare_render(dt_float);' in main
 assert 'camera_hit_mask(&hit, local_player_id' in glare
 assert 'lamp_visible(i, pos, d)' in glare
-assert '1.0F - expf(-2.0F * q * q * edge * edge)' in glare
-assert 'sh * 0.4F * amount' in glare and 'sh * 0.12F * amount' in glare
 assert 'beam_term, 0.0F), 1.5F' in glare and '0.05F * lens' in glare
-assert '0.2F * lens' in glare and 'dark_adapt = 1.0F + 7.0F' in glare
-assert 'glBlendFunc(GL_SRC_ALPHA, GL_ONE)' in glare
+assert 'dark_adapt = 1.0F + 7.0F' in glare
 assert 'flashlight_ext_dark((unsigned int)i, now)' in glare
+# The lamp glow is the sun's lens flare pattern, tinted with the light's own
+# colour and scaled down; the old banded radial rings are gone.
+assert 'draw_radial' not in glare and 'GLARE_RINGS' not in glare
+assert 'exp(-dist * 40.0) * 0.75' in glare
+for g in ('0.125', '0.25', '0.375', '0.55', '0.0875'):
+    assert f'axis * {g})' in glare or f'axis * {g} ' in glare, g
+assert 'uniform vec3 flareColor;' in glare and 'flareColor * exp(' in glare
+assert 'uniform vec2 flarePos;' in glare and 'uniform float flareScale;' in glare
+assert '#define FLARE_SCALE 0.72F' in glare
+assert 'glUniform1f(flare_uni_scale, FLARE_SCALE);' in glare
+assert 'glBlendFunc(GL_ONE, GL_ONE)' in glare
+assert 'glare_flare_shader()' in glare
+# The sun's flare in main.c keeps the same profile so the two stay related.
+assert 'flare += vec3(1.0, 0.95, 0.8) * exp(-dist * 40.0) * 0.75;' in main
 print('Flashlight V1 lamp glare rendering checks passed')

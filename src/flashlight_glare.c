@@ -1,6 +1,9 @@
 /* Flashlight V1 lamp glare, following extensions/flashlight.md.
- * Each lit remote player has a screen-space additive glow and core centred on
- * the projected lamp, modulated by Beam, Lens, Distance, Fog, visibility,
+ * Each lit remote player has a screen-space lens flare centred on the
+ * projected lamp. It is the sun's lens flare pattern (a bright core plus the
+ * ghost chain along the axis toward the screen centre), tinted with the
+ * light's own colour and scaled down a little to suit a hand-held lamp rather
+ * than a star. Strength is modulated by Beam, Lens, Distance, Fog, visibility,
  * fade-in and night darkness. */
 #include <math.h>
 #include <stdint.h>
@@ -18,13 +21,85 @@
 #include "player.h"
 #include "window.h"
 
-#define GLARE_PI 3.14159265358979323846f
-#define GLARE_RINGS 12
-#define GLARE_SEGMENTS 16
+#define GLARE_PI 3.14159265358979323846F
+/* The sun's flare is sized for a light at infinity; a lamp reads better a
+   little smaller. Every pattern distance is divided by this. */
+#define FLARE_SCALE 0.72F
+/* One additive full-screen pass per light. Keep a busy night map bounded: the
+   strongest lamps win. */
+#define FLARE_MAX 6
+#define FLARE_COMPILE_ATTEMPTS 3
 
 static mat4 glare_view, glare_proj;
 static bool glare_valid;
 static float glare_fade[FLASHLIGHT_PLAYERS];
+
+static unsigned int flare_program;
+static int flare_uni_pos = -1, flare_uni_color = -1, flare_uni_strength = -1, flare_uni_scale = -1;
+static int flare_compile_attempts;
+
+#if defined(OPENGL_CORE)
+#define FLARE_VERTEX_HEADER "#version 330 core\nlayout(location = 0) in vec2 a_Position;\nout vec2 v_Clip;\n"
+#define FLARE_FRAGMENT_HEADER "#version 330 core\nin vec2 v_Clip;\nout vec4 flare_pixel;\n#define FLARE_OUT flare_pixel\n"
+#define FLARE_POSITION "a_Position"
+#elif defined(OPENGL_ES)
+#define FLARE_VERTEX_HEADER "attribute vec2 a_Position;\nvarying vec2 v_Clip;\n"
+#define FLARE_FRAGMENT_HEADER "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 v_Clip;\n#define FLARE_OUT gl_FragColor\n"
+#define FLARE_POSITION "a_Position"
+#else
+#define FLARE_VERTEX_HEADER "#version 120\nvarying vec2 v_Clip;\n"
+#define FLARE_FRAGMENT_HEADER "#version 120\nvarying vec2 v_Clip;\n#define FLARE_OUT gl_FragColor\n"
+#define FLARE_POSITION "gl_Vertex.xy"
+#endif
+
+static const char* flare_vertex_shader = FLARE_VERTEX_HEADER
+        "void main() {\n"
+        "    v_Clip = " FLARE_POSITION ";\n"
+        "    gl_Position = vec4(v_Clip, 0.0, 1.0);\n"
+        "}\n";
+
+/* Same profile as the sun's lens flare in main.c, in the light's own colour:
+   the core is exp(-dist*40), then the five ghosts at 0.125, 0.25, 0.375, 0.55
+   and -0.0875 of the axis toward the screen centre. flareScale divides every
+   distance so the whole flare fits a lamp. */
+static const char* flare_fragment_shader = FLARE_FRAGMENT_HEADER
+        "uniform vec2 flarePos;\n"
+        "uniform vec3 flareColor;\n"
+        "uniform float flareStrength;\n"
+        "uniform float flareScale;\n"
+        "void main() {\n"
+        "    vec2 uv = v_Clip * 0.5 + 0.5;\n"
+        "    vec2 p = (uv - flarePos) / flareScale;\n"
+        "    float dist = length(p);\n"
+        "    vec3 flare = flareColor * exp(-dist * 40.0) * 0.75;\n"
+        "    vec2 axis = vec2(0.5) - flarePos;\n"
+        "    float axisLen = length(axis);\n"
+        "    if (axisLen > 0.001) {\n"
+        "        axis /= axisLen;\n"
+        "        flare += flareColor * exp(-length(p - axis * 0.125) * 120.0) * 0.30;\n"
+        "        flare += flareColor * exp(-length(p - axis * 0.25) * 100.0) * 0.25;\n"
+        "        flare += flareColor * exp(-length(p - axis * 0.375) * 80.0) * 0.20;\n"
+        "        flare += flareColor * exp(-length(p - axis * 0.55) * 72.0) * 0.175;\n"
+        "        flare += flareColor * exp(-length(p + axis * 0.0875) * 160.0) * 0.15;\n"
+        "    }\n"
+        "    FLARE_OUT = vec4(flare * flareStrength, 1.0);\n"
+        "}\n";
+
+/* Compiled once, like the sun's flare shader. Returns 0 when this context has
+   no GLSL (the sun's lens flare is absent there too, so nothing is lost). */
+static unsigned int glare_flare_shader(void) {
+    if(flare_program) return flare_program;
+    if(flare_compile_attempts >= FLARE_COMPILE_ATTEMPTS) return 0;
+    ++flare_compile_attempts;
+    int program = glx_shader(flare_vertex_shader, flare_fragment_shader);
+    if(program <= 0) return 0;
+    flare_program = (unsigned int)program;
+    flare_uni_pos = glx_uniform_location(flare_program, "flarePos");
+    flare_uni_color = glx_uniform_location(flare_program, "flareColor");
+    flare_uni_strength = glx_uniform_location(flare_program, "flareStrength");
+    flare_uni_scale = glx_uniform_location(flare_program, "flareScale");
+    return flare_program;
+}
 
 void flashlight_glare_reset(void) {
     memset(glare_fade, 0, sizeof glare_fade);
@@ -51,47 +126,6 @@ static float smoothstep01(float x) {
     if(x <= 0.0F) return 0.0F;
     if(x >= 1.0F) return 1.0F;
     return x * x * (3.0F - 2.0F * x);
-}
-
-static float radial_alpha(float r) {
-    if(r < 0.0F) r = 0.0F;
-    if(r >= 1.0F) return 0.0F;
-    float q = 0.05F / (r + 0.05F);
-    float edge = 1.0F - r * r;
-    return 1.0F - expf(-2.0F * q * q * edge * edge);
-}
-
-/* Radial profile drawn as concentric triangle bands. */
-static void draw_radial(float cx, float cy, float radius,
-                        float red, float green, float blue, float brightness) {
-    if(!(radius > 0.5F) || !(brightness > 0.001F)) return;
-    float verts[GLARE_SEGMENTS * 6 * 3];
-    for(int ring = 0; ring < GLARE_RINGS; ring++) {
-        float r0 = (float)ring / GLARE_RINGS;
-        float r1 = (float)(ring + 1) / GLARE_RINGS;
-        float rm = (r0 + r1) * 0.5F;
-        float alpha = radial_alpha(rm) * brightness;
-        if(alpha <= 0.0005F) continue;
-        float in_r = radius * r0, out_r = radius * r1;
-        int v = 0;
-        for(int s = 0; s < GLARE_SEGMENTS; s++) {
-            float a0 = (float)s * (2.0F * GLARE_PI / GLARE_SEGMENTS);
-            float a1 = (float)(s + 1) * (2.0F * GLARE_PI / GLARE_SEGMENTS);
-            float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
-            float p0x = cx + c0 * in_r, p0y = cy + s0 * in_r;
-            float p1x = cx + c1 * in_r, p1y = cy + s1 * in_r;
-            float q0x = cx + c0 * out_r, q0y = cy + s0 * out_r;
-            float q1x = cx + c1 * out_r, q1y = cy + s1 * out_r;
-            verts[v++] = p0x; verts[v++] = p0y; verts[v++] = 0.0F;
-            verts[v++] = q0x; verts[v++] = q0y; verts[v++] = 0.0F;
-            verts[v++] = q1x; verts[v++] = q1y; verts[v++] = 0.0F;
-            verts[v++] = p0x; verts[v++] = p0y; verts[v++] = 0.0F;
-            verts[v++] = q1x; verts[v++] = q1y; verts[v++] = 0.0F;
-            verts[v++] = p1x; verts[v++] = p1y; verts[v++] = 0.0F;
-        }
-        glColor4f(red, green, blue, alpha);
-        glx_draw_vertices_3d(verts, (size_t)v, GL_TRIANGLES);
-    }
 }
 
 static bool lamp_position(int id, float pos[3], float axis[3]) {
@@ -148,7 +182,7 @@ void flashlight_glare_render(float dt) {
 
     int visible[FLASHLIGHT_PLAYERS];
     float px[FLASHLIGHT_PLAYERS], py[FLASHLIGHT_PLAYERS];
-    float amount_glow[FLASHLIGHT_PLAYERS], amount_core[FLASHLIGHT_PLAYERS];
+    float amount[FLASHLIGHT_PLAYERS];
     float cr[FLASHLIGHT_PLAYERS], cg[FLASHLIGHT_PLAYERS], cb[FLASHLIGHT_PLAYERS];
     int count = 0;
 
@@ -177,20 +211,24 @@ void flashlight_glare_render(float dt) {
                 float fog = 1.0F - fminf((dh * dh) / (128.0F * 128.0F), 1.0F);
                 float common = dist_term * fog * dark_adapt;
                 float glow = (powf(fmaxf(beam_term, 0.0F), 1.5F) + 0.05F * lens) * common;
-                float core = (beam_term + 0.2F * lens) * common;
-                if(project_point(pos[0], pos[1], pos[2], &sx, &sy)) {
-                    float max_r = sh * 0.4F * sqrtf(fmaxf(glow * 1.0F, 0.0F)) + 8.0F;
-                    if(sx >= -max_r && sx <= sw + max_r && sy >= -max_r && sy <= sh + max_r) {
-                        target = 1.0F;
-                        int slot = count++;
-                        visible[slot] = i;
-                        px[slot] = sx; py[slot] = sy;
-                        amount_glow[slot] = glow;
-                        amount_core[slot] = core;
-                        cr[slot] = beam.red / 255.0F;
-                        cg[slot] = beam.green / 255.0F;
-                        cb[slot] = beam.blue / 255.0F;
-                    }
+                /* The ghosts run from the lamp toward the screen centre, so a
+                   lamp just off screen can still throw part of its flare in. */
+                float margin_x = sw * 0.5F, margin_y = sh * 0.5F;
+                if(project_point(pos[0], pos[1], pos[2], &sx, &sy)
+                   && sx >= -margin_x && sx <= sw + margin_x
+                   && sy >= -margin_y && sy <= sh + margin_y) {
+                    target = 1.0F;
+                    int slot = count++;
+                    visible[slot] = i;
+                    px[slot] = sx; py[slot] = sy;
+                    float strength = sqrtf(fmaxf(glow, 0.0F));
+                    amount[slot] = fminf(strength, 1.0F);
+                    float r = beam.red / 255.0F, g = beam.green / 255.0F, b = beam.blue / 255.0F;
+                    /* Normalise the hue to full brightness so the flare keeps
+                       the lamp's colour and intensity is brightness alone. */
+                    float peak = fmaxf(r, fmaxf(g, b));
+                    if(peak > 0.001F) { r /= peak; g /= peak; b /= peak; }
+                    cr[slot] = r; cg[slot] = g; cb[slot] = b;
                 }
             }
         }
@@ -200,6 +238,23 @@ void flashlight_glare_render(float dt) {
         if(glare_fade[i] > 1.0F) glare_fade[i] = 1.0F;
     }
     if(!count) return;
+    if(!glare_flare_shader()) return;
+
+    /* Keep the strongest lamps only: each one is a full-screen pass. */
+    for(int a = 1; a < count; a++) {
+        int i = a;
+        while(i > 0 && amount[i] * glare_fade[visible[i]] > amount[i - 1] * glare_fade[visible[i - 1]]) {
+            int tv = visible[i]; visible[i] = visible[i - 1]; visible[i - 1] = tv;
+            float tp = px[i]; px[i] = px[i - 1]; px[i - 1] = tp;
+            float tq = py[i]; py[i] = py[i - 1]; py[i - 1] = tq;
+            float ta = amount[i]; amount[i] = amount[i - 1]; amount[i - 1] = ta;
+            float tr = cr[i]; cr[i] = cr[i - 1]; cr[i - 1] = tr;
+            float tg = cg[i]; cg[i] = cg[i - 1]; cg[i - 1] = tg;
+            float tb = cb[i]; cb[i] = cb[i - 1]; cb[i - 1] = tb;
+            i--;
+        }
+    }
+    if(count > FLARE_MAX) count = FLARE_MAX;
 
     mat4 saved_view, saved_proj, saved_model;
     matrix_load(saved_view, matrix_view);
@@ -207,45 +262,51 @@ void flashlight_glare_render(float dt) {
     matrix_load(saved_model, matrix_model);
     matrix_identity(matrix_view);
     matrix_identity(matrix_model);
-    matrix_ortho(matrix_projection, 0.0F, sw, 0.0F, sh, -1.0F, 1.0F);
+    matrix_identity(matrix_projection);
     matrix_upload();
     matrix_upload_p();
 
     GLboolean depth_was_on = glIsEnabled(GL_DEPTH_TEST);
     GLboolean blend_was_on = glIsEnabled(GL_BLEND);
+    GLboolean cull_was_on = glIsEnabled(GL_CULL_FACE);
+    GLboolean scissor_was_on = glIsEnabled(GL_SCISSOR_TEST);
     GLint src_rgb = GL_ONE, dst_rgb = GL_ZERO, src_a = GL_ONE, dst_a = GL_ZERO;
     glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
     glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
     glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
     glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
+    GLint previous_program = (GLint)glx_current_program();
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glBlendFunc(GL_ONE, GL_ONE);
 
+    glx_use_program(flare_program);
+    glUniform1f(flare_uni_scale, FLARE_SCALE);
     for(int s = 0; s < count; s++) {
-        int i = visible[s];
-        float fade = glare_fade[i];
-        if(!(fade > 0.001F)) continue;
-        float glow = amount_glow[s] * fade;
-        float core = amount_core[s] * fade;
-        if(glow > 0.001F) {
-            float rg = cr[s] * 0.80F + 0.20F;
-            float gg = cg[s] * 0.80F + 0.20F;
-            float bg = cb[s] * 0.80F + 0.20F;
-            float amount = sqrtf(glow);
-            float radius = sh * 0.4F * amount;
-            draw_radial(px[s], py[s], radius, rg, gg, bg, fminf(amount, 1.0F));
-        }
-        if(core > 0.001F) {
-            float amount = sqrtf(core);
-            float radius = sh * 0.12F * amount;
-            draw_radial(px[s], py[s], radius, 1.0F, 1.0F, 1.0F, fminf(amount, 1.0F));
-        }
+        float fade = glare_fade[visible[s]];
+        float strength = amount[s] * fade;
+        if(!(strength > 0.001F)) continue;
+        glUniform2f(flare_uni_pos, px[s] / sw, py[s] / sh);
+        glUniform3f(flare_uni_color, cr[s], cg[s], cb[s]);
+        glUniform1f(flare_uni_strength, strength);
+#ifdef GLX_PROGRAMMABLE
+        glx_draw_screen_quad();
+#else
+        glx_client_state_invalidate();
+        glBegin(GL_TRIANGLES);
+        glVertex2f(-1.0F, -1.0F); glVertex2f(1.0F, -1.0F); glVertex2f(1.0F, 1.0F);
+        glVertex2f(-1.0F, -1.0F); glVertex2f(1.0F, 1.0F); glVertex2f(-1.0F, 1.0F);
+        glEnd();
+#endif
     }
-    glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+    glx_use_program(previous_program);
     glBlendFuncSeparate((GLenum)src_rgb, (GLenum)dst_rgb, (GLenum)src_a, (GLenum)dst_a);
     if(blend_was_on) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if(depth_was_on) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if(cull_was_on) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    if(scissor_was_on) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
 
     matrix_load(matrix_view, saved_view);
     matrix_load(matrix_projection, saved_proj);
