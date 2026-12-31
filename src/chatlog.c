@@ -45,6 +45,12 @@ static void resolve_mouse_target(mu_Context* ctx, int* out_line, int* out_char);
 static int chatlog_text_height(void) {
 	return (int)(CHATLOG_TEXT_HEIGHT * hud_ui_scale() + 0.5F);
 }
+
+/* Row heights that hold scaled text have to follow the UI scale too: at the
+   mobile baseline (2x) a 16 px row already clipped a 40 px glyph. */
+static int chatlog_row_height(int base) {
+	return (int)((float)base * hud_ui_scale() + 0.5F);
+}
 /* Must match the second dimension of chat[][][] in main.c. Reading past
    this is undefined - the loop walked into adjacent memory before. */
 #define CHATLOG_RING_SIZE 128
@@ -121,6 +127,11 @@ static int    visible_lines_day = -1;
    menus, so derive its fixed pixel metrics from the same scale instead. */
 static int ctxmenu_width(void) {
 	int w = (int)(CTXMENU_W * hud_ui_scale() + 0.5F);
+	/* At a big UI scale the menu can be wider than the window; clamp it so
+	   it cannot run off the right edge when the clamp below picks x = 0. */
+	int avail = settings.window_width - 8;
+	if(avail > 0 && w > avail)
+		w = avail;
 	return w < 1 ? 1 : w;
 }
 
@@ -1847,7 +1858,7 @@ static void hud_chatlog_render(mu_Context* ctx, float scalex, float scaley) {
 		   visibly when the user is filtering AND searching at once -
 		   a common combination ("show only Bob's messages, find 'gg'"). */
 		if(search_visible) {
-			mu_layout_row(ctx, 1, (int[]) { -1 }, CHATLOG_SEARCH_BAR_H);
+			mu_layout_row(ctx, 1, (int[]) { -1 }, chatlog_row_height(CHATLOG_SEARCH_BAR_H));
 			mu_Rect sbar = mu_layout_next(ctx);
 			search_render_bar(ctx, sbar);
 		} else {
@@ -1858,14 +1869,15 @@ static void hud_chatlog_render(mu_Context* ctx, float scalex, float scaley) {
 		}
 
 		if(filter_active()) {
-			mu_layout_row(ctx, 1, (int[]) { -1 }, 24);
+			mu_layout_row(ctx, 1, (int[]) { -1 }, chatlog_row_height(24));
 			mu_Rect bar = mu_layout_next(ctx);
 			mu_draw_rect(ctx, bar, mu_color(60, 60, 80, 200));
 			mu_draw_box(ctx, bar, mu_color(120, 120, 160, 255));
 			char label[128];
 			snprintf(label, sizeof(label), "Filtering: %s", filter_active_name);
+			int fth = ctx->text_height(ctx->style->font);
 			mu_draw_text(ctx, ctx->style->font, label, -1,
-						 mu_vec2(bar.x + 8, bar.y + 4),
+						 mu_vec2(bar.x + 8, bar.y + (bar.h - fth) / 2),
 						 mu_color(230, 230, 230, 255));
 			int btn_w = 72, btn_h = bar.h - 6;
 			/* Pick the wider of the two possible server-button labels so the
@@ -2002,7 +2014,7 @@ static void hud_chatlog_render(mu_Context* ctx, float scalex, float scaley) {
 			int can_load = !chathistory_no_more() && network_connected
 						&& network_current_ip[0] && network_current_port != 0;
 			if(can_load || chathistory_loading()) {
-				mu_layout_row(ctx, 1, (int[]) { -1 }, 28);
+				mu_layout_row(ctx, 1, (int[]) { -1 }, chatlog_row_height(28));
 				mu_Rect btn = mu_layout_next(ctx);
 				int mx = ctx->mouse_pos.x, my = ctx->mouse_pos.y;
 				int hov = mx >= btn.x && mx < btn.x + btn.w && my >= btn.y && my < btn.y + btn.h;
@@ -2026,7 +2038,7 @@ static void hud_chatlog_render(mu_Context* ctx, float scalex, float scaley) {
 					chathistory_request_load();
 				}
 			} else if(chathistory_no_more() && chathistory_count() > 0) {
-				mu_layout_row(ctx, 1, (int[]) { -1 }, 22);
+				mu_layout_row(ctx, 1, (int[]) { -1 }, chatlog_row_height(22));
 				mu_Rect r = mu_layout_next(ctx);
 				const char* msg = "Beginning of available history";
 				int tw = ctx->text_width(ctx->style->font, msg, 0);

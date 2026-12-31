@@ -1941,7 +1941,6 @@ void config_reload() {
                          &(struct config_setting) {
                                  .value = &settings_tmp.ui_scale,
                                  .type = CONFIG_TYPE_INT,
-                                 .numeric_input = 1,
                                  .min = 100,
                                  .max = 200,
                                  .help = "Scales menu text and controls for your screen: 125% default, 200% largest",
@@ -1960,7 +1959,6 @@ void config_reload() {
                          &(struct config_setting) {
                                  .value = &settings_tmp.hud_scale,
                                  .type = CONFIG_TYPE_INT,
-                                 .numeric_input = 1,
                                  .min = 50,
                                  .max = 200,
                                  .defaults = 50, 75, 100, 125, 150, 175, 200,

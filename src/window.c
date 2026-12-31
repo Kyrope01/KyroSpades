@@ -238,7 +238,7 @@ static void window_impl_mouseclick(GLFWwindow* window, int button, int action, i
 }
 static void window_impl_mouse(GLFWwindow* window, double x, double y) {
 	if(!joystick_available)
-		mouse(hud_window, x, y);
+		mouse(hud_window, x * (double)mouse_scale_x, y * (double)mouse_scale_y);
 }
 static void window_impl_mousescroll(GLFWwindow* window, double xoffset, double yoffset) {
 	mouse_scroll(hud_window, xoffset, yoffset);
@@ -281,6 +281,15 @@ static void window_impl_error(int i, const char* s) {
 	}
 }
 static void window_impl_reshape(GLFWwindow* window, int width, int height) {
+	/* Cursor positions arrive in window points while the window is sized in
+	   framebuffer pixels (settings.window_width/height): keep the ratio so
+	   microui hit tests line up on a HiDPI desktop. */
+	int win_w = 0, win_h = 0;
+	glfwGetWindowSize(window, &win_w, &win_h);
+	if(win_w > 0 && win_h > 0) {
+		mouse_scale_x = (float)width / (float)win_w;
+		mouse_scale_y = (float)height / (float)win_h;
+	}
 	reshape(hud_window, width, height);
 }
 static void window_impl_window_size(GLFWwindow* window, int width, int height) {
@@ -483,6 +492,8 @@ void window_mousemode(int mode) {
 
 void window_mouseloc(double* x, double* y) {
 	glfwGetCursorPos(hud_window->impl, x, y);
+	*x *= (double)mouse_scale_x;
+	*y *= (double)mouse_scale_y;
 }
 
 void window_swapping(int value) {
@@ -732,6 +743,15 @@ void window_apply() {
 	   (see the SDL backend's note) the font system is up by the first frame. */
 	int fb_width = 0, fb_height = 0;
 	glfwGetFramebufferSize(hud_window->impl, &fb_width, &fb_height);
+	/* Initial cursor scale before any resize callback has run (HiDPI). */
+	{
+		int win_w = 0, win_h = 0;
+		glfwGetWindowSize(hud_window->impl, &win_w, &win_h);
+		if(win_w > 0 && win_h > 0 && fb_width > 0 && fb_height > 0) {
+			mouse_scale_x = (float)fb_width / (float)win_w;
+			mouse_scale_y = (float)fb_height / (float)win_h;
+		}
+	}
 	if(fb_width > 0 && fb_height > 0
 	   && (fb_width != settings.window_width || fb_height != settings.window_height))
 		reshape(hud_window, fb_width, fb_height);
@@ -1333,18 +1353,10 @@ static int window_aim_zone(float x, float y) {
 	   tool is held in FPS. Fractions mirror hud.c's palette helpers. x,y are
 	   screen coordinates (y DOWN), so convert the GL-space vertical bounds. */
 	if(camera_mode == CAMERAMODE_FPS && players[local_player_id].held_item == TOOL_BLOCK) {
-		/* Mirror hud.c's hud_game_scale(): the in-game HUD scale changes the
-		   drawn palette size, so the touch exclusion must use the same value. */
-		int hud_pct = settings.hud_scale;
-		if(hud_pct < 50 || hud_pct > 200)
-			hud_pct = 100;
-		float psize = settings.window_height * 0.024F * 8.0F * ((float)hud_pct / 100.0F);
-		float pleft = (settings.window_width - psize) * 0.5F;
-		float pright = pleft + psize;
-		float pbottom_gl = settings.window_height * 0.045F;
-		float ptop_sc = settings.window_height - (pbottom_gl + psize);
-		float pbot_sc = settings.window_height - pbottom_gl;
-		if(x >= pleft && x <= pright && y >= ptop_sc && y <= pbot_sc)
+		/* The same rect hud.c draws (and the HUD Scale it draws at). */
+		float px0, py0, px1, py1;
+		hud_palette_rect(&px0, &py0, &px1, &py1);
+		if(x >= px0 && x <= px1 && y >= py0 && y <= py1)
 			return 0;
 	}
 	return 1;

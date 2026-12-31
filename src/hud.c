@@ -178,12 +178,27 @@ void hud_minimap_rect(float* x0, float* y0, float* x1, float* y1) {
         *y1 = 144.0F * s;
 }
 
+/* Screen-space rect (y down) of the centred bottom block-colour palette. */
+void hud_palette_rect(float* x0, float* y0, float* x1, float* y1) {
+        float size = palette_size();
+        *x0 = palette_left();
+        *x1 = *x0 + size;
+        *y0 = settings.window_height - palette_top();
+        *y1 = settings.window_height - palette_bottom();
+}
+
 /* Map a touch point (screen coords, y DOWN) to a grid cell, clamping to
    [0,7] so a drag that strays slightly off-grid still scrubs the edge row. */
 static void palette_cell_clamp(float sx, float sy, int* gx, int* gy) {
+        float cell = palette_cell();
+        if(!(cell > 0.0F)) { /* window not drawable yet: no division by zero */
+                if(gx) *gx = 0;
+                if(gy) *gy = 0;
+                return;
+        }
         float gl_y = settings.window_height - sy;
-        int cx = (int)((sx - palette_left()) / palette_cell());
-        int cy = (int)((palette_top() - gl_y) / palette_cell()); /* gy=0 at top */
+        int cx = (int)((sx - palette_left()) / cell);
+        int cy = (int)((palette_top() - gl_y) / cell); /* gy=0 at top */
         if(cx < 0) cx = 0;
         if(cx > 7) cx = 7;
         if(cy < 0) cy = 0;
@@ -6802,6 +6817,12 @@ void hud_common_sidebar(mu_Context* ctx, float scalex, float scaley) {
            navigation column widens with the menu instead of clipping labels
            like "Tower Defense (beta)" at 200%. */
         int sidebar_w = (int)(160 * scalex);
+        /* scalex already carries the resolution factor and the UI scale, so on
+           a wide screen the column could grow past half of the window and
+           leave the settings panel narrower than its label column. */
+        int sidebar_cap = (int)((float)settings.window_width * 0.35F);
+        if(sidebar_cap > 0 && sidebar_w > sidebar_cap)
+                sidebar_w = sidebar_cap;
         mu_layout_row(ctx, 2, (int[]) {sidebar_w, -1}, -1);
 
         mu_begin_panel(ctx, "Navigation");

@@ -35,6 +35,7 @@ void glfwGetFramebufferSize(void*w,int*x,int*y){(void)w;*x=actual_w*2;*y=actual_
 void glfwSetWindowSize(void*w,int x,int y){(void)w;size_calls++;actual_w=x;actual_h=y;window_note_windowed_resize(x,y);}
 void glfwSetWindowMonitor(void*w,GLFWmonitor*m,int x,int y,int width,int height,int refresh){(void)w;(void)x;(void)y;(void)refresh;if(m){enter_calls++;if(fail_full)return;full=1;}else{exit_calls++;full=0;}actual_w=width;actual_h=height;window_note_windowed_resize(width,height);}
 void glfwShowWindow(void*w){(void)w;}
+static float mouse_scale_x = 1.0F, mouse_scale_y = 1.0F;
 ''' + glfw + r'''
 #else
 #define SDL_WINDOW_FULLSCREEN 1

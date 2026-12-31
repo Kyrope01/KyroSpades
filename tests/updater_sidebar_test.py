@@ -101,6 +101,9 @@ static struct hud hud_demolist, hud_chatlog;
 static struct hud hud_towerdefense;
 static struct hud* hud_active = &hud_serverlist;
 
+/* window size the sidebar cap reads */
+static struct { int window_width, window_height; } settings = { 1280, 720 };
+
 static int network_connected = 0;
 static int aimtrainer_active(void) { return 0; }
 static int localserver_available(void) { return 0; }

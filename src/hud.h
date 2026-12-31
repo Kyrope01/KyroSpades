@@ -97,6 +97,9 @@ float hud_ui_scale(void);
  * HUD draws it with (HUD Scale included). Touch handling and the aim-zone
  * exclusion share it so the map stays tappable at every HUD scale. */
 void hud_minimap_rect(float* x0, float* y0, float* x1, float* y1);
+/* Screen-space rect (y down) of the centred block-colour palette at the
+ * current HUD scale; the touch handler and the aim-zone exclusion share it. */
+void hud_palette_rect(float* x0, float* y0, float* x1, float* y1);
 void hud_accent_rgb(int* r, int* g, int* b);
 int hud_accent_red(void);
 int hud_accent_green(void);
