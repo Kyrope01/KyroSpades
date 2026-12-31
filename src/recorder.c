@@ -375,6 +375,16 @@ static void vbuf_drop_oldest(void) {
     vbuf_count--;
 }
 
+/* True when the ring still holds a keyframe to start a replay from. */
+static int vbuf_has_keyframe(void) {
+    for(int i = 0; i < vbuf_count; i++) {
+        int idx = (oldest_idx(vbuf_write_idx, vbuf_count) + i) % MAX_PACKETS;
+        if(vbuf[idx] && (vbuf[idx]->flags & AV_PKT_FLAG_KEY))
+            return 1;
+    }
+    return 0;
+}
+
 static void vbuf_trim(double max_dur) {
     pthread_mutex_lock(&vbuf_mutex);
     while(vbuf_duration > max_dur && vbuf_count > 1) {
@@ -382,8 +392,10 @@ static void vbuf_trim(double max_dur) {
         /* A saved replay has to start on a keyframe. The ring is cut by time,
            so the packet that becomes the oldest is usually a P-frame whose
            references were just dropped: the first GOP of the replay would
-           decode as garbage. Drop the rest of that open GOP too. */
-        while(vbuf_count > 1) {
+           decode as garbage. Drop the rest of that open GOP too -- but only
+           while a keyframe is left to start from, since trimming a ring that
+           holds none would silently empty the replay. */
+        while(vbuf_count > 1 && vbuf_has_keyframe()) {
             int nxt = oldest_idx(vbuf_write_idx, vbuf_count);
             if(vbuf[nxt] && (vbuf[nxt]->flags & AV_PKT_FLAG_KEY))
                 break;
@@ -647,8 +659,12 @@ static int rec_save_thread_running = 0;
 
 static void rec_save_job_free(RecSaveJob* job) {
     if(!job) return;
-    for(int i = 0; i < job->v_count; i++) av_packet_free(&job->v_clones[i]);
-    free(job->v_clones);
+    /* The clone array is calloc'd and may be missing or only partly filled
+       when an allocation failed, so count nothing that is not there. */
+    if(job->v_clones) {
+        for(int i = 0; i < job->v_count; i++) av_packet_free(&job->v_clones[i]);
+        free(job->v_clones);
+    }
     free(job->v_pts_arr);
     free(job->pcm_copy);
     if(job->video_codecpar) avcodec_parameters_free(&job->video_codecpar);
@@ -891,7 +907,7 @@ static void recorder_stop_recording(void) {
     pthread_mutex_lock(&rec_vmutex);
     job->v_count = rec_vcount;
     job->v_pts_arr = job->v_count > 0 ? malloc(job->v_count * sizeof(int64_t)) : NULL;
-    job->v_clones = job->v_count > 0 ? malloc(job->v_count * sizeof(AVPacket*)) : NULL;
+    job->v_clones = job->v_count > 0 ? calloc(job->v_count, sizeof(AVPacket*)) : NULL;
     if(job->v_count > 0 && (!job->v_pts_arr || !job->v_clones)) {
         for(int i = 0; i < rec_vcount; i++) av_packet_free(&rec_vbuf[i]);
         free(rec_vbuf); rec_vbuf = NULL;
