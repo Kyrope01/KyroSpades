@@ -1321,6 +1321,14 @@ static int window_aim_zone(float x, float y) {
 	/* Exclude the top menu bar. */
 	if(y < settings.window_height * 0.18F)
 		return 0;
+	/* Exclude the small minimap itself, at every HUD scale: a finger on the
+	   map is a tap, not a camera drag (hud.c uses the same rect). */
+	{
+		float mm_x0, mm_y0, mm_x1, mm_y1;
+		hud_minimap_rect(&mm_x0, &mm_y0, &mm_x1, &mm_y1);
+		if(x >= mm_x0 && x <= mm_x1 && y >= mm_y0 && y <= mm_y1)
+			return 0;
+	}
 	/* Exclude the centered bottom block-colour palette ONLY while the block
 	   tool is held in FPS. Fractions mirror hud.c's palette helpers. x,y are
 	   screen coordinates (y DOWN), so convert the GL-space vertical bounds. */

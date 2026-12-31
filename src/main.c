@@ -1799,8 +1799,15 @@ void display() {
                            list rows. Base values match microui's default_style. */
                         hud_active->ctx->style->size.x = (int)(68 * us + 0.5F);
                         hud_active->ctx->style->size.y = (int)(10 * us + 0.5F);
-                        hud_active->ctx->style->padding = (int)(5 * us + 0.5F);
-                        hud_active->ctx->style->spacing = (int)(4 * us + 0.5F);
+                        /* UI Spacing / UI Padding are optional overrides of
+                           microui's defaults (4 / 5); a config that never set
+                           them leaves 0 and keeps the default. */
+                        int ui_pad = (settings.ui_padding >= 1 && settings.ui_padding <= 32)
+                                ? settings.ui_padding : 5;
+                        int ui_spc = (settings.ui_spacing >= 1 && settings.ui_spacing <= 32)
+                                ? settings.ui_spacing : 4;
+                        hud_active->ctx->style->padding = (int)(ui_pad * us + 0.5F);
+                        hud_active->ctx->style->spacing = (int)(ui_spc * us + 0.5F);
                         hud_active->ctx->style->title_height = (int)(24 * us + 0.5F);
                         hud_active->ctx->style->scrollbar_size = (int)(12 * us + 0.5F);
                         hud_active->ctx->style->thumb_size = (int)(8 * us + 0.5F);

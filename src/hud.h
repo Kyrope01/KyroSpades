@@ -93,6 +93,10 @@ extern struct window_instance* hud_window;
 
 void hud_change(struct hud* new);
 float hud_ui_scale(void);
+/* Screen-space rect (y down) of the small top-right minimap, at the scale the
+ * HUD draws it with (HUD Scale included). Touch handling and the aim-zone
+ * exclusion share it so the map stays tappable at every HUD scale. */
+void hud_minimap_rect(float* x0, float* y0, float* x1, float* y1);
 void hud_accent_rgb(int* r, int* g, int* b);
 int hud_accent_red(void);
 int hud_accent_green(void);

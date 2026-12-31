@@ -166,6 +166,18 @@ static inline float palette_left(void)   { return (settings.window_width - palet
 static inline float palette_bottom(void) { return settings.window_height * 0.045F; }   /* GL y, clears home indicator */
 static inline float palette_top(void)    { return palette_bottom() + palette_size(); } /* GL y of grid top */
 
+/* Screen-space rect (y down) of the small top-right minimap, in the same
+   scale hud_ingame_render draws it (the HUD scale is part of scalef there). */
+void hud_minimap_rect(float* x0, float* y0, float* x1, float* y1) {
+        float scalef = settings.window_height / 600.0F * hud_game_scale();
+        float fit = fminf((float)settings.window_width, (float)settings.window_height);
+        float s = fminf(scalef, fit * 0.45F / 128.0F);
+        *x0 = settings.window_width - 144.0F * s;
+        *x1 = settings.window_width - 14.0F * s;
+        *y0 = 14.0F * s;
+        *y1 = 144.0F * s;
+}
+
 /* Map a touch point (screen coords, y DOWN) to a grid cell, clamping to
    [0,7] so a drag that strays slightly off-grid still scrubs the edge row. */
 static void palette_cell_clamp(float sx, float sy, int* gx, int* gy) {
@@ -1260,7 +1272,12 @@ static inline void hud_common_render_ex(mu_Context* ctx, int draw_backdrop) {
                                       MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
                 mu_Container* cnt = mu_get_current_container(ctx);
                 mu_bring_to_front(ctx, cnt);
-                cnt->rect = mu_rect((settings.window_width - up_w) / 2, hud_ui_len(200.0F), up_w, up_h);
+                /* Centre the modal vertically and keep it on screen: at UI scale 200%
+                   a fixed top offset pushed it below the window, where the
+                   hold-focus window could neither be seen nor dismissed. */
+                int up_y = (settings.window_height - up_h) / 2;
+                if(up_y < 0) up_y = 0;
+                cnt->rect = mu_rect((settings.window_width - up_w) / 2, up_y, up_w, up_h);
                 mu_layout_row(ctx, 1, (int[]) {-1}, -ctx->text_height(ctx->style->font) * 1.75F);
 
                 char msg[1024];
@@ -5937,10 +5954,17 @@ static void hud_ingame_touch(void* finger, int action, float x, float y, float d
                         }
                         return;
                 }
-                if(action == TOUCH_DOWN && x > settings.window_width - settings.window_height * 0.25F
-                   && y < settings.window_height * 0.25F) {
-                        window_pressed_keys[WINDOW_KEY_MAP] = !window_pressed_keys[WINDOW_KEY_MAP];
-                        return;
+                {
+                        /* The minimap's own rect, at whatever HUD scale it is
+                           drawn with; the old 0.25*height corner missed the map
+                           at high scale and caught empty screen at low scale. */
+                        float mm_x0, mm_y0, mm_x1, mm_y1;
+                        hud_minimap_rect(&mm_x0, &mm_y0, &mm_x1, &mm_y1);
+                        if(action == TOUCH_DOWN && x >= mm_x0 && x <= mm_x1
+                           && y >= mm_y0 && y <= mm_y1) {
+                                window_pressed_keys[WINDOW_KEY_MAP] = !window_pressed_keys[WINDOW_KEY_MAP];
+                                return;
+                        }
                 }
                 if((camera_mode == CAMERAMODE_FPS || camera_mode == CAMERAMODE_SPECTATOR)
                    && distance2D(f->start.x, f->start.y, settings.window_height * 0.3F, settings.window_height * 0.7F)
@@ -9178,7 +9202,10 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
                          MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
                         mu_Container* cnt = mu_get_current_container(ctx);
                         mu_bring_to_front(ctx, cnt);
-                        cnt->rect = mu_rect((settings.window_width - dlg_w) / 2, hud_ui_len(280.0F), dlg_w, dlg_h);
+                        /* Centred and clamped like the other modals. */
+                        int dlg_y = (settings.window_height - dlg_h) / 2;
+                        if(dlg_y < 0) dlg_y = 0;
+                        cnt->rect = mu_rect((settings.window_width - dlg_w) / 2, dlg_y, dlg_w, dlg_h);
                         mu_layout_row(ctx, 1, (int[]) {-1}, -ctx->text_height(ctx->style->font) * 1.5F);
                         mu_text(ctx, "Are you sure you want to delete this demo?");
                         int bw = ctx->text_width(ctx->style->font, "Yes", 0) * 1.6F;
@@ -9204,7 +9231,10 @@ static void hud_demolist_render(mu_Context* ctx, float scalex, float scaley) {
                          MU_OPT_HOLDFOCUS | MU_OPT_NORESIZE | MU_OPT_NOCLOSE)) {
                         mu_Container* cnt = mu_get_current_container(ctx);
                         mu_bring_to_front(ctx, cnt);
-                        cnt->rect = mu_rect((settings.window_width - dlg_w) / 2, hud_ui_len(280.0F), dlg_w, dlg_h);
+                        /* Centred and clamped like the other modals. */
+                        int dlg_y = (settings.window_height - dlg_h) / 2;
+                        if(dlg_y < 0) dlg_y = 0;
+                        cnt->rect = mu_rect((settings.window_width - dlg_w) / 2, dlg_y, dlg_w, dlg_h);
                         mu_layout_row(ctx, 1, (int[]) {-1}, -ctx->text_height(ctx->style->font) * 1.5F);
                         mu_text(ctx, "Enter new name for the demo file:");
                         mu_layout_row(ctx, 1, (int[]) {-1}, 0);

@@ -40,6 +40,7 @@ struct RENDER_OPTIONS settings = {.sunlight_intensity = 100, .client_key_login =
                                   .smoke_extension = 1,
                                   .killfeed_distance = 1, .iron_sight = 0,
                                   .ui_scale = 125, .hud_scale = 100,
+                                  .ui_spacing = 4, .ui_padding = 5,
                                   .render_scale = 100, .muzzle_flash = 1, .enhanced_visuals = 1,
                                   .custom_crosshair = 0, .custom_crosshair_lines = 1,
                                   .custom_crosshair_color = 0,
@@ -1920,7 +1921,7 @@ void config_reload() {
                          &(struct config_setting) {
                                  .value = &settings_tmp.ui_spacing,
                                  .type = CONFIG_TYPE_INT,
-                                 .min = 8,
+                                 .min = 4,
                                  .max = 32,
                                  .help = "Spacing between UI elements",
                                  .name = "UI Spacing",
