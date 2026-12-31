@@ -26,6 +26,9 @@ assert 'objective_bar_rect(&bar_x, &bar_top, &bar_w, &bar_h)' in hud
 assert 'objective_bar_rect(&bx, &btop, &bw, &bh)' in hud
 
 source = hud[hud.index('#define OBJECTIVE_BAR_WIDTH'):hud.index('#define PALETTE_CELLS 8')]
+assert 'objective_icon_world_y(' in hud
+# the icon is anchored by its projected lowest point, not by its centre
+assert 'float world_y = objective_icon_world_y(model, bar_top + gap);' in hud
 
 harness = r'''
 #include <assert.h>
@@ -34,6 +37,7 @@ harness = r'''
 #define CAMERA_DEFAULT_FOV 70.0F
 #define PI 3.14159265358979323846F
 struct { int window_width, window_height, hud_scale; } settings = { 1280, 720, 100 };
+struct kv6_t { int xsiz, ysiz, zsiz; float scale; };
 static float hud_game_scale(void) {
         int pct = settings.hud_scale;
         if(pct < 50 || pct > 200) pct = 100;
@@ -60,6 +64,23 @@ int main(void) {
         assert(fabsf((x2 + w2 * 0.5F) - settings.window_width * 0.5F) < 0.01F);
         assert(fabsf((top2 - h2) - settings.window_height * 0.015F) < 0.01F);
         assert(top2 < settings.window_height * 0.045F);
+
+        /* The icon must clear the bar at every rotation: the perspective
+           magnifies the corner nearest the camera, and that is what used to
+           dip into the bar. Project the nearest corner of the bounding box
+           from the computed world position and confirm it stays above. */
+        struct kv6_t tent = { 9, 7, 10, 0.278F };
+        float bottom = top2 + 6.0F * objective_scalef();
+        float world_y = objective_icon_world_y(&tent, bottom);
+        float half_x = tent.xsiz * tent.scale * 0.5F * 0.5F;
+        float half_y = tent.zsiz * tent.scale * 0.5F * 0.5F;
+        float half_z = tent.ysiz * tent.scale * 0.5F * 0.5F;
+        float nearest = 10.0F - (half_x + half_z);
+        float tan_half = tanf(70.0F * 0.5F * PI / 180.0F);
+        float projected = ((world_y - half_y) / (nearest * tan_half) * 0.5F + 0.5F)
+                * (float) settings.window_height;
+        assert(projected >= top2);   /* never inside the bar itself */
+        assert(projected > bottom - 1.0F);
         puts("objective indicator layout passed");
         return 0;
 }

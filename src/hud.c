@@ -192,6 +192,31 @@ static float objective_view_height(void) {
         return 2.0F * OBJECTIVE_ICON_DISTANCE * tanf(CAMERA_DEFAULT_FOV * 0.5F * PI / 180.0F);
 }
 
+/* World-space y (the HUD's 3D pass has the camera at the origin looking down
+   -Z) at which the icon's centre has to sit so the *lowest projected point*
+   of the spinning model lands at `bottom_px` above the bottom edge.
+
+   The perspective projection divides by depth, so whichever corner of the
+   rotating bounding box is nearest the camera is magnified and lands further
+   from the screen's centre than the model's centre does. Anchoring the
+   centre of the box (its height / 2 above the bar) let the icon dip about
+   30 px into the bar at some angles; anchoring the nearest corner keeps it
+   clear at every rotation. */
+static float objective_icon_world_y(const struct kv6_t* model, float bottom_px) {
+        float half_x = model->xsiz * model->scale * OBJECTIVE_ICON_SCALE * 0.5F;
+        float half_y = model->zsiz * model->scale * OBJECTIVE_ICON_SCALE * 0.5F;
+        float half_z = model->ysiz * model->scale * OBJECTIVE_ICON_SCALE * 0.5F;
+        /* Nearest depth over a full turn: the depth half-extent plus the
+           horizontal one, which swings into the view when it rotates. */
+        float nearest = OBJECTIVE_ICON_DISTANCE - (half_x + half_z);
+        if(nearest < 0.1F)
+                nearest = 0.1F;
+        float ndc = 2.0F * bottom_px / (float)settings.window_height - 1.0F;
+        if(ndc < -0.98F)
+                ndc = -0.98F;
+        return half_y + ndc * nearest * tanf(CAMERA_DEFAULT_FOV * 0.5F * PI / 180.0F);
+}
+
 #define PALETTE_CELLS 8
 static inline float palette_cell(void)   { return settings.window_height * 0.024F * g_hud_game_scale; }
 static inline float palette_size(void)   { return palette_cell() * PALETTE_CELLS; }
@@ -1047,12 +1072,12 @@ static void hud_ingame_render3D() {
                                 struct kv6_t* model = icons[i].model;
                                 float centre_x = cursor + widths[i] * 0.5F;
                                 cursor += widths[i] + spacing;
-                                float height = model->zsiz * model->scale * OBJECTIVE_ICON_SCALE * px_per_unit;
-                                float centre_y = bar_top + gap + height * 0.5F;
+                                /* Lowest point of the icon sits just above the bar. */
+                                float world_y = objective_icon_world_y(model, bar_top + gap);
                                 matrix_identity(matrix_model);
                                 matrix_translate(matrix_model,
                                                  (centre_x - settings.window_width * 0.5F) / px_per_unit,
-                                                 (centre_y - settings.window_height * 0.5F) / px_per_unit,
+                                                 world_y,
                                                  -OBJECTIVE_ICON_DISTANCE);
                                 matrix_rotate(matrix_model, window_time() * 90.0F, 0.0F, 1.0F, 0.0F);
                                 matrix_scale3(matrix_model, OBJECTIVE_ICON_SCALE);
