@@ -118,7 +118,14 @@ parts = [
     extract(updater_source, 'static int updater_replace_file'),
     extract(updater_source, 'static void updater_make_directory'),
     extract(updater_source, 'static int updater_make_directory_tree'),
+    extract(updater_source, 'static int updater_remove_tree'),
     extract(updater_source, 'static int updater_copy_tree'),
+    extract(updater_source, 'static void updater_walk_staged'),
+    extract(updater_source, 'static void updater_backup_discard_visit'),
+    extract(updater_source, 'static void updater_backup_restore_visit'),
+    extract(updater_source, 'static void updater_backups_discard'),
+    extract(updater_source, 'static void updater_backups_restore'),
+    extract(updater_source, 'static void updater_prune_unused'),
     extract(updater_source, 'static int updater_install_linux'),
     extract(file_source, 'int file_dir_exists'),
     extract(file_source, 'int file_exists'),
@@ -136,6 +143,8 @@ harness = r'''
 
 int file_dir_exists(const char* path);
 int file_exists(const char* name);
+
+typedef void (*updater_visit_fn)(void* user, const char* destination);
 
 FUNCTIONS_HERE
 
@@ -275,6 +284,70 @@ report('the install fails', r.returncode != 0, r.stdout + r.stderr)
 report('  it says why', 'install=-1' in r.stderr, r.stderr)
 report('  the running client was left alone',
        (broken_dir / 'client').read_bytes() == before)
+
+# ── a failed copy is rolled back ──────────────────────────────────────────
+print('updater install: a failing copy restores what it replaced')
+
+rollback_dir = work / 'install_rollback'
+(rollback_dir / 'resources').mkdir(parents=True)
+compile_harness(rollback_dir / 'client')
+(rollback_dir / 'resources' / 'asset_a.bin').write_bytes(b'old a')
+(rollback_dir / 'resources' / 'asset_b.bin').write_bytes(b'old b')
+(rollback_dir / 'resources' / 'asset_c.bin').write_bytes(b'old c')
+
+rollback_staged = work / 'staging_rollback' / 'KyroSpades'
+(rollback_staged / 'resources').mkdir(parents=True)
+(rollback_staged / 'client').write_text(new_client)
+(rollback_staged / 'client').chmod(0o755)
+for name in ('asset_a.bin', 'asset_b.bin', 'asset_c.bin'):
+    (rollback_staged / 'resources' / name).write_bytes(b'new ' + name.encode())
+# A directory sitting where the temporary file of asset_b goes makes the
+# replacement of that one file fail after others were already copied.
+(rollback_dir / 'resources' / 'asset_b.bin.new').mkdir()
+
+r = subprocess.run([str(rollback_dir / 'client'), str(rollback_staged)],
+                   text=True, capture_output=True, timeout=60)
+report('the install fails', r.returncode != 0, r.stdout + r.stderr)
+for name in ('asset_a.bin', 'asset_b.bin', 'asset_c.bin'):
+    path = rollback_dir / 'resources' / name
+    report(f'  {name} is still the old file',
+           path.exists() and path.read_bytes().startswith(b'old '),
+           path.read_bytes() if path.exists() else 'missing')
+leftovers = [p.name for p in (rollback_dir / 'resources').iterdir() if p.name.endswith('.prev')]
+report('  no rollback copies are left behind', not leftovers, str(leftovers))
+
+# ── the new build drops assets it no longer ships ─────────────────────────
+print('updater install: files the new build no longer ships are removed')
+
+prune_dir = work / 'install_prune'
+(prune_dir / 'resources').mkdir(parents=True)
+(prune_dir / 'maps').mkdir(parents=True)
+compile_harness(prune_dir / 'client')
+(prune_dir / 'resources' / 'renamed_old.png').write_bytes(b'stale asset')
+(prune_dir / 'resources' / 'kept.png').write_bytes(b'old kept')
+(prune_dir / 'config.ini').write_text('player settings')
+(prune_dir / 'logs').mkdir()
+(prune_dir / 'logs' / 'game.log').write_text('log')
+
+prune_staged = work / 'staging_prune' / 'KyroSpades'
+(prune_staged / 'resources').mkdir(parents=True)
+(prune_staged / 'client').write_text(new_client)
+(prune_staged / 'client').chmod(0o755)
+(prune_staged / 'resources' / 'kept.png').write_bytes(b'new kept')
+
+r = subprocess.run([str(prune_dir / 'client'), str(prune_staged)],
+                   text=True, capture_output=True, timeout=60)
+report('the install succeeds', r.returncode == 0, r.stdout + r.stderr)
+report('  the stale resource is gone',
+       not (prune_dir / 'resources' / 'renamed_old.png').exists())
+report('  the shipped resource is updated',
+       (prune_dir / 'resources' / 'kept.png').read_bytes() == b'new kept')
+report('  the player config is untouched',
+       (prune_dir / 'config.ini').read_text() == 'player settings')
+report('  the logs are untouched',
+       (prune_dir / 'logs' / 'game.log').read_text() == 'log')
+report('  nothing outside resources/lib is pruned',
+       (prune_dir / 'config.ini').exists() and (prune_dir / 'logs').is_dir())
 
 # ── the staged root is found ──────────────────────────────────────────────
 print('updater install: the unpacked archive is found')

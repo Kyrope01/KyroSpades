@@ -27,6 +27,7 @@
 #include "window.h"
 #include "zip.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -860,8 +861,18 @@ static int updater_make_directory_tree(const char* path) {
 	return 0;
 }
 
-/* Copies a directory tree over another one. */
-static int updater_copy_tree(const char* source, const char* destination) {
+static int updater_remove_tree(const char* path);
+
+/* Suffix of the copy of a replaced file kept for rollback. Distinct from
+   ".old" (the renamed Windows client) so the two never collide. */
+#define UPDATER_BACKUP_SUFFIX ".prev"
+
+/* Copies a directory tree over another one. With backup != 0 every file that
+   is replaced keeps a "<name>.prev" copy next to it until the caller either
+   discards it (updater_backups_discard) or restores it
+   (updater_backups_restore), so a failure part way through a mixed copy does
+   not leave a broken installation behind. */
+static int updater_copy_tree(const char* source, const char* destination, int backup) {
 #ifdef _WIN32
 	char pattern[1024];
 	snprintf(pattern, sizeof(pattern), "%s/*", source);
@@ -882,27 +893,29 @@ static int updater_copy_tree(const char* source, const char* destination) {
 		}
 		if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
 			updater_make_directory(to);
-			if(updater_copy_tree(from, to) != 0)
+			if(updater_copy_tree(from, to, backup) != 0)
 				result = -1;
 		} else {
 			/* A file that is in use cannot be overwritten, but it can
 			   be renamed out of the way. */
-			char backup[1024];
-			if(updater_path_with_suffix(backup, sizeof(backup), to, ".old") != 0) {
+			char previous[1024];
+			if(updater_path_with_suffix(previous, sizeof(previous), to, UPDATER_BACKUP_SUFFIX) != 0) {
 				result = -1;
 				continue;
 			}
-			MoveFileExA(to, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+			int had_previous = GetFileAttributesA(to) != INVALID_FILE_ATTRIBUTES;
+			if(had_previous && !MoveFileExA(to, previous, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+				had_previous = 0;
 			if(updater_copy_file(from, to) != 0) {
 				/* Restore the file we moved aside if the copy failed. */
-				if(GetFileAttributesA(backup) != INVALID_FILE_ATTRIBUTES)
-					MoveFileExA(backup, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+				if(had_previous && GetFileAttributesA(previous) != INVALID_FILE_ATTRIBUTES)
+					MoveFileExA(previous, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 				result = -1;
-			} else {
+			} else if(had_previous && !backup) {
 				/* The old file is not needed any more. A file the
 				   running client still has open cannot be deleted,
 				   and it is replaced by the next update. */
-				DeleteFileA(backup);
+				DeleteFileA(previous);
 			}
 		}
 	} while(FindNextFileA(handle, &data));
@@ -935,20 +948,210 @@ static int updater_copy_tree(const char* source, const char* destination) {
 			if(length < 0)
 				continue;
 			target[length] = 0;
-			remove(to);
+			if(backup) {
+				char previous[1024];
+				if(updater_path_with_suffix(previous, sizeof(previous), to, UPDATER_BACKUP_SUFFIX) == 0) {
+					struct stat existing;
+					if(lstat(to, &existing) == 0 && !S_ISDIR(existing.st_mode)) {
+						remove(previous);
+						rename(to, previous);
+					}
+				}
+			}
+			struct stat existing_target;
+			if(lstat(to, &existing_target) == 0 && S_ISDIR(existing_target.st_mode))
+				updater_remove_tree(to);
+			else
+				remove(to);
 			if(symlink(target, to) != 0)
 				result = -1;
 		} else if(S_ISDIR(info.st_mode)) {
 			updater_make_directory(to);
-			if(updater_copy_tree(from, to) != 0)
+			if(updater_copy_tree(from, to, backup) != 0)
 				result = -1;
 		} else if(S_ISREG(info.st_mode)) {
+			if(backup) {
+				char previous[1024];
+				if(updater_path_with_suffix(previous, sizeof(previous), to, UPDATER_BACKUP_SUFFIX) != 0) {
+					result = -1;
+					continue;
+				}
+				struct stat existing;
+				if(lstat(to, &existing) == 0 && S_ISREG(existing.st_mode)) {
+					if(updater_copy_file(to, previous) != 0) {
+						result = -1;
+						continue;
+					}
+				}
+			}
+			/* The replacement is atomic on POSIX, so the destination is
+			   still the old file when this fails. */
 			if(updater_replace_file(from, to) != 0)
 				result = -1;
 		}
 	}
 	closedir(directory);
 	return result;
+#endif
+}
+
+/* Walks the staged tree and calls visit() with the matching install path of
+   every regular file, so the helpers below only ever touch files the update
+   itself placed in the installation. */
+typedef void (*updater_visit_fn)(void* user, const char* destination);
+
+static void updater_walk_staged(const char* source, const char* destination, updater_visit_fn visit, void* user) {
+#ifdef _WIN32
+	char pattern[1024];
+	snprintf(pattern, sizeof(pattern), "%s/*", source);
+	WIN32_FIND_DATAA data;
+	HANDLE handle = FindFirstFileA(pattern, &data);
+	if(handle == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		if(!strcmp(data.cFileName, ".") || !strcmp(data.cFileName, ".."))
+			continue;
+		char from[1024];
+		char to[1024];
+		if(updater_join_path(from, sizeof(from), source, data.cFileName) != 0 || updater_join_path(to, sizeof(to), destination, data.cFileName) != 0)
+			continue;
+		if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			updater_walk_staged(from, to, visit, user);
+		else
+			visit(user, to);
+	} while(FindNextFileA(handle, &data));
+	FindClose(handle);
+#else
+	DIR* directory = opendir(source);
+	if(!directory)
+		return;
+	struct dirent* entry;
+	while((entry = readdir(directory)) != NULL) {
+		if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		char from[1024];
+		char to[1024];
+		if(updater_join_path(from, sizeof(from), source, entry->d_name) != 0 || updater_join_path(to, sizeof(to), destination, entry->d_name) != 0)
+			continue;
+		struct stat info;
+		if(lstat(from, &info) != 0)
+			continue;
+		if(S_ISDIR(info.st_mode))
+			updater_walk_staged(from, to, visit, user);
+		else
+			visit(user, to);
+	}
+	closedir(directory);
+#endif
+}
+
+static void updater_backup_discard_visit(void* user, const char* destination) {
+	(void) user;
+	char previous[1024];
+	if(updater_path_with_suffix(previous, sizeof(previous), destination, UPDATER_BACKUP_SUFFIX) == 0)
+		remove(previous);
+}
+
+static void updater_backup_restore_visit(void* user, const char* destination) {
+	(void) user;
+	char previous[1024];
+	if(updater_path_with_suffix(previous, sizeof(previous), destination, UPDATER_BACKUP_SUFFIX) != 0)
+		return;
+	/* Only a file that really has a rollback copy was replaced. A file the
+	   failed copy never reached still holds the old version and must be left
+	   exactly as it is. */
+#ifdef _WIN32
+	if(GetFileAttributesA(previous) != INVALID_FILE_ATTRIBUTES)
+		MoveFileExA(previous, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#else
+	struct stat rollback;
+	if(lstat(previous, &rollback) != 0)
+		return;
+	remove(destination);
+	rename(previous, destination);
+#endif
+}
+
+/* Deletes the rollback copies of a finished install. A file that cannot be
+   removed now (Windows still holds the old client) is simply left for the
+   next update. */
+static void updater_backups_discard(const char* staged, const char* install_dir) {
+	updater_walk_staged(staged, install_dir, updater_backup_discard_visit, NULL);
+}
+
+/* Puts every rollback copy back over the file that replaced it. */
+static void updater_backups_restore(const char* staged, const char* install_dir) {
+	updater_walk_staged(staged, install_dir, updater_backup_restore_visit, NULL);
+}
+
+/* Removes files that the new build no longer ships from one asset directory,
+   so a renamed resource or library cannot linger next to its replacement.
+   Only the directories named here are pruned: the installation directory also
+   holds the player's own data (config.ini, logs, demos, videos, cache), which
+   must never be touched. */
+static void updater_prune_unused(const char* staged, const char* install_dir, const char* relative) {
+	char staged_dir[1024];
+	char installed_dir[1024];
+	if(updater_join_path(staged_dir, sizeof(staged_dir), staged, relative) != 0
+	   || updater_join_path(installed_dir, sizeof(installed_dir), install_dir, relative) != 0)
+		return;
+	/* Only prune a directory the new build still ships. A release that drops
+	   the whole folder must not make the update delete it from the install. */
+	if(!file_dir_exists(staged_dir) || !file_dir_exists(installed_dir))
+		return;
+
+#ifdef _WIN32
+	char pattern[1024];
+	snprintf(pattern, sizeof(pattern), "%s/*", installed_dir);
+	WIN32_FIND_DATAA data;
+	HANDLE handle = FindFirstFileA(pattern, &data);
+	if(handle == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		if(!strcmp(data.cFileName, ".") || !strcmp(data.cFileName, ".."))
+			continue;
+		char staged_path[1024];
+		char installed_path[1024];
+		if(updater_join_path(staged_path, sizeof(staged_path), staged_dir, data.cFileName) != 0
+		   || updater_join_path(installed_path, sizeof(installed_path), installed_dir, data.cFileName) != 0)
+			continue;
+		if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			char child_relative[1024];
+			int length = snprintf(child_relative, sizeof(child_relative), "%s/%s", relative, data.cFileName);
+			if(length > 0 && (size_t) length < sizeof(child_relative))
+				updater_prune_unused(staged, install_dir, child_relative);
+		} else if(GetFileAttributesA(staged_path) == INVALID_FILE_ATTRIBUTES) {
+			SetFileAttributesA(installed_path, FILE_ATTRIBUTE_NORMAL);
+			DeleteFileA(installed_path);
+		}
+	} while(FindNextFileA(handle, &data));
+	FindClose(handle);
+#else
+	DIR* directory = opendir(installed_dir);
+	if(!directory)
+		return;
+	struct dirent* entry;
+	while((entry = readdir(directory)) != NULL) {
+		if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		char staged_path[1024];
+		char installed_path[1024];
+		if(updater_join_path(staged_path, sizeof(staged_path), staged_dir, entry->d_name) != 0
+		   || updater_join_path(installed_path, sizeof(installed_path), installed_dir, entry->d_name) != 0)
+			continue;
+		struct stat installed_info;
+		if(lstat(installed_path, &installed_info) != 0)
+			continue;
+		if(S_ISDIR(installed_info.st_mode)) {
+			char child_relative[1024];
+			int length = snprintf(child_relative, sizeof(child_relative), "%s/%s", relative, entry->d_name);
+			if(length > 0 && (size_t) length < sizeof(child_relative))
+				updater_prune_unused(staged, install_dir, child_relative);
+		} else if(lstat(staged_path, &installed_info) != 0) {
+			remove(installed_path);
+		}
+	}
+	closedir(directory);
 #endif
 }
 
@@ -1170,7 +1373,9 @@ static int updater_install_windows(const char* staged, char* err, size_t err_siz
 		return -1;
 	}
 
-	if(updater_copy_tree(staged, install_dir) != 0) {
+	if(updater_copy_tree(staged, install_dir, 1) != 0) {
+		/* Put every file that was already replaced back before returning. */
+		updater_backups_restore(staged, install_dir);
 		MoveFileExA(backup, running, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 		snprintf(err, err_size, "could not copy the new build into '%s'", install_dir);
 		return -1;
@@ -1186,12 +1391,18 @@ static int updater_install_windows(const char* staged, char* err, size_t err_siz
 	PROCESS_INFORMATION process;
 	memset(&process, 0, sizeof(process));
 	if(!CreateProcessA(running, command, NULL, NULL, FALSE, 0, NULL, install_dir, &startup, &process)) {
+		updater_backups_restore(staged, install_dir);
 		MoveFileExA(backup, running, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 		snprintf(err, err_size, "could not start the updated client");
 		return -1;
 	}
 	CloseHandle(process.hThread);
 	CloseHandle(process.hProcess);
+	/* The new client is running: drop the rollback copies and the assets the
+	   new build no longer ships. */
+	updater_backups_discard(staged, install_dir);
+	updater_prune_unused(staged, install_dir, "resources");
+	updater_prune_unused(staged, install_dir, "lib");
 	return 0;
 }
 #endif
@@ -1221,15 +1432,58 @@ static int updater_install_linux(const char* staged, char* err, size_t err_size)
 		return -1;
 	}
 	char staged_client[1024];
-	if(updater_join_path(staged_client, sizeof(staged_client), staged, "client") != 0
-	   || access(staged_client, X_OK) != 0) {
+	if(updater_join_path(staged_client, sizeof(staged_client), staged, "client") != 0) {
 		snprintf(err, err_size, "the downloaded build has no runnable client");
 		return -1;
 	}
+	if(access(staged_client, X_OK) != 0) {
+		/* An archive repacked on a host that does not store Unix modes
+		   extracts the client without its execute bit; restore it rather
+		   than refusing an otherwise valid build. */
+		struct stat client_info;
+		if(stat(staged_client, &client_info) != 0 || !S_ISREG(client_info.st_mode)
+		   || chmod(staged_client, client_info.st_mode | S_IXUSR | S_IXGRP | S_IXOTH) != 0
+		   || access(staged_client, X_OK) != 0) {
+			snprintf(err, err_size, "the downloaded build has no runnable client");
+			return -1;
+		}
+	}
 
-	if(updater_copy_tree(staged, install_dir) != 0) {
+	if(updater_copy_tree(staged, install_dir, 1) != 0) {
+		updater_backups_restore(staged, install_dir);
 		snprintf(err, err_size, "could not copy the new build into '%s'", install_dir);
 		return -1;
+	}
+
+	/* The copy preserves the mode of the file it replaced, which may have
+	   lost its execute bit; make sure the client we are about to exec is
+	   runnable before the rollback copies go away. */
+	{
+		struct stat exe_info;
+		if(stat(executable, &exe_info) == 0 && !(exe_info.st_mode & 0111))
+			chmod(executable, exe_info.st_mode | S_IXUSR | S_IXGRP | S_IXOTH);
+		if(access(executable, X_OK) != 0) {
+			updater_backups_restore(staged, install_dir);
+			snprintf(err, err_size, "the installed client is not executable");
+			return -1;
+		}
+	}
+
+	updater_backups_discard(staged, install_dir);
+	updater_prune_unused(staged, install_dir, "resources");
+	updater_prune_unused(staged, install_dir, "lib");
+
+	/* The install is done and the loop is about to replace this process, so
+	   the unpacked tree is removed here: no code runs after a successful
+	   execv. */
+	{
+		char staging_parent[1024];
+		snprintf(staging_parent, sizeof(staging_parent), "%s", staged);
+		char* slash = strrchr(staging_parent, '/');
+		if(slash) {
+			*slash = 0;
+			updater_remove_tree(staging_parent);
+		}
 	}
 
 	/* Replace this process with the new client. The running image stays
@@ -1299,8 +1553,22 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 	/* The helper has to survive this process, so it gets its own
 	   session and its output is thrown away. Capture the parent PID
 	   before forking: the child's own getpid() is the helper's PID, so
-	   waiting on it would never end. */
+	   waiting on it would never end.
+
+	   fork() happens on the updater worker while the render and audio
+	   threads run, so everything the child needs is prepared here: the
+	   child only calls async-signal-safe functions (setsid, open, dup2,
+	   close, execv, _exit) and never malloc/printf/getcwd. */
 	long update_parent_pid = (long)getpid();
+	char pid_text[32];
+	snprintf(pid_text, sizeof(pid_text), "%ld", update_parent_pid);
+	/* The staged copy is relative to the working directory, and the
+	   helper inherits it, but an absolute path is safer. */
+	char staged_absolute[1024];
+	const char* staged_argument = staged;
+	if(updater_absolute_path(staged, staged_absolute, sizeof(staged_absolute)) == 0)
+		staged_argument = staged_absolute;
+
 	pid_t pid = fork();
 	if(pid < 0) {
 		snprintf(err, err_size, "could not start the update helper");
@@ -1318,22 +1586,13 @@ static int updater_install_macos(const char* staged, char* err, size_t err_size)
 				close(null_fd);
 		}
 
-		char pid_text[32];
-		snprintf(pid_text, sizeof(pid_text), "%ld", update_parent_pid);
 		char* argv[8];
 		argv[0] = (char*) "/bin/sh";
 		argv[1] = (char*) "-c";
 		argv[2] = (char*) script;
 		argv[3] = (char*) "kyrospades-updater";
 		argv[4] = bundle;
-
-		/* The staged copy is relative to the working directory, and
-		   the helper inherits it, but an absolute path is safer. */
-		char staged_absolute[1024];
-		if(updater_absolute_path(staged, staged_absolute, sizeof(staged_absolute)) == 0)
-			argv[5] = staged_absolute;
-		else
-			argv[5] = (char*) staged;
+		argv[5] = (char*) staged_argument;
 		argv[6] = pid_text;
 		argv[7] = NULL;
 
@@ -1389,11 +1648,21 @@ static void updater_run_update(void) {
 		return;
 	}
 
+	if(strncmp(release.download_url, "https://", 8) != 0) {
+		updater_set_state(UPDATER_FAILED, "the release download URL is not https, refusing to install it");
+		return;
+	}
+
 	if(!release.sha256[0]) {
 		updater_set_state(UPDATER_FAILED, "the release publishes no checksum, refusing to install it");
 		return;
 	}
 
+	pthread_mutex_lock(&updater_lock);
+	updater_current.downloaded = 0;
+	updater_current.total = 0;
+	updater_current.progress = 0.0;
+	pthread_mutex_unlock(&updater_lock);
 	updater_set_state(UPDATER_DOWNLOADING, "downloading the update");
 
 	/* The archive is downloaded next to the other writable game
@@ -1467,9 +1736,19 @@ static void updater_run_update(void) {
 	   The old staging area has to go: a file that was left behind
 	   would be unpacked over, and the game would end up with a mixture
 	   of two versions. */
-	char staging[1024];
-	snprintf(staging, sizeof(staging), "%s/extracted", UPDATER_STAGING_DIR);
-	if(updater_remove_tree(staging) != 0) {
+	char staging[1024] = {0};
+	int staging_ready = 0;
+	for(int attempt = 0; attempt < 4; attempt++) {
+		if(attempt == 0)
+			snprintf(staging, sizeof(staging), "%s/extracted", UPDATER_STAGING_DIR);
+		else
+			snprintf(staging, sizeof(staging), "%s/extracted-%d", UPDATER_STAGING_DIR, attempt);
+		if(updater_remove_tree(staging) == 0) {
+			staging_ready = 1;
+			break;
+		}
+	}
+	if(!staging_ready) {
 		log_warn("updater: the old staging area could not be emptied");
 		updater_set_state(UPDATER_FAILED, "the update folder could not be emptied");
 		return;
@@ -1486,6 +1765,10 @@ static void updater_run_update(void) {
 		return;
 	}
 
+	/* The archive has been unpacked: it is not needed any more, and on Linux
+	   no code runs after the successful execv to remove it later. */
+	remove(archive_path);
+
 	int install_result = -1;
 #ifdef _WIN32
 	install_result = updater_install_windows(staged, err, sizeof(err));
@@ -1500,6 +1783,23 @@ static void updater_run_update(void) {
 		updater_set_state(UPDATER_FAILED, err);
 		return;
 	}
+
+#ifndef OS_APPLE
+	/* Windows reaches this point (Linux never returns from its execv, and
+	   macOS still needs the staged tree for its helper). Best effort: a
+	   leftover file must not turn a successful update into a failure. */
+	if(updater_remove_tree(staging) != 0)
+		log_warn("updater: the unpacked update could not be removed");
+	for(int attempt = 0; attempt < 4; attempt++) {
+		char stale[1024];
+		if(attempt == 0)
+			snprintf(stale, sizeof(stale), "%s/extracted", UPDATER_STAGING_DIR);
+		else
+			snprintf(stale, sizeof(stale), "%s/extracted-%d", UPDATER_STAGING_DIR, attempt);
+		if(strcmp(stale, staging) != 0)
+			updater_remove_tree(stale);
+	}
+#endif
 
 	/* The release that was installed is never offered again. It is only
 	   remembered now, when it really was: a release that was remembered
@@ -1521,11 +1821,15 @@ static void updater_run_update(void) {
 
 /* ── The worker thread ─────────────────────────────────────────────────── */
 
-static void updater_sleep(int seconds) {
+/* Short poll so quitting does not wait a whole second for the worker. */
+static void updater_sleep_ms(int milliseconds) {
 #ifdef _WIN32
-	Sleep((DWORD) seconds * 1000);
+	Sleep((DWORD) milliseconds);
 #else
-	sleep((unsigned) seconds);
+	struct timespec delay;
+	delay.tv_sec = milliseconds / 1000;
+	delay.tv_nsec = (long) (milliseconds % 1000) * 1000000L;
+	while(nanosleep(&delay, &delay) != 0 && errno == EINTR) {}
 #endif
 }
 
@@ -1585,7 +1889,7 @@ static void* updater_worker(void* argument) {
 			continue;
 		}
 
-		updater_sleep(1);
+		updater_sleep_ms(250);
 	}
 
 	return NULL;
@@ -1609,10 +1913,11 @@ void updater_init(void) {
 
 	if(pthread_create(&updater_thread, NULL, updater_worker, NULL) != 0) {
 		log_warn("updater: could not start the update checker");
-		updater_thread_started = 0;
 		return;
 	}
+	pthread_mutex_lock(&updater_lock);
 	updater_thread_started = 1;
+	pthread_mutex_unlock(&updater_lock);
 	log_info("updater: the update checker is running");
 }
 
