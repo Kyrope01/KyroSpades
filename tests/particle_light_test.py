@@ -58,12 +58,15 @@ static struct flashlight_beam beam = { 60, 120, 255, 255, 255, 0 };
 static bool beam_dark = false;
 static double window_time(void) { return now_time; }
 static float lighting_sunlight_scale(void) { return sunlight; }
+/* Declared earlier in lighting.c; the slice below expects it. */
+static bool particle_frame_valid;
 static bool lighting_supported(void) { return supported; }
 static bool flashlight_ext_negotiated(void) { return negotiated; }
 static struct flashlight_beam flashlight_ext_beam(unsigned int id) { (void)id; return beam; }
 static bool flashlight_ext_dark(unsigned int id, double t) { (void)id; (void)t; return beam_dark; }
 ''' + structs + funcs + r'''
 static void reset(void) {
+    particle_frame_valid = false;
     memset(frame_lights, 0, sizeof frame_lights);
     frame_light_count = 0;
     memset(&flashlight, 0, sizeof flashlight);
@@ -111,6 +114,7 @@ int main(void) {
     assert(lighting_particle_light(-4.0F, 0.0F, 0.0F) < 0.2F);
     /* A flicker dropout takes the light away. */
     beam_dark = true;
+    particle_frame_valid = false;
     assert(lighting_particle_light(4.0F, 0.0F, 0.0F) == 0.0F);
     beam_dark = false;
     /* Dynamic lights off: daylight still applies. */
