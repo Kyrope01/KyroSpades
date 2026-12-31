@@ -441,14 +441,17 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 			break;
 		}
 
-		if(compressed_size > 0) {
-			compressed = (unsigned char*) malloc(compressed_size);
+		/* Allocate even for a zero-length entry: libdeflate is handed these
+		   buffers with a zero length, and a NULL pointer there is not part of
+		   its contract. */
+		{
+			compressed = (unsigned char*) malloc(compressed_size > 0 ? compressed_size : 1);
 			if(!compressed) {
 				zip_set_error(err, err_size, "out of memory");
 				result = -1;
 				break;
 			}
-			if(fseek(file, data_offset, SEEK_SET) != 0 || fread(compressed, 1, compressed_size, file) != compressed_size) {
+			if(compressed_size > 0 && (fseek(file, data_offset, SEEK_SET) != 0 || fread(compressed, 1, compressed_size, file) != compressed_size)) {
 				free(compressed);
 				zip_set_error(err, err_size, "could not read the archive entry '%s'", name);
 				result = -1;
@@ -456,14 +459,12 @@ int zip_extract(const char* zip_path, const char* dest_dir, char* err, size_t er
 			}
 		}
 
-		if(uncompressed_size > 0) {
-			plain = (unsigned char*) malloc(uncompressed_size);
-			if(!plain) {
-				free(compressed);
-				zip_set_error(err, err_size, "out of memory");
-				result = -1;
-				break;
-			}
+		plain = (unsigned char*) malloc(uncompressed_size > 0 ? uncompressed_size : 1);
+		if(!plain) {
+			free(compressed);
+			zip_set_error(err, err_size, "out of memory");
+			result = -1;
+			break;
 		}
 
 		if(method == ZIP_METHOD_DEFLATE) {

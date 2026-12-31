@@ -441,8 +441,20 @@ static httpclient_socket httpclient_connect(const char* host, const char* port, 
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_protocol = IPPROTO_TCP;
 
+	if(opts && opts->should_abort && opts->should_abort(opts->abort_user)) {
+		httpclient_set_error(err, err_size, "the transfer was cancelled");
+		return HTTPCLIENT_INVALID_SOCKET;
+	}
 	struct addrinfo* results = NULL;
 	int error = getaddrinfo(host, port, &hints, &results);
+	if(opts && opts->should_abort && opts->should_abort(opts->abort_user)) {
+		/* The lookup itself is a blocking libc call; at least stop before
+		   the connect when the transfer was cancelled while it ran. */
+		if(results)
+			freeaddrinfo(results);
+		httpclient_set_error(err, err_size, "the transfer was cancelled");
+		return HTTPCLIENT_INVALID_SOCKET;
+	}
 	if(error != 0) {
 		httpclient_set_error(err, err_size, "cannot resolve %s:%s", host, port);
 		return HTTPCLIENT_INVALID_SOCKET;
@@ -637,7 +649,7 @@ static int httpclient_load_ca(mbedtls_x509_crt* cacert, char* err, size_t err_si
 
 static void httpclient_tls_stop(httpclient_tls* tls);
 
-static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const char* host, int timeout_ms, char* err, size_t err_size) {
+static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const char* host, int timeout_ms, const httpclient_options* opts, char* err, size_t err_size) {
 	memset(tls, 0, sizeof(*tls));
 	tls->fd = fd;
 
@@ -666,7 +678,10 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 	mbedtls_ssl_conf_ca_chain(&tls->conf, &tls->cacert, NULL);
 	mbedtls_ssl_conf_authmode(&tls->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
 	mbedtls_ssl_conf_rng(&tls->conf, mbedtls_ctr_drbg_random, &tls->ctr_drbg);
-	mbedtls_ssl_conf_read_timeout(&tls->conf, (uint32_t) timeout_ms);
+	/* Short read slices from the start, so a cancelled transfer is noticed
+	   during the handshake instead of sitting in one 30 s recv. The overall
+	   timeout is still enforced by handshake_deadline below. */
+	mbedtls_ssl_conf_read_timeout(&tls->conf, HTTPCLIENT_ABORT_SLICE_MS);
 
 	ret = mbedtls_ssl_setup(&tls->ssl, &tls->conf);
 	if(ret != 0) {
@@ -685,6 +700,10 @@ static int httpclient_tls_start(httpclient_tls* tls, httpclient_socket fd, const
 
 	time_t handshake_deadline = time(NULL) + timeout_ms / 1000;
 	while(1) {
+		if(opts && opts->should_abort && opts->should_abort(opts->abort_user)) {
+			httpclient_set_error(err, err_size, "the transfer was cancelled");
+			goto fail;
+		}
 		ret = mbedtls_ssl_handshake(&tls->ssl);
 		if(ret == 0)
 			break;
@@ -1453,7 +1472,7 @@ static int httpclient_run(const char* url, const httpclient_options* opts, httpc
 		}
 
 		use_tls = strcmp(parsed.scheme, "https") == 0;
-		if(use_tls && httpclient_tls_start(&tls, sock, parsed.host, opts->io_timeout_ms, err, err_size) != 0) {
+		if(use_tls && httpclient_tls_start(&tls, sock, parsed.host, opts->io_timeout_ms, opts, err, err_size) != 0) {
 			httpclient_close_socket(sock);
 			httpclient_net_stop();
 			httpclient_url_free(&parsed);
@@ -1596,7 +1615,9 @@ int httpclient_get(const char* url, const httpclient_options* opts, httpclient_r
 	int ret = httpclient_run(url, opts, &sink, &headers, res->final_url, sizeof(res->final_url), err, err_size);
 	if(ret != 0) {
 		free(sink.memory);
-		httpclient_sink_finish_sha(&sink, res->sha256);
+		/* A partial body has no meaningful digest; the response keeps the
+		   documented "empty unless the transfer succeeded" shape. */
+		res->sha256[0] = 0;
 		return ret;
 	}
 
@@ -1652,7 +1673,10 @@ int httpclient_download(const char* url, const char* dest_path, const httpclient
 	httpclient_headers headers;
 	int ret = httpclient_run(url, opts, &sink, &headers, res->final_url, sizeof(res->final_url), err, err_size);
 
-	httpclient_sink_finish_sha(&sink, res->sha256);
+	if(ret == 0)
+		httpclient_sink_finish_sha(&sink, res->sha256);
+	else
+		res->sha256[0] = 0;
 
 	if(fclose(file) != 0 && ret == 0) {
 		httpclient_set_error(err, err_size, "could not write '%s'", temp_path);
