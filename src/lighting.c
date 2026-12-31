@@ -1050,6 +1050,107 @@ bool lighting_remote_flashlight_position(int player_id, float position[3]) {
         return true;
 }
 
+static float lighting_color_luma(const float color[3]) {
+        return 0.30F * color[0] + 0.59F * color[1] + 0.11F * color[2];
+}
+
+/* Scalar light level at a world point for unlit geometry: particles, snow and
+   dust billboards. Mirrors the lighting shaders without a surface normal --
+   daylight plus every point light, remote spotlight and the local flashlight
+   reaching that point. This is what stops billboards from keeping daylight
+   colours in a night map, and lets a beam pick out the particles inside it. */
+float lighting_particle_light(float x, float y, float z) {
+        float light = lighting_sunlight_scale();
+        if(!isfinite(x) || !isfinite(y) || !isfinite(z))
+                return light;
+        if(!lighting_supported())
+                return light;
+        const bool negotiated = flashlight_ext_negotiated();
+        const float multiplier = fmaxf(1.0F, fminf(10.0F, settings.dynamic_light_intensity));
+        for(int i = 0; i < frame_light_count; i++) {
+                const struct lighting_frame_light* source = &frame_lights[i];
+                const float radius = fabsf(source->radius);
+                if(!(radius > 0.0001F))
+                        continue;
+                const float dx = source->position[0] - x;
+                const float dy = source->position[1] - y;
+                const float dz = source->position[2] - z;
+                const float distance_sq = dx * dx + dy * dy + dz * dz;
+                if(distance_sq >= radius * radius)
+                        continue;
+                const float distance = sqrtf(distance_sq);
+                float attenuation = 1.0F - distance / radius;
+                attenuation *= attenuation;
+                const float intensity = source->intensity
+                        * ((source->spotlight && negotiated) ? 1.0F : multiplier);
+                if(!(intensity > 0.0F))
+                        continue;
+                if(source->spotlight) {
+                        /* Same cone/fill profile as the spotlight shaders, with the
+                           fragment treated as facing the light. */
+                        const float inv = 1.0F / (distance > 0.0001F ? distance : 0.0001F);
+                        const float axis = -(dx * source->direction[0] + dy * source->direction[1]
+                                             + dz * source->direction[2]) * inv;
+                        const float edge = source->cone_cos + (1.0F - source->cone_cos) * 0.15F;
+                        float cone = edge > source->cone_cos
+                                ? (axis - source->cone_cos) / (edge - source->cone_cos) : 0.0F;
+                        if(cone < 0.0F) cone = 0.0F;
+                        if(cone > 1.0F) cone = 1.0F;
+                        cone = cone * cone * (3.0F - 2.0F * cone);
+                        float fill = 1.0F - distance / 10.0F;
+                        if(fill < 0.0F) fill = 0.0F;
+                        fill = 0.30F * fill * fill * attenuation;
+                        light += lighting_color_luma(source->spot_color) * intensity
+                                * (cone * (attenuation + fill) + 0.5F * fill);
+                        continue;
+                }
+                light += lighting_color_luma(source->color) * intensity * attenuation;
+        }
+        if(flashlight.frame_active) {
+                const struct flashlight_beam beam = flashlight_ext_beam((unsigned int)local_player_id);
+                const float reach = (float)beam.reach;
+                if(reach > 0.0F && beam.cone) {
+                        const float dx = x - flashlight.position[0];
+                        const float dy = y - flashlight.position[1];
+                        const float dz = z - flashlight.position[2];
+                        const float distance_sq = dx * dx + dy * dy + dz * dz;
+                        if(distance_sq < reach * reach) {
+                                const double now = window_time();
+                                float brightness = negotiated ? 1.0F : 1.5F;
+                                if(flashlight_ext_dark((unsigned int)local_player_id, now))
+                                        brightness = 0.0F;
+                                const float age = fmaxf((float)(now - flashlight.turned_on), 0.0F);
+                                brightness *= 1.0F - expf(-age * 5.0F);
+                                brightness *= negotiated ? 1.0F : multiplier;
+                                if(brightness > 0.0F) {
+                                        const float distance = sqrtf(distance_sq);
+                                        const float inv = 1.0F / (distance > 0.0001F ? distance : 0.0001F);
+                                        const float axis = (dx * flashlight.direction[0]
+                                                            + dy * flashlight.direction[1]
+                                                            + dz * flashlight.direction[2]) * inv;
+                                        const float cone_cos = cosf((float)beam.cone * (PI / 512.0F));
+                                        const float edge = cone_cos + (1.0F - cone_cos) * 0.15F;
+                                        float cone = edge > cone_cos
+                                                ? (axis - cone_cos) / (edge - cone_cos) : 0.0F;
+                                        if(cone < 0.0F) cone = 0.0F;
+                                        if(cone > 1.0F) cone = 1.0F;
+                                        cone = cone * cone * (3.0F - 2.0F * cone);
+                                        float range = 1.0F - distance / reach;
+                                        range *= range;
+                                        float fill = 1.0F - distance / 10.0F;
+                                        if(fill < 0.0F) fill = 0.0F;
+                                        fill = 0.30F * fill * fill * range;
+                                        const float spot[3] = {beam.red / 255.0F, beam.green / 255.0F,
+                                                               beam.blue / 255.0F};
+                                        light += lighting_color_luma(spot) * brightness
+                                                * (cone * (range + fill) + 0.5F * fill);
+                                }
+                        }
+                }
+        }
+        return light;
+}
+
 static void lighting_build_uniform_arrays(float* position_radius, float* color_intensity,
                                           float flashlight_direction[4], float spot_color_cone[LIGHTING_SHADER_LIGHTS * 4], double now) {
         memset(position_radius, 0, sizeof(float) * LIGHTING_SHADER_LIGHTS * 4);

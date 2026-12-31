@@ -39,6 +39,7 @@
 #include "tesselator.h"
 #include "window.h"
 #include "snowstorm.h"
+#include "lighting.h"
 
 #define SNOWSTORM_MAX 10000
 #define SNOW_VORTEX_MAX 4
@@ -122,6 +123,23 @@ static float snow_clamp(float v, float lo, float hi) {
 static unsigned int snow_fade(unsigned int color, float alpha) {
 	unsigned int a = (unsigned int)(snow_clamp(alpha, 0.0F, 1.0F) * 255.0F + 0.5F);
 	return (color & 0x00FFFFFFu) | (a << 24);
+}
+
+/* Snow is unlit geometry: each flake takes the light at its own position, so a
+   night storm is not full daylight white and a flashlight beam lights the
+   flakes inside it. */
+static unsigned int snow_lit(unsigned int color, float x, float y, float z) {
+	float light = lighting_particle_light(x, y, z);
+	if(!(light > 0.0F)) light = 0.0F;
+	if(light > 1.5F) light = 1.5F;
+	int r = (int)((float)((color >> 0) & 0xFF) * light);
+	int g = (int)((float)((color >> 8) & 0xFF) * light);
+	int b = (int)((float)((color >> 16) & 0xFF) * light);
+	if(r > 255) r = 255;
+	if(g > 255) g = 255;
+	if(b > 255) b = 255;
+	return (color & 0xFF000000u) | ((unsigned int)b << 16) | ((unsigned int)g << 8)
+		| (unsigned int)r;
 }
 
 static unsigned int snow_color(void) {
@@ -519,6 +537,7 @@ static void snow_add_cube(float x, float y, float z, float side,
                           unsigned int color, float alpha) {
 	float bx = x - side * 0.5F, by = y - side * 0.5F, bz = z - side * 0.5F;
 	static const float shade[6] = {0.74F, 0.88F, 0.64F, 1.0F, 0.78F, 0.93F};
+	color = snow_lit(color, x, y, z);
 	for(int f = 0; f < 6; f++) {
 		unsigned int c = snow_fade(color, alpha);
 		int r = (int)((float)((c >> 0) & 0xFF) * shade[f]);
@@ -582,7 +601,7 @@ void snowstorm_render(void) {
 				q->x + rx + ux, q->y + ry + uy, q->z + rz + uz,
 				q->x + rx - ux, q->y + ry - uy, q->z + rz - uz,
 			};
-			tesselator_set_color(&snow_tess, snow_fade(q->color, alpha));
+			tesselator_set_color(&snow_tess, snow_fade(snow_lit(q->color, q->x, q->y, q->z), alpha));
 			tesselator_addf_simple(&snow_tess, coords);
 		}
 		drawn++;
@@ -611,7 +630,7 @@ void snowstorm_render(void) {
 				q->x + rx + ux, q->y + ry + uy, q->z + rz + uz,
 				q->x + rx - ux, q->y + ry - uy, q->z + rz - uz,
 			};
-			tesselator_set_color(&snow_tess, snow_fade(q->color, alpha));
+			tesselator_set_color(&snow_tess, snow_fade(snow_lit(q->color, q->x, q->y, q->z), alpha));
 			tesselator_addf_simple(&snow_tess, coords);
 		}
 		drawn++;
@@ -665,8 +684,8 @@ void snowstorm_render(void) {
 		float w = (float)settings.window_width;
 		float h = (float)settings.window_height;
 		float haze = 0.070F + 0.012F * (float)sin(window_time() * 0.31);
-		unsigned int bottom = snow_fade(rgb(214, 224, 238), haze);
-		unsigned int top = snow_fade(rgb(238, 244, 252), haze * 0.78F);
+		unsigned int bottom = snow_fade(snow_lit(rgb(214, 224, 238), camera_x, camera_y, camera_z) & 0x00FFFFFFu, haze);
+		unsigned int top = snow_fade(snow_lit(rgb(238, 244, 252), camera_x, camera_y, camera_z) & 0x00FFFFFFu, haze * 0.78F);
 		unsigned int colors[4] = {bottom, bottom, top, top};
 		float verts[12] = {
 			0.0F, 0.0F, 0.0F,  w, 0.0F, 0.0F,

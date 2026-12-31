@@ -39,6 +39,10 @@ static inline unsigned int lighting_sky_level(float r, float g, float b) {
 float lighting_sunlight_scale(void);
 /* Publish the current server sky colour on the render thread. */
 void lighting_update_sky_color(float r, float g, float b);
+/* Scalar light level at a world point for unlit billboards and particles:
+ * daylight plus the point/spot lights and the local flashlight there. Call
+ * after lighting_prepare_frame(); use it to tint particle colours. */
+float lighting_particle_light(float x, float y, float z);
 
 /* OpenSpades-style local flashlight. It starts off, toggles with the user's
  * control binding, and only emits while update() marks the local view usable. */
