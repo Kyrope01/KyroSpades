@@ -159,6 +159,39 @@ static float hud_game_scale(void) {
         return (float)pct / 100.0F;
 }
 
+/* ── Objective indicator layout ──────────────────────────────────────────
+   The territory capture bar sits at the bottom centre of the screen, with
+   the floating objective icon (the tent of a territory in reach, or the
+   intel for a carrier) just above its centre. The 3D icon pass and the 2D
+   bar both lay out from these helpers so they stay lined up at every HUD
+   scale. */
+#define OBJECTIVE_BAR_WIDTH 440.0F
+#define OBJECTIVE_BAR_HEIGHT 8.0F
+#define OBJECTIVE_ICON_SCALE 0.5F      /* half the old floating-icon size */
+#define OBJECTIVE_ICON_DISTANCE 10.0F  /* in front of the camera, as before */
+
+static float objective_scalef(void) {
+        return settings.window_height / 600.0F * hud_game_scale();
+}
+
+/* The bar's bottom edge clears the bottom of the screen and stays under the
+   block-colour palette's bottom margin. For a texture_draw() call `top` is
+   the upper edge (it draws downwards). */
+static void objective_bar_rect(float* x, float* top, float* w, float* h) {
+        float sc = objective_scalef();
+        *w = OBJECTIVE_BAR_WIDTH * sc;
+        *h = OBJECTIVE_BAR_HEIGHT * sc;
+        *x = (settings.window_width - *w) * 0.5F;
+        *top = settings.window_height * 0.015F + *h;
+}
+
+/* World-space height of the view frustum at the icon distance. The icon pass
+   uses the fixed camera FOV projection, so model sizes map to pixels through
+   this. */
+static float objective_view_height(void) {
+        return 2.0F * OBJECTIVE_ICON_DISTANCE * tanf(CAMERA_DEFAULT_FOV * 0.5F * PI / 180.0F);
+}
+
 #define PALETTE_CELLS 8
 static inline float palette_cell(void)   { return settings.window_height * 0.024F * g_hud_game_scale; }
 static inline float palette_size(void)   { return palette_cell() * PALETTE_CELLS; }
@@ -955,58 +988,86 @@ static void hud_ingame_render3D() {
                         kv6_render(&model_shotgun, team);
                 }
 
-                struct kv6_t* rotating_model = NULL;
-                int rotating_model_team = TEAM_SPECTATOR;
+                /* Objective icons: the tent of a territory in reach (TC)
+                   and the intel this player is carrying (CTF). Both can be
+                   active at once -- then they sit side by side, centred
+                   above the capture bar. */
+                struct objective_icon {
+                        struct kv6_t* model;
+                        unsigned char team;
+                };
+                struct objective_icon icons[2];
+                int icon_count = 0;
                 if(gamestate.gamemode_type == GAMEMODE_CTF) {
-                        switch(players[local_player_id].team) {
-                                case TEAM_1:
-                                        if(TEAM_2_INTEL_HELD(gamestate.gamemode.ctf)
-                                           && gamestate.gamemode.ctf.team_2_intel_location.held.player_id == local_player_id) {
-                                                rotating_model = &model_intel;
-                                                rotating_model_team = TEAM_2;
-                                        }
-                                        break;
-                                case TEAM_2:
-                                        if(TEAM_1_INTEL_HELD(gamestate.gamemode.ctf)
-                                           && gamestate.gamemode.ctf.team_1_intel_location.held.player_id == local_player_id) {
-                                                rotating_model = &model_intel;
-                                                rotating_model_team = TEAM_1;
-                                        }
-                                        break;
-                        }
+                        int held_team = 0;
+                        if(players[local_player_id].team == TEAM_1
+                           && TEAM_2_INTEL_HELD(gamestate.gamemode.ctf)
+                           && gamestate.gamemode.ctf.team_2_intel_location.held.player_id == local_player_id)
+                                held_team = TEAM_2;
+                        else if(players[local_player_id].team == TEAM_2
+                                && TEAM_1_INTEL_HELD(gamestate.gamemode.ctf)
+                                && gamestate.gamemode.ctf.team_1_intel_location.held.player_id == local_player_id)
+                                held_team = TEAM_1;
+                        if(held_team)
+                                icons[icon_count++] = (struct objective_icon) {
+                                        &model_intel, (unsigned char) held_team
+                                };
                 }
                 if(gamestate.gamemode_type == GAMEMODE_TC) {
-                        for(int k = 0; k < gamestate.gamemode.tc.territory_count; k++) {
+                        for(int k = 0; k < gamestate.gamemode.tc.territory_count && icon_count < 2; k++) {
                                 float dtx = gamestate.gamemode.tc.territory[k].x - players[local_player_id].pos.x;
                                 float dty = (63.0F - gamestate.gamemode.tc.territory[k].z) - players[local_player_id].pos.y;
                                 float dtz = gamestate.gamemode.tc.territory[k].y - players[local_player_id].pos.z;
                                 float l = dtx * dtx + dty * dty + dtz * dtz;
                                 if(l <= 20.0F * 20.0F) {
-                                        rotating_model = &model_tent;
-                                        rotating_model_team = gamestate.gamemode.tc.territory[k].team;
+                                        icons[icon_count++] = (struct objective_icon) {
+                                                &model_tent, (unsigned char) min(gamestate.gamemode.tc.territory[k].team, 2)
+                                        };
                                         break;
                                 }
                         }
                 }
-                if(rotating_model) {
-                        matrix_identity(matrix_model);
-                        matrix_translate(matrix_model, 0.0F,
-                                                         -(rotating_model->zsiz * 0.5F + rotating_model->zpiv) * rotating_model->scale, -10.0F);
-                        matrix_rotate(matrix_model, window_time() * 90.0F, 0.0F, 1.0F, 0.0F);
-                        /* Put the model's bounding-box centre on the rotation
-                           axis so the spinning intel doesn't wobble around a
-                           point that is off the pole.  The offset is applied
-                           in the model's scaled space (after kv6_render's
-                           pivot translate), so it is in world units. */
-                        matrix_translate(matrix_model,
-                                         -((rotating_model->xsiz * 0.5F - rotating_model->xpiv) * rotating_model->scale),
-                                         0.0F,
-                                         -((rotating_model->zsiz * 0.5F - rotating_model->zpiv) * rotating_model->scale));
-                        matrix_upload();
-                        glViewport(-settings.window_width * 0.4F, settings.window_height * 0.2F, settings.window_width,
-                                           settings.window_height);
-                        kv6_render(rotating_model, rotating_model_team);
-                        glViewport(0.0F, 0.0F, settings.window_width, settings.window_height);
+                if(icon_count > 0) {
+                        /* One pixel per world unit at the icon distance: the
+                           perspective projection uses the vertical FOV for
+                           both axes (aspect cancels). */
+                        float px_per_unit = (float)settings.window_height / objective_view_height();
+                        float sc = objective_scalef();
+                        float bar_x, bar_top, bar_w, bar_h;
+                        objective_bar_rect(&bar_x, &bar_top, &bar_w, &bar_h);
+                        float gap = 6.0F * sc;
+                        float spacing = 14.0F * sc;
+                        float widths[2] = {0.0F, 0.0F};
+                        for(int i = 0; i < icon_count; i++)
+                                widths[i] = icons[i].model->xsiz * icons[i].model->scale
+                                        * OBJECTIVE_ICON_SCALE * px_per_unit;
+                        float total = widths[0] + (icon_count > 1 ? spacing + widths[1] : 0.0F);
+                        float cursor = settings.window_width * 0.5F - total * 0.5F;
+                        for(int i = 0; i < icon_count; i++) {
+                                struct kv6_t* model = icons[i].model;
+                                float centre_x = cursor + widths[i] * 0.5F;
+                                cursor += widths[i] + spacing;
+                                float height = model->zsiz * model->scale * OBJECTIVE_ICON_SCALE * px_per_unit;
+                                float centre_y = bar_top + gap + height * 0.5F;
+                                matrix_identity(matrix_model);
+                                matrix_translate(matrix_model,
+                                                 (centre_x - settings.window_width * 0.5F) / px_per_unit,
+                                                 (centre_y - settings.window_height * 0.5F) / px_per_unit,
+                                                 -OBJECTIVE_ICON_DISTANCE);
+                                matrix_rotate(matrix_model, window_time() * 90.0F, 0.0F, 1.0F, 0.0F);
+                                matrix_scale3(matrix_model, OBJECTIVE_ICON_SCALE);
+                                /* Put the model's bounding-box centre on the rotation
+                                   axis (kv6: x, depth y, vertical z) so the spinning
+                                   icon neither wobbles nor drifts off the bar's
+                                   centre. The offsets are in the model's scaled
+                                   units, after kv6_render's pivot translate. */
+                                matrix_translate(matrix_model,
+                                                 -(model->xsiz * 0.5F - model->xpiv) * model->scale,
+                                                 -(model->zsiz * 0.5F - model->zpiv) * model->scale,
+                                                 -(model->ysiz * 0.5F - model->ypiv) * model->scale);
+                                matrix_upload();
+                                kv6_render(model, icons[i].team);
+                        }
                 }
         }
 }
@@ -4036,15 +4097,15 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                                         case TEAM_2: glColor3ub(gamestate.team_2.red, gamestate.team_2.green, gamestate.team_2.blue); break;
                                         default: glColor3ub(0, 0, 0);
                                 }
-                                texture_draw(&texture_white, (settings.window_width - 440.0F * scalef) / 2.0F + 440.0F * scalef * p,
-                                                         settings.window_height * 0.25F, 440.0F * scalef * (1.0F - p), 20.0F * scalef);
+                                float bx, btop, bw, bh;
+                                objective_bar_rect(&bx, &btop, &bw, &bh);
+                                texture_draw(&texture_white, bx + bw * p, btop, bw * (1.0F - p), bh);
                                 switch(gamestate.progressbar.team_capturing) {
                                         case TEAM_1: glColor3ub(gamestate.team_1.red, gamestate.team_1.green, gamestate.team_1.blue); break;
                                         case TEAM_2: glColor3ub(gamestate.team_2.red, gamestate.team_2.green, gamestate.team_2.blue); break;
                                         default: glColor3ub(0, 0, 0);
                                 }
-                                texture_draw(&texture_white, (settings.window_width - 440.0F * scalef) / 2.0F,
-                                                         settings.window_height * 0.25F, 440.0F * scalef * p, 20.0F * scalef);
+                                texture_draw(&texture_white, bx, btop, bw * p, bh);
                         }
                 }
 
