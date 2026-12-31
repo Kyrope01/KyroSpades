@@ -218,13 +218,14 @@ void flashlight_glare_render(float dt) {
                     int slot = count++;
                     visible[slot] = i;
                     px[slot] = sx; py[slot] = sy;
-                    float strength = sqrtf(fmaxf(glow, 0.0F));
-                    amount[slot] = fminf(strength, 1.0F);
                     float r = beam.red / 255.0F, g = beam.green / 255.0F, b = beam.blue / 255.0F;
-                    /* Normalise the hue to full brightness so the flare keeps
-                       the lamp's colour and intensity is brightness alone. */
+                    /* The server's RGB is a linear light level, not just a hue:
+                       keep the lamp's brightness as the peak channel and
+                       normalise the colour to it, so a dim lamp stays dim. */
                     float peak = fmaxf(r, fmaxf(g, b));
                     if(peak > 0.001F) { r /= peak; g /= peak; b /= peak; }
+                    float strength = sqrtf(fmaxf(glow, 0.0F)) * peak;
+                    amount[slot] = fminf(strength, 1.0F);
                     cr[slot] = r; cg[slot] = g; cb[slot] = b;
                 }
             }
