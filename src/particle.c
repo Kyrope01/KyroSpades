@@ -268,25 +268,6 @@ struct particle_render_ctx {
 };
 
 
-/* Particles and weather billboards are unlit geometry: darken them by the
-   light where they are. Without this snow, rain and debris keep daylight
-   colours in a night map, and a flashlight beam cannot pick them out. */
-static unsigned int particle_lit_color(unsigned int color, float x, float y, float z) {
-        float light = lighting_particle_light(x, y, z);
-        if(!(light > 0.0F))
-                light = 0.0F;
-        if(light > 1.5F)
-                light = 1.5F;
-        int r = (int)((float)((color >> 0) & 0xFF) * light);
-        int g = (int)((float)((color >> 8) & 0xFF) * light);
-        int b = (int)((float)((color >> 16) & 0xFF) * light);
-        if(r > 255) r = 255;
-        if(g > 255) g = 255;
-        if(b > 255) b = 255;
-        return (color & 0xFF000000u) | ((unsigned int)b << 16) | ((unsigned int)g << 8)
-                | (unsigned int)r;
-}
-
 static bool particle_render_single(void* obj, void* user) {
         struct Particle* p = (struct Particle*)obj;
         struct particle_render_ctx* ctx = (struct particle_render_ctx*)user;
@@ -303,7 +284,7 @@ static bool particle_render_single(void* obj, void* user) {
                 if(life_fade <= 0.01F)
                         return false;
                 float half = p->size * 0.5F * life_fade;
-                tesselator_set_color(tess, particle_lit_color(p->color, p->x, p->y, p->z));
+                tesselator_set_color(tess, lighting_particle_color(p->color, p->x, p->y, p->z));
                 if(settings.rain_snow_3d) {
                         particle_stats_vertices += 24;
                         tesselator_addf_cube_face(tess, CUBE_FACE_X_N, p->x - half, p->y - half, p->z - half, half * 2.0F);
@@ -377,7 +358,7 @@ static bool particle_render_single(void* obj, void* user) {
                 };
                 float uvs[8] = {0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F, 1.0F};
 
-                tesselator_set_color(rtess, particle_lit_color(p->color, p->x, p->y, p->z));
+                tesselator_set_color(rtess, lighting_particle_color(p->color, p->x, p->y, p->z));
                 tesselator_addf_uv(rtess, coords, uvs);
                 particle_stats_vertices += 4;
                 return false;
@@ -397,7 +378,7 @@ static bool particle_render_single(void* obj, void* user) {
         /* A muzzle flash is a light of its own; every other particle follows
            the light where it is. */
         tesselator_set_color(tess, p->type == 250 ? p->color
-                               : particle_lit_color(p->color, p->x, p->y, p->z));
+                               : lighting_particle_color(p->color, p->x, p->y, p->z));
 
         // The trail's knot (type 251): a small cube straddling its point,
         // the way XRSpades' Breadcrumb model stands on the ground face.
@@ -493,7 +474,7 @@ static bool particle_render_single(void* obj, void* user) {
                 float uvs[8] = {u0, v1, u1, v1, u1, v0, u0, v0};
 
                 tesselator_set_color(ctx->anim_tess,
-                                     particle_lit_color((p->color & 0xFFFFFF) | 0xFF000000,
+                                     lighting_particle_color((p->color & 0xFFFFFF) | 0xFF000000,
                                                         p->x, p->y, p->z));
                 tesselator_addf_uv(ctx->anim_tess, coords, uvs);
                 particle_stats_vertices += 4;

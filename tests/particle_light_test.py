@@ -16,19 +16,23 @@ snow = (root / 'src/snowstorm.c').read_text()
 # ── renderer wiring ──────────────────────────────────────────────────────
 for name, text in (('particle.c', particle), ('duststorm.c', dust), ('snowstorm.c', snow)):
     assert '#include "lighting.h"' in text, name
-    assert 'lighting_particle_light(' in text, name
+    # the three renderers share one helper in lighting.c instead of copying it
+    assert 'lighting_particle_color(' in text, name
+    assert 'particle_lit_color' not in text and 'dust_lit(' not in text, name
+    assert 'snow_lit(' not in text, name
 # every particle colour that reaches a tesselator is scaled, except the muzzle
 # flash, which is a light of its own
-assert 'particle_lit_color(p->color, p->x, p->y, p->z)' in particle
+assert 'lighting_particle_color(p->color, p->x, p->y, p->z)' in particle
 assert "p->type == 250 ? p->color" in particle
-assert 'particle_lit_color((p->color & 0xFFFFFF) | 0xFF000000' in particle
-assert 'dust_lit(color, x, y, z)' in dust
-assert 'snow_lit(color, x, y, z)' in snow
-assert 'snow_lit(q->color, q->x, q->y, q->z)' in snow
+assert 'lighting_particle_color((p->color & 0xFFFFFF) | 0xFF000000' in particle
+assert 'lighting_particle_color(color, x, y, z)' in dust
+assert 'lighting_particle_color(color, x, y, z)' in snow
+assert 'lighting_particle_color(q->color, q->x, q->y, q->z)' in snow
 # the storms' screen-space haze follows the daylight level too
-assert 'dust_lit(rgb(201, 166, 116), camera_x, camera_y, camera_z)' in dust
-assert 'snow_lit(rgb(214, 224, 238), camera_x, camera_y, camera_z)' in snow
+assert 'lighting_particle_color(rgb(201, 166, 116), camera_x, camera_y, camera_z)' in dust
+assert 'lighting_particle_color(rgb(214, 224, 238), camera_x, camera_y, camera_z)' in snow
 assert lighting.count('lighting_particle_light(float x, float y, float z)') == 1
+assert lighting.count('unsigned int lighting_particle_color(unsigned int color, float x, float y, float z)') == 1
 
 # ── the sampler itself ───────────────────────────────────────────────────
 structs = lighting[lighting.index('struct lighting_flash {'):lighting.index('struct lighting_uniform_frame {')]

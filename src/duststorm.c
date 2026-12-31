@@ -139,22 +139,6 @@ static unsigned int dust_fade(unsigned int color, float alpha) {
 	return (color & 0x00FFFFFFu) | (a << 24);
 }
 
-/* Dust is unlit geometry: the mote takes the light at its own position, so a
-   night storm is dark instead of daylight sand and a flashlight beam lights
-   the dust it passes through. */
-static unsigned int dust_lit(unsigned int color, float x, float y, float z) {
-	float light = lighting_particle_light(x, y, z);
-	if(!(light > 0.0F)) light = 0.0F;
-	if(light > 1.5F) light = 1.5F;
-	int r = (int)((float)((color >> 0) & 0xFF) * light);
-	int g = (int)((float)((color >> 8) & 0xFF) * light);
-	int b = (int)((float)((color >> 16) & 0xFF) * light);
-	if(r > 255) r = 255;
-	if(g > 255) g = 255;
-	if(b > 255) b = 255;
-	return (color & 0xFF000000u) | ((unsigned int)b << 16) | ((unsigned int)g << 8)
-		| (unsigned int)r;
-}
 
 /* Colours are packed low-byte-red, matching the renderer's vertex colours.
    The palette spans pale sand, warm dust, dry earth and a little grey grit. */
@@ -603,7 +587,7 @@ static void add_dust_cube(struct tesselator* tess, float x, float y, float z,
 	float base_y = y - side * 0.5F;
 	float base_z = z - side * 0.5F;
 	static const float shade[6] = {0.74F, 0.88F, 0.62F, 1.0F, 0.78F, 0.93F};
-	color = dust_lit(color, x, y, z);
+	color = lighting_particle_color(color, x, y, z);
 	for(int f = 0; f < 6; f++) {
 		unsigned int c = dust_fade(color, alpha);
 		int r = (int)((float)((c >> 0) & 0xFF) * shade[f]);
@@ -630,7 +614,7 @@ static void add_dust_billboard(struct tesselator* tess, float x, float y, float 
 		x + rx + ux, y + ry + uy, z + rz + uz,
 		x + rx - ux, y + ry - uy, z + rz - uz,
 	};
-	tesselator_set_color(tess, dust_fade(dust_lit(color, x, y, z), alpha));
+	tesselator_set_color(tess, dust_fade(lighting_particle_color(color, x, y, z), alpha));
 	tesselator_addf_simple(tess, coords);
 }
 
@@ -752,8 +736,8 @@ void duststorm_render(void) {
 		tesselator_clear(&dust_bill_tess);
 		float w = (float)settings.window_width;
 		float h = (float)settings.window_height;
-		unsigned int bottom = dust_fade(dust_lit(rgb(201, 166, 116), camera_x, camera_y, camera_z) & 0x00FFFFFFu, haze_alpha);
-		unsigned int top = dust_fade(dust_lit(rgb(222, 196, 154), camera_x, camera_y, camera_z) & 0x00FFFFFFu, haze_alpha * 0.72F);
+		unsigned int bottom = dust_fade(lighting_particle_color(rgb(201, 166, 116), camera_x, camera_y, camera_z) & 0x00FFFFFFu, haze_alpha);
+		unsigned int top = dust_fade(lighting_particle_color(rgb(222, 196, 154), camera_x, camera_y, camera_z) & 0x00FFFFFFu, haze_alpha * 0.72F);
 		unsigned int colors[4] = {bottom, bottom, top, top};
 		/* tesselator_addf expects four vertices; the last two share the
 		   gradient's upper colour. */

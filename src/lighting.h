@@ -43,6 +43,9 @@ void lighting_update_sky_color(float r, float g, float b);
  * daylight plus the point/spot lights and the local flashlight there. Call
  * after lighting_prepare_frame(); use it to tint particle colours. */
 float lighting_particle_light(float x, float y, float z);
+/* Applies lighting_particle_light() to a packed 0xAABBGGRR colour: the single
+ * place particles, snow and dust scale their palette colours by the light. */
+unsigned int lighting_particle_color(unsigned int color, float x, float y, float z);
 
 /* OpenSpades-style local flashlight. It starts off, toggles with the user's
  * control binding, and only emits while update() marks the local view usable. */

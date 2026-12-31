@@ -1203,6 +1203,22 @@ float lighting_particle_light(float x, float y, float z) {
         return light;
 }
 
+unsigned int lighting_particle_color(unsigned int color, float x, float y, float z) {
+        float light = lighting_particle_light(x, y, z);
+        if(!(light > 0.0F))
+                light = 0.0F;
+        if(light > 1.5F)
+                light = 1.5F;
+        int r = (int)((float)((color >> 0) & 0xFF) * light);
+        int g = (int)((float)((color >> 8) & 0xFF) * light);
+        int b = (int)((float)((color >> 16) & 0xFF) * light);
+        if(r > 255) r = 255;
+        if(g > 255) g = 255;
+        if(b > 255) b = 255;
+        return (color & 0xFF000000u) | ((unsigned int)b << 16) | ((unsigned int)g << 8)
+                | (unsigned int)r;
+}
+
 static void lighting_build_uniform_arrays(float* position_radius, float* color_intensity,
                                           float flashlight_direction[4], float spot_color_cone[LIGHTING_SHADER_LIGHTS * 4], double now) {
         memset(position_radius, 0, sizeof(float) * LIGHTING_SHADER_LIGHTS * 4);
