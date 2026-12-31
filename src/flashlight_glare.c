@@ -58,10 +58,10 @@ static const char* flare_vertex_shader = FLARE_VERTEX_HEADER
         "    gl_Position = vec4(v_Clip, 0.0, 1.0);\n"
         "}\n";
 
-/* Same profile as the sun's lens flare in main.c, in the light's own colour:
-   the core is exp(-dist*40), then the five ghosts at 0.125, 0.25, 0.375, 0.55
-   and -0.0875 of the axis toward the screen centre. flareScale divides every
-   distance so the whole flare fits a lamp. */
+/* The sun's lens flare profile in the light's own colour (core exp(-dist*40)),
+   but a lamp should not scatter a long chain of discs across the screen: only
+   two small ghosts sit close to it along the axis toward the screen centre.
+   flareScale divides every distance so the whole flare fits a lamp. */
 static const char* flare_fragment_shader = FLARE_FRAGMENT_HEADER
         "uniform vec2 flarePos;\n"
         "uniform vec3 flareColor;\n"
@@ -76,11 +76,8 @@ static const char* flare_fragment_shader = FLARE_FRAGMENT_HEADER
         "    float axisLen = length(axis);\n"
         "    if (axisLen > 0.001) {\n"
         "        axis /= axisLen;\n"
-        "        flare += flareColor * exp(-length(p - axis * 0.125) * 120.0) * 0.30;\n"
-        "        flare += flareColor * exp(-length(p - axis * 0.25) * 100.0) * 0.25;\n"
-        "        flare += flareColor * exp(-length(p - axis * 0.375) * 80.0) * 0.20;\n"
-        "        flare += flareColor * exp(-length(p - axis * 0.55) * 72.0) * 0.175;\n"
-        "        flare += flareColor * exp(-length(p + axis * 0.0875) * 160.0) * 0.15;\n"
+        "        flare += flareColor * exp(-length(p - axis * 0.09) * 240.0) * 0.20;\n"
+        "        flare += flareColor * exp(-length(p - axis * 0.165) * 190.0) * 0.13;\n"
         "    }\n"
         "    FLARE_OUT = vec4(flare * flareStrength, 1.0);\n"
         "}\n";

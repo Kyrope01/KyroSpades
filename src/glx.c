@@ -270,7 +270,7 @@ static const char* default_fs =
         "                                            dot(-light_direction, normalize(ci.rgb)));\n"
         "                    float fill = clamp(1.0 - distance_to_light / 10.0, 0.0, 1.0);\n"
         "                    fill = 0.30 * fill * fill * attenuation;\n"
-        "                    light += u_SpotColorCone[i].rgb * ci.a * (cone * (attenuation + fill)) * facing;\n"
+        "                    light += u_SpotColorCone[i].rgb * ci.a * (cone * (attenuation + fill) + 0.5 * fill) * facing;\n"
         "                } else {\n"
         "                    light += ci.rgb * ci.a * attenuation * facing;\n"
         "                }\n"
@@ -289,7 +289,7 @@ static const char* default_fs =
         "            float diffuse = max(dot(normal, -ray_direction), 0.0);\n"
         "            float fill = clamp(1.0 - light_distance / 10.0, 0.0, 1.0);\n"
         "            fill = 0.30 * fill * fill * range;\n"
-        "            light += u_SpotColorCone[3].rgb * ci.a * (cone * (range + fill)) * (0.18 + 0.82 * diffuse);\n"
+        "            light += u_SpotColorCone[3].rgb * ci.a * (cone * (range + fill) + 0.5 * fill) * (0.18 + 0.82 * diffuse);\n"
         "        }\n"
         /* A glowing block's faces are the light themselves (marker alpha written
             by the mesher), so the accumulated light must not dim them. */

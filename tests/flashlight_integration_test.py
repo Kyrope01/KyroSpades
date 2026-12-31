@@ -48,6 +48,22 @@ for name in ('lighting.c', 'glx.c', 'water.c', 'model.c'):
 model = (root / 'src/model.c').read_text()
 assert 'cone * (range + fill * range)' in model
 assert 'cone*(range+fill*range)' in model
+# A lamp also spills a low omnidirectional glow around the source itself, so
+# the space next to it is lit and not only the cone. The spill sits outside
+# the cone term and is tinted/scaled with the light's colour and intensity.
+assert lighting.count('(cone * (attenuation + fill) + 0.5 * fill)') == 3
+assert lighting.count('(cone * (range + fill) + 0.5 * fill)') == 3
+glx = (root / 'src/glx.c').read_text()
+assert glx.count('(cone * (attenuation + fill) + 0.5 * fill)') == 1
+assert glx.count('(cone * (range + fill) + 0.5 * fill)') == 1
+water = (root / 'src/water.c').read_text()
+assert water.count('(cone * (range + fill) + 0.5 * fill)') == 1
+assert 'spill = 0.15 * spill * spill * attenuation;' in water
+assert '+ spill * (0.05 + 0.18 * diffuse));' in water
+assert model.count('(cone * (attenuation + fill * attenuation) + 0.5 * fill * attenuation)') == 1
+assert model.count('(cone * (range + fill * range) + 0.5 * fill * range)') == 1
+assert '(cone*(attenuation+fill*attenuation)+0.5*fill*attenuation)' in model
+assert '(cone*(range+fill*range)+0.5*fill*range)' in model
 print('Flashlight server cone, colour and bounded fill shader checks passed')
 
 # Protocol specifies a full angle in pi/256. Check that the cutoff and
@@ -104,8 +120,12 @@ assert 'flashlight_ext_dark((unsigned int)i, now)' in glare
 # colour and scaled down; the old banded radial rings are gone.
 assert 'draw_radial' not in glare and 'GLARE_RINGS' not in glare
 assert 'exp(-dist * 40.0) * 0.75' in glare
+# Only two small ghosts close to the lamp; none of the sun's long chain.
+for g in ('0.09', '0.165'):
+    assert f'axis * {g})' in glare, g
 for g in ('0.125', '0.25', '0.375', '0.55', '0.0875'):
-    assert f'axis * {g})' in glare or f'axis * {g} ' in glare, g
+    assert f'axis * {g})' not in glare, g
+assert glare.count('flare += flareColor * exp(') == 2  # two ghosts, plus the core
 assert 'uniform vec3 flareColor;' in glare and 'flareColor * exp(' in glare
 assert 'uniform vec2 flarePos;' in glare and 'uniform float flareScale;' in glare
 assert '#define FLARE_SCALE 0.72F' in glare
