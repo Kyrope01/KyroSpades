@@ -1,0 +1,6 @@
+unifont.bin: the Chinese, Japanese and Korean letters of GNU Unifont, as plain
+16x16 bitmaps (src/font.c says which, in what order).
+
+GNU Unifont, by Roman Czyborra, Paul Hardy and others: https://unifoundry.com/unifont/
+Licensed under the GNU General Public License, version 2 or later, with the GNU
+font embedding exception.
