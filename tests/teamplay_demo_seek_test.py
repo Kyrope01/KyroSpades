@@ -27,6 +27,8 @@ static bool teamplay_receive(const uint8_t* p,size_t len,bool seeking,bool map_l
     pending_mark=(int)len;return true;
 }
 static void teamplay_tick(float dt) {(void)dt;}
+static float smoke_aged;
+static void smoke_ext_update(float dt) {smoke_aged+=dt;}
 static void on_config(void* data,int len) {(void)data;(void)len;config_seen++;}
 static void on_state(void* data,int len) {(void)data;(void)len;}
 static void (*packets[256])(void*,int);
@@ -46,6 +48,7 @@ int main(void) {
     DemoPlaybackState.packets=entries;DemoPlaybackState.packet_count=6;
     demo_fast_replay_to(0,.05f);
     assert(active_mark==4 && applies==1 && config_seen==1);
+    assert(smoke_aged>.0499f && smoke_aged<.0501f); /* smokes age by the time skipped */
     assert(!demo_seeking && !demo_muting);
     active_mark=0;pending_mark=0;config_seen=0;applies=0;
     demo_fast_replay_to(0,.06f);

@@ -73,6 +73,7 @@
 #include "edit_mode.h"
 #include "glowing_blocks.h"
 #include "smoke_ext.h"
+#include "smoke_puff.h"
 #include "smoke_ext_store.h"
 #include "shadow.h"
 #include "water.h"
@@ -1477,6 +1478,7 @@ void display() {
                         matrix_upload();
 
                         muzzleflash_explosion_render();
+                        smoke_puff_render();
 
                         /* Camera inside (or poking into) a solid voxel:
                            black out the view instead of showing the fog

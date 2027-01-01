@@ -68,7 +68,7 @@ int main(void) {
     uint8_t pkt[1024];
 
     /* Before negotiation nothing is read. */
-    size_t n = put_smoke(pkt, 0, SMOKE_STYLE_BLAST, 1.5f, -2.25f, 64.0f, 7,
+    size_t n = put_smoke(pkt, 0, SMOKE_STYLE_COLUMN, 1.5f, -2.25f, 64.0f, 7,
                          10, 20, 30, 200, 25, 4, 1);
     assert(!smoke_ext_receive(pkt, n) && smoke_ext_count() == 0);
     smoke_ext_set_negotiated(true);
@@ -77,7 +77,7 @@ int main(void) {
     /* Sub 0: every field lands where the spec says. Id 0 is a valid id. */
     assert(smoke_ext_receive(pkt, n) && smoke_ext_count() == 1);
     const struct smoke* s = smoke_ext_get(0);
-    assert(s && s->active && s->id == 0 && s->style == SMOKE_STYLE_BLAST);
+    assert(s && s->active && s->id == 0 && s->style == SMOKE_STYLE_COLUMN);
     assert(s->x == 1.5f && s->y == -2.25f && s->z == 64.0f && s->radius == 7);
     assert(s->red == 10 && s->green == 20 && s->blue == 30 && s->opacity == 200);
     assert(s->seconds_left > 2.49f && s->seconds_left < 2.51f); /* 25 tenths */
@@ -402,15 +402,15 @@ cmake = (root / 'src/CMakeLists.txt').read_text()
 assert 'smoke_ext.c' in cmake
 
 
-# P1b: rendering. smoke_ext_render.c turns the parsed state into particle
-# spawns; compile it against stub headers and a recorder, then check the
-# emission rules: axis conversion, colour, opacity rate, fade, expiry, paths.
+# P1b: rendering. smoke_ext_render.c turns the parsed state into puffs and
+# trail knots; compile it with the real puffs against stub headers, then check
+# that a packet does what it does in XRSpades: each style's rate, motion and
+# life, ids, blasts, the hiss, Clear, Map Start, and the paths.
 with tempfile.TemporaryDirectory() as d:
     stub = Path(d) / 'stub'
     stub.mkdir()
     (stub / 'particle.h').write_text(
         '#ifndef PARTICLE_H\n#define PARTICLE_H\n'
-        'void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount);\n'
         'void particle_create_crumb(unsigned int color, float x, float y, float z, float size);\n'
         'void particle_clear_crumbs(void);\n'
         '#endif\n')
@@ -418,11 +418,16 @@ with tempfile.TemporaryDirectory() as d:
         '#ifndef COMMON_H\n#define COMMON_H\n'
         '#define rgb(r, g, b) (((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))\n'
         '#endif\n')
+    # its own copy, so that it finds the stub map.h and not the one beside it
+    shutil.copy(root / 'src/smoke_puff.c', stub)
+    (stub / 'map.h').write_text('#include <stdbool.h>\nbool map_isair(int x, int y, int z);\n')
     harness = r'''
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "smoke_ext.h"
+#include "smoke_puff.h"
 #include "common.h"
 #include <math.h>
 
@@ -445,19 +450,13 @@ void damagenumbers_add(int victim_id, int damage, float x, float y, float z) {
     damage_add_z = z;
 }
 
-/* The recorder stands in for particle.c: it counts the puffs and keeps the
-   last spawn's parameters. */
-static int total;
-static unsigned last_color;
-static float last_x, last_y, last_z, last_radius;
-static int last_amount;
-static float dead_x, dead_y, dead_z; /* a spot that must never spawn */
-
-void particle_create_smoke(unsigned int color, float x, float y, float z, float radius, int amount) {
-    total += amount;
-    last_color = color; last_x = x; last_y = y; last_z = z;
-    last_radius = radius; last_amount = amount;
-    assert(!(x == dead_x && y == dead_y && z == dead_z));
+/* Solid ground under y = 0, and what the speakers and lights were asked. */
+bool map_isair(int x, int y, int z) { (void)x; (void)z; return y >= 0; }
+static int hisses, booms;
+static float boom_x, boom_y, boom_z;
+void smoke_puff_hiss(float x, float y, float z) { (void)x; (void)y; (void)z; hisses++; }
+void smoke_puff_blast_effects(float x, float y, float z) {
+    booms++; boom_x = x; boom_y = y; boom_z = z;
 }
 
 /* The crumb recorder: the trail's knots, their places in order. */
@@ -502,63 +501,164 @@ static size_t put_smoke(uint8_t* p, uint8_t id, uint8_t style, float x, float y,
     return n;
 }
 
-int main(void) {
-    uint8_t pkt[1024];
-    dead_x = 0.0F; dead_y = 3.0F; dead_z = 0.0F; /* the expired smoke's spot */
+#define STEP (1.0F / 60.0F)
+static uint8_t pkt[1024];
 
-    /* Unnegotiated: the renderer ages nothing and emits nothing. */
-    smoke_ext_render(1.0F);
-    assert(total == 0);
-    smoke_ext_set_negotiated(true);
+static void steps(int n) { while(n-- > 0) smoke_ext_render(STEP); }
 
-    /* Wire (1.5, -2.25, 64) is client (1.5, 64 - 64, -2.25). The rate pays
-       for opacity: (4 + 7 * 0.25) puffs/s scaled by 200/255. */
-    size_t n = put_smoke(pkt, 0, SMOKE_STYLE_BLAST, 1.5F, -2.25F, 64.0F, 7,
-                         10, 20, 30, 200, 250, 0, 1);
-    assert(smoke_ext_receive(pkt, n));
-    smoke_ext_render(1.0F);
-    assert(total == 4);
-    assert(last_color == rgb(10, 20, 30));
-    assert(last_x == 1.5F && last_y == 0.0F && last_z == -2.25F);
-    assert(last_radius == 7.0F);
-
-    /* Opacity 0: that smoke never spawns a puff. */
-    n = put_smoke(pkt, 1, SMOKE_STYLE_CLOUD, 5.0F, 5.0F, 60.0F, 2, 1, 2, 3, 0, 250, 0, 0);
-    assert(smoke_ext_receive(pkt, n));
-    int before = total;
-    smoke_ext_render(1.0F);
-    assert(total > before); /* smoke 0 keeps going */
-    for(int k = 0; k < 10; ++k)
-        smoke_ext_render(1.0F);
-    assert(total == 54);
-    assert(last_color == rgb(10, 20, 30)); /* never smoke 1's colour */
-
-    /* A 0.5 s smoke dies inside the step that would draw it: no puff on
-       its spot, and it is gone. */
-    n = put_smoke(pkt, 2, SMOKE_STYLE_CLOUD, 0.0F, 0.0F, 60.0F, 1, 255, 255, 255, 255, 5, 0, 0);
-    assert(smoke_ext_receive(pkt, n));
-    smoke_ext_render(0.6F);
-    assert(smoke_ext_count() == 2); /* ids 0 and 1 only */
-
-    /* The fade tail halves the rate once the smoke is inside its fade. */
+static void fresh(void) {
     smoke_ext_reset_connection();
     smoke_ext_set_negotiated(true);
-    /* its own seat: the dead spot belongs to the expired smoke alone */
-    n = put_smoke(pkt, 0, SMOKE_STYLE_CLOUD, 2.0F, 2.0F, 55.0F, 1, 255, 255, 255, 255, 40, 20, 0);
-    assert(smoke_ext_receive(pkt, n));
-    total = 0;
-    smoke_ext_render(1.0F); /* full rate: 4 */
-    smoke_ext_render(1.0F); /* full rate: 4 */
-    assert(total == 8);
-    smoke_ext_render(1.0F); /* inside the fade: half rate, 2 */
-    assert(total == 10);
+    smoke_ext_render(0.0F);
+    hisses = booms = 0;
+    assert(smoke_ext_count() == 0 && smoke_puff_count() == 0);
+}
 
-    /* Clear all: no more puffs. */
-    pkt[0] = SMOKE_SUB_CLEAR; pkt[1] = 255;
+static void send(uint8_t id, uint8_t style, uint8_t radius, uint16_t tenths, uint8_t fade, uint8_t flags) {
+    size_t n = put_smoke(pkt, id, style, 10.5F, 20.25F, 24.0F, radius, 255, 128, 0, 200,
+                         tenths, fade, flags);
+    assert(smoke_ext_receive(pkt, n));
+}
+
+static void clear(uint8_t id) {
+    pkt[0] = SMOKE_SUB_CLEAR; pkt[1] = id;
     assert(smoke_ext_receive(pkt, 2));
-    total = 0;
+}
+
+static int near(float a, float b) { return fabsf(a - b) < 0.02F; }
+
+int main(void) {
     smoke_ext_render(1.0F);
-    assert(total == 0);
+    assert(smoke_puff_count() == 0);
+
+    /* How many puffs one second of each style has made, at the radius where
+       a cloud is a grenade's: the intervals are 0.025, 0.07, 0.05, 0.03 s. */
+    static const int per_second[] = {40, 14, 20};
+    for(int style = 0; style < 3; ++style) {
+        fresh();
+        send(1, (uint8_t)style, 5, 600, 20, 0);
+        steps(1);
+        assert(smoke_puff_count() >= 1); /* the first one at once */
+        steps(59);
+        assert(abs(smoke_puff_count() - per_second[style]) <= 1);
+        for(int i = 0; i < smoke_puff_count(); ++i) {
+            const struct smoke_puff* p = smoke_puff_get(i);
+            assert(near(p->red, 1.0F) && near(p->green, 0.502F) && p->blue == 0.0F && near(p->alpha, 0.784F));
+            assert(p->look == SMOKE_PUFF_SOFT && p->life >= 8.0F && p->life <= 8.5F);
+            assert(near(p->fade_in, 0.25F) && near(p->fade_out, 2.01F));
+        }
+    }
+
+    /* A small cloud puffs less often, a wide one more: by its area, to a
+       hundred a second at most. */
+    fresh(); send(1, SMOKE_STYLE_CLOUD, 1, 600, 0, 0); steps(60);
+    assert(smoke_puff_count() == 2);
+    fresh(); send(1, SMOKE_STYLE_CLOUD, 20, 600, 0, 0); steps(60);
+    assert(abs(smoke_puff_count() - 100) <= 1);
+
+    /* Wire (10.5, 20.25, 24) is client (10.5, 40, 20.25). A column of radius 1
+       starts on its spot and shoots up 7 to 12 blocks a second. */
+    fresh(); send(1, SMOKE_STYLE_COLUMN, 1, 1, 2, 0); steps(1);
+    assert(smoke_puff_count() == 1);
+    const struct smoke_puff* p = smoke_puff_get(0);
+    assert(fabsf(p->x - 10.5F) <= 0.15F && fabsf(p->z - 20.25F) <= 0.15F && p->y <= 40.0F && p->y >= 39.6F);
+    assert(p->vy >= 7.0F && p->vy <= 12.0F && fabsf(p->vx) <= 0.3F);
+    assert(p->radius >= 0.54F && p->radius <= 0.84F);
+    assert(p->life >= 0.5F && p->life <= 1.0F); /* short smokes leave short puffs */
+    const float from = p->y, speed = p->vy;
+    steps(1);
+    assert(near(smoke_puff_get(0)->y, from + speed * STEP)); /* no gravity */
+
+    /* Ground smoke stays down; a cloud swells. */
+    fresh(); send(1, SMOKE_STYLE_GROUND, 5, 600, 0, 0); steps(60);
+    for(int i = 0; i < smoke_puff_count(); ++i) assert(fabsf(smoke_puff_get(i)->vy) < 0.1F);
+    fresh(); send(1, SMOKE_STYLE_CLOUD, 5, 1, 50, 0); steps(1);
+    const float small = smoke_puff_get(0)->radius;
+    steps(60);
+    assert(smoke_puff_get(0)->radius > small + 0.3F);
+
+    /* Opacity stays the puff's own, never fewer puffs, and a smoke runs at
+       full rate to its last second: the fade comes after it. */
+    fresh(); send(1, SMOKE_STYLE_GROUND, 5, 20, 20, 0); steps(119);
+    assert(abs(smoke_puff_count() - 40) <= 1);
+    steps(300);
+    assert(smoke_ext_count() == 0 && smoke_puff_count() == 0);
+
+    /* A spray is drops that fall, bounce and are soon gone. */
+    fresh(); send(1, SMOKE_STYLE_SPRAY, 5, 600, 0, 0); steps(60);
+    assert(smoke_puff_count() > 15 && smoke_puff_count() < 30);
+    int falling = 0;
+    for(int i = 0; i < smoke_puff_count(); ++i) {
+        assert(smoke_puff_get(i)->look == SMOKE_PUFF_DROP && smoke_puff_get(i)->life <= 0.85F);
+        falling += smoke_puff_get(i)->vy < 0.0F;
+    }
+    assert(falling > 0);
+    smoke_puff_clear();
+    smoke_puff_add(&(struct smoke_puff) {.y = 0.1F, .vy = -12.0F, .gravity = 1.0F, .damp = 1.0F,
+        .growth_damp = 1.0F, .radius = 0.4F, .life = 1.0F, .look = SMOKE_PUFF_DROP});
+    smoke_puff_update(STEP);
+    assert(smoke_puff_get(0)->vy > 0.0F && smoke_puff_get(0)->y >= 0.0F);
+
+    /* A blast goes off once, whatever its duration, and even in one long step. */
+    fresh(); send(3, SMOKE_STYLE_BLAST, 4, 1, 2, 0);
+    smoke_ext_render(0.5F);
+    assert(booms == 1 && smoke_puff_count() == 14);
+    assert(boom_x == 10.5F && boom_y == 40.0F && boom_z == 20.25F);
+    fresh(); send(3, SMOKE_STYLE_BLAST, 4, 80, 2, 0); steps(300);
+    assert(booms == 1 && smoke_puff_count() == 0);
+
+    /* A blast neither stops nor replaces the smoke of the same id. */
+    fresh(); send(3, SMOKE_STYLE_COLUMN, 5, 600, 0, 0); send(3, SMOKE_STYLE_BLAST, 4, 1, 0, 0);
+    steps(30);
+    assert(booms == 1 && smoke_ext_count() == 1 && smoke_ext_get(0)->style == SMOKE_STYLE_COLUMN);
+
+    /* Id 255 names nothing: every one of them is its own smoke. */
+    fresh();
+    for(int i = 0; i < 40; ++i) send(SMOKE_ID_NONE, SMOKE_STYLE_COLUMN, 1, 1, 2, 0);
+    steps(1);
+    assert(smoke_ext_count() == 40 && smoke_puff_count() == 40);
+    fresh();
+    for(int i = 0; i < 1000; ++i) send(SMOKE_ID_NONE, SMOKE_STYLE_COLUMN, 1, 600, 2, 0);
+    assert(smoke_ext_count() == SMOKE_ANONYMOUS_MAX);
+
+    /* Any other id is one smoke: sent again, it starts over in place. */
+    fresh(); send(7, SMOKE_STYLE_COLUMN, 1, 600, 0, 0); steps(1);
+    send(7, SMOKE_STYLE_COLUMN, 1, 600, 0, 0); steps(1);
+    assert(smoke_ext_count() == 1 && smoke_puff_count() == 2);
+
+    /* Clear ends the smoke, and what is in the air fades by itself. */
+    clear(7);
+    assert(smoke_ext_count() == 0);
+    const int in_air = smoke_puff_count();
+    steps(5);
+    assert(smoke_puff_count() == in_air);
+
+    /* Map Start takes the smokes, the puffs and the paths at once, and the
+       server is still one that speaks the extension. */
+    send(7, SMOKE_STYLE_COLUMN, 1, 600, 0, 0); send(SMOKE_ID_NONE, SMOKE_STYLE_CLOUD, 1, 600, 0, 0); steps(5);
+    smoke_ext_reset_map();
+    assert(smoke_ext_count() == 0 && smoke_ext_path_count() == 0 && smoke_ext_negotiated());
+    steps(1);
+    assert(smoke_puff_count() == 0);
+
+    /* The hiss: at once, then again before the sound runs out. */
+    fresh(); send(1, SMOKE_STYLE_GROUND, 5, 200, 0, 1); steps(1);
+    assert(hisses == 1);
+    steps(8 * 60); assert(hisses == 1);
+    steps(60); assert(hisses == 2);
+    fresh(); send(1, SMOKE_STYLE_GROUND, 5, 200, 0, 0); steps(60);
+    assert(hisses == 0);
+
+    /* Never past the limit, and a place that is no number is refused. */
+    fresh();
+    for(int i = 0; i < SMOKE_PUFF_MAX + 50; ++i)
+        smoke_puff_add(&(struct smoke_puff) {.life = 5.0F});
+    assert(smoke_puff_count() == SMOKE_PUFF_MAX);
+    size_t bad = put_smoke(pkt, 1, 0, NAN, 0.0F, 0.0F, 5, 1, 1, 1, 255, 10, 0, 0);
+    assert(!smoke_ext_receive(pkt, bad));
+
+    fresh();
+    crumbs_total = clear_calls = 0;
 
     /* A 3-point path stands as knots on its line: a knot every 2
        blocks walked along the way, both ends anchored - wire (x, y, z)
@@ -574,7 +674,7 @@ int main(void) {
     pkt[m++] = (uint8_t)-3; pkt[m++] = 4; pkt[m++] = 1;
     assert(smoke_ext_receive(pkt, m));
     smoke_ext_render(1.0F);
-    assert(crumbs_total == 5 && total == 0); /* a knot every 2 blocks, never puffs */
+    assert(crumbs_total == 5 && smoke_puff_count() == 0); /* a knot every 2 blocks, never puffs */
     assert(clear_calls == 1);                /* the redraw clears before it draws */
     const float girth5 = 1.0F + (((5 * 7) % 13) - 6) * (1.0F / 60.0F);
     assert(crumb_x[0] == 1000.0F && crumb_y[0] == 4.0F + 0.4F * girth5 * 0.5F && crumb_z[0] == -2000.0F);
@@ -629,20 +729,18 @@ int main(void) {
     subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(stub), '-I' + str(root / 'src'),
                     str(c), str(root / 'src/smoke_ext.c'), str(root / 'src/smoke_ext_render.c'),
-                    '-lm', '-o', str(exe)], check=True)
+                    str(stub / 'smoke_puff.c'), '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 # The renderer is wired into the frame the same way the parser is: the build
 # file, the frame loop and the particle system must all carry their part.
 cmake2 = (root / 'src/CMakeLists.txt').read_text()
-assert 'smoke_ext_render.c' in cmake2
+assert 'smoke_ext_render.c smoke_puff.c smoke_puff_render.c' in cmake2
 main_c = (root / 'src/main.c').read_text()
 assert '#include "smoke_ext.h"' in main_c
 assert 'smoke_ext_render(PHYSICS_STEP_TIME);' in main_c
 particle_h = (root / 'src/particle.h').read_text()
-assert 'particle_create_smoke' in particle_h
 particle_c = (root / 'src/particle.c').read_text()
-assert particle_c.count('type == 252') == 5
 assert particle_c.count('type == 251') == 5  # 4 sites plus the crumb remover's own test
 assert particle_c.count('(p->type == 251) ? 1.0e9F') == 2
 assert particle_c.count('(p->type == 250) ? 0.2F') == 2
@@ -652,7 +750,6 @@ render_src = (root / 'src/smoke_ext_render.c').read_text()
 assert 'particle_create_crumb' in render_src
 assert 'particle_clear_crumbs' in render_src
 assert '0.4f' in render_src
-assert '64.0f - s->z' in render_src
 assert '64.0f - (float)p->z[j]' in render_src
 assert 'const float spacing = 2.0f;' in render_src
 assert 'sqrtf' in render_src
