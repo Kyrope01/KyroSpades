@@ -36,6 +36,7 @@ flags = ['-DDR_WAV_IMPLEMENTATION', '-DNO_FFMPEG', '-DOPENGL_ES', '-DUSE_SDL',
          '-DKYROSPADES_BUILD_TIME=0',
          '-I' + str(root / 'build/_deps/cglm-src/include'),
          '-I' + str(root / 'deps/libvxl'),
+         '-I' + str(root / 'deps/ngmap'),
          # the TLS library the HTTP client and the updater use
          '-I' + str(root / 'deps/mbedtls/include'),
          '-std=gnu99', '-fsyntax-only']

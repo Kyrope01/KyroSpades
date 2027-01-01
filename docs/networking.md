@@ -41,6 +41,7 @@ Code Page 437, which is decoded to the UTF-8 the font takes
 | `0x36` | [Edit Mode](https://github.com/zerospades/aosprotocol/blob/master/extensions/edit-mode.md) | Edit Mode state and Block Batch; unlimited blocks/distance/air placement, z 62, no build/spade delay, spectator editing, unlimited Block Lines, and falling suppression while any player edits |
 | `0x35` | [Player Outfit](https://github.com/zerospades/aosprotocol/pull/14) (open PR) | Set Outfit with its Colour byte, and Team Outfits |
 | `0x3A` | [VR Presence](https://github.com/Detank2002/xrspades/blob/xrspades/Sources/Client/VRNetProtocol.h) (XRSpades) | Receive only: a VR player's tracked head, hands and held tool are drawn on their body, eased between poses; back to the usual animation a second after the last pose. `src/vr_presence_ext.c` |
+| `0xC3` | NGMap (proposed) | The map data after MapStart may be an [ngmap](../deps/ngmap/README.md) instead of deflated VXL. No packet of its own: the first four bytes of the data tell which it is. `network_map_load_ngmap()` in `src/network.c` |
 | 192 | Player Limit | Advertised; 255 players |
 | 193 | Message Types | Advertised; chat types 3-6 are drawn |
 | 194 | Kick Reason | Advertised; the reason is taken from a CHAT_SYSTEM line from player 255 and decoded through the UTF-8/CP437 chat path |
