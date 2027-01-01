@@ -167,6 +167,7 @@ extern float last_cy;
 extern int fps;
 
 extern char chat[3][128][256];
+extern unsigned char chat_continued[128]; /* of channel 0: goes on from the line before it */
 extern unsigned int chat_color[3][128];
 extern float chat_timer[3][128];
 extern unsigned int chat_history_pos;

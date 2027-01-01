@@ -739,7 +739,7 @@ if(NOT ANDROID)
         install(
                 DIRECTORY "${CMAKE_BINARY_DIR}/KyroSpades/fonts"
                 DESTINATION .
-                FILES_MATCHING PATTERN "*.ttf"
+                FILES_MATCHING PATTERN "*.ttf" PATTERN "unifont.*"
         )
 
         install(

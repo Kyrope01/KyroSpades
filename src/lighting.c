@@ -930,6 +930,36 @@ static void lighting_consider_point(const struct lighting_frame_light* source,
         lighting_insert_frame_light(&candidate);
 }
 
+/* Explosions in one place are as bright as one, not as all of them together:
+   ten at once whited the screen out. Each gives up the part of its light that
+   the others near it bring already; one on its own keeps all of it. */
+#define LIGHTING_EXPLOSION_RADIUS 20.0F /* from here on a flash is an explosion's, not a gun's */
+static void lighting_share_explosions(double now, float share[LIGHTING_FLASH_CAPACITY]) {
+        float level[LIGHTING_FLASH_CAPACITY];
+        for(int i = 0; i < LIGHTING_FLASH_CAPACITY; i++) {
+                const struct lighting_flash* flash = &flashes[i];
+                float life = 1.0F - (float)(now - flash->started) / flash->duration;
+                share[i] = 1.0F;
+                level[i] = flash->active && flash->radius >= LIGHTING_EXPLOSION_RADIUS && life > 0.0F
+                        ? flash->intensity * fminf(life * life, 1.0F) : 0.0F;
+        }
+        for(int i = 0; i < LIGHTING_FLASH_CAPACITY; i++) {
+                if(level[i] <= 0.0F)
+                        continue;
+                float sum = level[i];
+                for(int j = 0; j < LIGHTING_FLASH_CAPACITY; j++) {
+                        if(j == i || level[j] <= 0.0F)
+                                continue;
+                        float dx = flashes[i].position[0] - flashes[j].position[0];
+                        float dy = flashes[i].position[1] - flashes[j].position[1];
+                        float dz = flashes[i].position[2] - flashes[j].position[2];
+                        float apart = sqrtf(dx * dx + dy * dy + dz * dz) / (flashes[i].radius + flashes[j].radius);
+                        sum += level[j] * fmaxf(1.0F - apart, 0.0F);
+                }
+                share[i] = level[i] / sum;
+        }
+}
+
 void lighting_prepare_frame(double now, float view_x, float view_y, float view_z) {
         frame_uniforms_valid = false;
         particle_frame_valid = false;
@@ -941,6 +971,8 @@ void lighting_prepare_frame(double now, float view_x, float view_y, float view_z
                 return;
 
         if(settings.flash_lights) {
+                float share[LIGHTING_FLASH_CAPACITY];
+                lighting_share_explosions(now, share);
                 for(int i = 0; i < LIGHTING_FLASH_CAPACITY; i++) {
                         struct lighting_flash* flash = &flashes[i];
                         if(!flash->active)
@@ -959,7 +991,7 @@ void lighting_prepare_frame(double now, float view_x, float view_y, float view_z
                         memcpy(source.position, flash->position, sizeof(source.position));
                         memcpy(source.color, flash->color, sizeof(source.color));
                         source.radius = flash->radius;
-                        source.intensity = flash->intensity * life * life;
+                        source.intensity = flash->intensity * life * life * share[i];
                         source.score = 0.0F;
                         lighting_consider_point(&source, view_x, view_y, view_z);
                 }

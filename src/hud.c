@@ -152,7 +152,7 @@ static int is_inside(double mx, double my, int x, int y, int w, int h) {
 /* In-game HUD scale: separate from the menu/UI scale. Clamped here so a
    missing or legacy config value can never collapse the HUD. */
 static float g_hud_game_scale = 1.0F;
-static float hud_game_scale(void) {
+float hud_game_scale(void) {
         int pct = settings.hud_scale;
         if(pct < 50 || pct > 200)
                 pct = 100;
@@ -1638,6 +1638,17 @@ while(*p && hud_mention_count < HUD_MENTION_MAX) {
 }
 }
 
+/* A team's colour for the capture bar; nobody's is the owner's, dim. */
+static void objective_bar_color(int team, int owner) {
+        float dim = team == TEAM_1 || team == TEAM_2 ? 1.0F : 0.4F;
+        if(dim < 1.0F) team = owner;
+        switch(team) {
+                case TEAM_1: glColor3ub(gamestate.team_1.red * dim, gamestate.team_1.green * dim, gamestate.team_1.blue * dim); break;
+                case TEAM_2: glColor3ub(gamestate.team_2.red * dim, gamestate.team_2.green * dim, gamestate.team_2.blue * dim); break;
+                default: glColor3ub(0, 0, 0);
+        }
+}
+
 static void hud_render_message(unsigned int channel, unsigned int k) {
 char *c;
 float x, y;
@@ -1653,6 +1664,15 @@ if(channel == 0)
         idx += chat_scroll_offset;
 if(idx > 127)
         idx = 127;
+
+/* The newest line is on top here, but the rows of one wrapped line are read
+   downwards all the same: they trade places. */
+if(channel == 0 && !(chat_input_mode != CHAT_NO_INPUT && settings.chat_flip_on_open)) {
+        unsigned int first = idx, last = idx;
+        while(first < 127 && chat_continued[first]) first++;
+        while(last > 1 && chat_continued[last - 1]) last--;
+        idx = first + last - idx;
+}
 
 if(channel == 0) {
 x = 16.F * hs;
@@ -4117,20 +4137,19 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
                         float pbz = gamestate.gamemode.tc.territory[gamestate.progressbar.tent].y - players[local_player_id].pos.z;
                         float l = pbx * pbx + pby * pby + pbz * pbz;
                         if(p < 1.0F && l < 20.0F * 20.0F) {
-                                switch(gamestate.gamemode.tc.territory[gamestate.progressbar.tent].team) {
-                                        case TEAM_1: glColor3ub(gamestate.team_1.red, gamestate.team_1.green, gamestate.team_1.blue); break;
-                                        case TEAM_2: glColor3ub(gamestate.team_2.red, gamestate.team_2.green, gamestate.team_2.blue); break;
-                                        default: glColor3ub(0, 0, 0);
-                                }
+                                /* As the OpenSpades family draws it: a taker who is us grows
+                                   from the left; else the owner is on the left, and gives way
+                                   to the taker from the right. Nobody is the owner's colour, dim. */
+                                int owner = gamestate.gamemode.tc.territory[gamestate.progressbar.tent].team;
+                                int taker = gamestate.progressbar.team_capturing;
+                                bool ours = taker == players[local_player_id].team;
                                 float bx, btop, bw, bh;
                                 objective_bar_rect(&bx, &btop, &bw, &bh);
-                                texture_draw(&texture_white, bx + bw * p, btop, bw * (1.0F - p), bh);
-                                switch(gamestate.progressbar.team_capturing) {
-                                        case TEAM_1: glColor3ub(gamestate.team_1.red, gamestate.team_1.green, gamestate.team_1.blue); break;
-                                        case TEAM_2: glColor3ub(gamestate.team_2.red, gamestate.team_2.green, gamestate.team_2.blue); break;
-                                        default: glColor3ub(0, 0, 0);
-                                }
-                                texture_draw(&texture_white, bx, btop, bw * p, bh);
+                                float split = ours ? p : 1.0F - p;
+                                objective_bar_color(ours ? taker : owner, owner);
+                                texture_draw(&texture_white, bx, btop, bw * split, bh);
+                                objective_bar_color(ours ? owner : taker, owner);
+                                texture_draw(&texture_white, bx + bw * split, btop, bw * (1.0F - split), bh);
                         }
                 }
 
@@ -4445,7 +4464,19 @@ texture_draw_empty_rotated(settings.window_width - 143 * scalef + tent2_x * map_
 
                 if(window_time() - chat_popup_timer < chat_popup_duration) {
                         glColor3ub(red(chat_popup_color), green(chat_popup_color), blue(chat_popup_color));
-                        font_centered(settings.window_width / 2.F, settings.window_height / 2.0F, 32.F, chat_popup);
+                        /* As many rows as the window needs, about its middle. */
+                        char rows[8][256];
+                        int count = 0;
+                        for(const char* s = chat_popup; *s && count < 8; count++) {
+                                size_t n = font_fit(FONT_FIXEDSYS, 32.F, s, settings.window_width * 0.94F);
+                                snprintf(rows[count], sizeof(rows[count]), "%.*s", (int)n, s);
+                                s += n;
+                                while(*s == ' ' || *s == '\n') s++;
+                        }
+                        font_select(FONT_FIXEDSYS);
+                        for(int k = 0; k < count; k++)
+                                font_centered(settings.window_width / 2.F,
+                                                          settings.window_height / 2.0F + ((count - 1) * 0.5F - k) * 32.F, 32.F, rows[k]);
                 }
                 glColor3f(1.0F, 1.0F, 1.0F);
 

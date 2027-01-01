@@ -51,6 +51,34 @@ static const struct { int first; int count; } font_ranges[] = {
 };
 #define FONT_RANGE_COUNT ((int)(sizeof(font_ranges) / sizeof(font_ranges[0])))
 
+/* Every other letter is drawn when it is first needed, into a second texture
+   of the same font and size: from the selected font, else from Fixedsys (it has
+   Cyrillic, Greek, Polish and the shaped Arabic letters), else from
+   unifont.bin: GNU Unifont's Chinese, Japanese and Korean, one 16x16 bitmap
+   of 32 bytes each, in the order of these ranges. */
+static const struct { int first; int count; } unifont_ranges[] = {
+	{ 0x3000, 0x0100 }, /* CJK punctuation, Hiragana, Katakana */
+	{ 0x3130, 0x0060 }, /* Hangul Compatibility Jamo */
+	{ 0x4E00, 0x5200 }, /* CJK Unified Ideographs */
+	{ 0xAC00, 0x2BA4 }, /* Hangul Syllables */
+	{ 0xFF00, 0x0060 }, /* Fullwidth forms */
+};
+#define UNIFONT_RANGE_COUNT ((int)(sizeof(unifont_ranges) / sizeof(unifont_ranges[0])))
+#define FONT_EXTRA_CELLS 16   /* to a side of the texture */
+#define FONT_EXTRA_GLYPHS (FONT_EXTRA_CELLS * FONT_EXTRA_CELLS)
+
+struct font_extra {
+	GLuint texture_id;
+	int cell, size;
+	int count;
+	unsigned generation; /* changes when the texture is begun anew */
+	struct font_extra_glyph {
+		unsigned cp;
+		int w, h;
+		float xoff, yoff, advance;
+	} glyphs[FONT_EXTRA_GLYPHS];
+};
+
 /* The glyph geometry of a string is uploaded to the GPU on every frame.
    One glyph takes 12 floats in each array: six vertices of two floats
    each, for the positions and for the texture coordinates. */
@@ -70,6 +98,7 @@ static enum font_type font_current_type = FONT_FIXEDSYS;
 static void* font_data_fixedsys;
 static void* font_data_smallfnt;
 static void* font_data_fantasy;
+static unsigned char* font_data_unifont; /* NULL: not installed */
 
 static HashTable fonts_backed;
 
@@ -85,6 +114,7 @@ struct font_backed_data {
 	int total_chars;
 	GLuint texture_id;
 	int w, h;
+	struct font_extra* extra;
 };
 
 /* The atlas cache is bounded. The HUD asks for a handful of sizes, but
@@ -109,6 +139,12 @@ void font_init() {
 	CHECK_ALLOCATION_ERROR(font_data_smallfnt)
 	font_data_fantasy  = file_load("fonts/ft88.ttf");
 	CHECK_ALLOCATION_ERROR(font_data_fantasy)
+	if(file_exists("fonts/unifont.bin")) {
+		int expected = 0;
+		for(int i = 0; i < UNIFONT_RANGE_COUNT; i++) expected += unifont_ranges[i].count * 32;
+		if(file_size("fonts/unifont.bin") == expected)
+			font_data_unifont = file_load("fonts/unifont.bin");
+	}
 
 	font_cache_count = 0;
 	ht_setup(&fonts_backed, sizeof(struct font_backed_id), sizeof(struct font_backed_data), 8);
@@ -149,6 +185,196 @@ static int font_glyph_index(struct font_backed_data* f, unsigned cp) {
 	return -1;
 }
 
+static void font_extra_free(struct font_extra* e) {
+	if(!e) return;
+	glDeleteTextures(1, &e->texture_id);
+	free(e);
+}
+
+static struct font_extra* font_extra_create(float h) {
+	int max_size = 0;
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_size);
+	struct font_extra* e = calloc(1, sizeof(*e));
+	CHECK_ALLOCATION_ERROR(e)
+	e->cell = (int)ceilf(h * 1.25F) + 2;
+	e->size = e->cell * FONT_EXTRA_CELLS;
+	if(e->size > max_size) { /* (letters 100 px high on a very old driver) */
+		free(e);
+		return NULL;
+	}
+	glGenTextures(1, &e->texture_id);
+	glBindTexture(GL_TEXTURE_2D, e->texture_id);
+#ifdef GLX_PROGRAMMABLE
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, e->size, e->size, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+#else
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, e->size, e->size, 0, GL_ALPHA, GL_UNSIGNED_BYTE, NULL);
+#endif
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	return e;
+}
+
+static const unsigned char* unifont_find(unsigned cp) {
+	const unsigned char* p = font_data_unifont;
+	for(int i = 0; p && i < UNIFONT_RANGE_COUNT; i++) {
+		unsigned first = (unsigned)unifont_ranges[i].first, count = (unsigned)unifont_ranges[i].count;
+		if(cp >= first && cp < first + count)
+			return p + (cp - first) * 32;
+		p += count * 32;
+	}
+	return NULL;
+}
+
+/* A 16x16 bitmap as coverage of size x size, by area: at 16, 32, ... the
+   pixels are the font's own. */
+static void unifont_scale(const unsigned char* bits, unsigned char* out, int size, int stride) {
+	float step = 16.0F / size;
+	for(int y = 0; y < size; y++) {
+		for(int x = 0; x < size; x++) {
+			float x0 = x * step, x1 = x0 + step, y0 = y * step, y1 = y0 + step, sum = 0.0F;
+			for(int j = (int)y0; j < 16 && j < y1; j++) {
+				unsigned row = (unsigned)bits[j * 2] << 8 | bits[j * 2 + 1];
+				for(int i = (int)x0; i < 16 && i < x1; i++)
+					if(row >> (15 - i) & 1)
+						sum += (fminf(x1, i + 1) - fmaxf(x0, i)) * (fminf(y1, j + 1) - fmaxf(y0, j));
+			}
+			out[y * stride + x] = (unsigned char)(fminf(sum / (step * step), 1.0F) * 255.0F + 0.5F);
+		}
+	}
+}
+
+static void* font_file(enum font_type type);
+
+/* An Arabic letter that stands alone has a code of its own among the shaped
+   ones. Fixedsys has it only as the plain letter, which looks the same. */
+static const unsigned short arabic_alone[] = {
+	0xFE80, 0xFE81, 0xFE83, 0xFE85, 0xFE87, 0xFE89, 0xFE8D, 0xFE8F, 0xFE93, 0xFE95, 0xFE99, 0xFE9D,
+	0xFEA1, 0xFEA5, 0xFEA9, 0xFEAB, 0xFEAD, 0xFEAF, 0xFEB1, 0xFEB5, 0xFEB9, 0xFEBD, 0xFEC1, 0xFEC5,
+	0xFEC9, 0xFECD, 0xFED1, 0xFED5, 0xFED9, 0xFEDD, 0xFEE1, 0xFEE5, 0xFEE9, 0xFEED, 0xFEEF, 0xFEF1
+};
+static unsigned arabic_plain(unsigned cp) {
+	for(unsigned i = 0; i < sizeof(arabic_alone) / sizeof(arabic_alone[0]); i++)
+		if(arabic_alone[i] == cp)
+			return i < 26 ? 0x621 + i : 0x641 + i - 26;
+	return cp;
+}
+
+/* A letter from outside font_ranges, drawn now if it has not been. NULL if no
+   font has it. */
+static struct font_extra_glyph* font_extra_find(struct font_backed_data* font, unsigned cp, int* slot) {
+	struct font_extra* e = font->extra;
+	for(int i = 0; e && i < e->count; i++) {
+		if(e->glyphs[i].cp == cp) {
+			*slot = i;
+			return &e->glyphs[i];
+		}
+	}
+
+	stbtt_fontinfo info;
+	int index = 0;
+	enum font_type tries[2] = { font->id.type, FONT_FIXEDSYS };
+	for(int i = 0; i < 2 && !index; i++) {
+		const unsigned char* file = font_file(tries[i]);
+		if(stbtt_InitFont(&info, file, 0))
+			index = stbtt_FindGlyphIndex(&info, (int)cp);
+		if(!index && arabic_plain(cp) != cp)
+			index = stbtt_FindGlyphIndex(&info, (int)arabic_plain(cp));
+	}
+	const unsigned char* bits = index ? NULL : unifont_find(cp);
+	if(!index && !bits)
+		return NULL;
+
+	if(!e && !(e = font->extra = font_extra_create(font->id.size)))
+		return NULL;
+	if(e->count == FONT_EXTRA_GLYPHS) { /* full: the letters in use come back as they are met */
+		e->count = 0;
+		e->generation++;
+	}
+	*slot = e->count++;
+	struct font_extra_glyph* g = &e->glyphs[*slot];
+	memset(g, 0, sizeof(*g));
+	g->cp = cp;
+
+	int cell = e->cell;
+	unsigned char* bitmap = calloc((size_t)cell * cell, 1);
+	CHECK_ALLOCATION_ERROR(bitmap)
+	if(index) {
+		float scale = stbtt_ScaleForPixelHeight(&info, font->id.size);
+		int advance, bearing, x0, y0, x1, y1;
+		stbtt_GetGlyphHMetrics(&info, index, &advance, &bearing);
+		stbtt_GetGlyphBitmapBox(&info, index, scale, scale, &x0, &y0, &x1, &y1);
+		g->w = x1 - x0 < cell - 1 ? x1 - x0 : cell - 1;
+		g->h = y1 - y0 < cell - 1 ? y1 - y0 : cell - 1;
+		g->xoff = (float)x0;
+		g->yoff = (float)y0;
+		g->advance = advance * scale;
+		if(g->w > 0 && g->h > 0)
+			stbtt_MakeGlyphBitmap(&info, bitmap, g->w, g->h, cell, scale, scale, index);
+	} else {
+		/* (font_find() asks for the small font half as high again) */
+		int size = (int)(font->id.size / (font->id.type == FONT_SMALLFNT ? 1.5F : 1.0F) + 0.5F);
+		if(size < 1) size = 1;
+		g->w = g->h = size;
+		g->yoff = -floorf(size * 14.0F / 16.0F + 0.5F);
+		g->advance = (float)size;
+		unifont_scale(bits, bitmap, size, cell);
+	}
+
+	glBindTexture(GL_TEXTURE_2D, e->texture_id);
+	int cx = *slot % FONT_EXTRA_CELLS * cell, cy = *slot / FONT_EXTRA_CELLS * cell;
+#ifdef GLX_PROGRAMMABLE
+	unsigned char* rgba = malloc((size_t)cell * cell * 4);
+	CHECK_ALLOCATION_ERROR(rgba)
+	memset(rgba, 255, (size_t)cell * cell * 4);
+	for(int i = 0; i < cell * cell; i++) rgba[i * 4 + 3] = bitmap[i];
+	glTexSubImage2D(GL_TEXTURE_2D, 0, cx, cy, cell, cell, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	free(rgba);
+#else
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, cx, cy, cell, cell, GL_ALPHA, GL_UNSIGNED_BYTE, bitmap);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+#endif
+	glBindTexture(GL_TEXTURE_2D, 0);
+	free(bitmap);
+	return g;
+}
+
+static bool font_extra_has(const struct font_extra* e, unsigned cp) {
+	for(int i = 0; i < e->count; i++)
+		if(e->glyphs[i].cp == cp) return true;
+	return false;
+}
+
+/* Where the next letter of a string goes, and the texture it is in; x moves
+   on past it. 0: there is nothing to draw. */
+static GLuint font_place(struct font_backed_data* font, unsigned cp, float* x, float* y, stbtt_aligned_quad* q) {
+	int idx = font_glyph_index(font, cp);
+	if(idx < 0 && cp > 0xFF) {
+		int slot;
+		struct font_extra_glyph* g = font_extra_find(font, cp, &slot);
+		if(g) {
+			struct font_extra* e = font->extra;
+			q->x0 = floorf(*x + g->xoff + 0.5F);
+			q->y0 = floorf(*y + g->yoff + 0.5F);
+			q->x1 = q->x0 + g->w;
+			q->y1 = q->y0 + g->h;
+			q->s0 = (float)(slot % FONT_EXTRA_CELLS * e->cell) / e->size;
+			q->t0 = (float)(slot / FONT_EXTRA_CELLS * e->cell) / e->size;
+			q->s1 = q->s0 + (float)g->w / e->size;
+			q->t1 = q->t0 + (float)g->h / e->size;
+			*x += g->advance;
+			return e->texture_id;
+		}
+	}
+	if(idx < 0) idx = font_glyph_index(font, '?');
+	if(idx < 0) return 0;
+	stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, x, y, q, 1);
+	return font->texture_id;
+}
+
 /* Move an atlas to the end of the recency list. */
 static void font_cache_touch(struct font_backed_data* f) {
 	for(int i = 0; i < font_cache_count; i++) {
@@ -184,10 +410,21 @@ static void font_cache_evict_oldest(void) {
 	struct font_backed_id old_id = oldest->id;
 	GLuint old_tex = oldest->texture_id;
 	stbtt_packedchar* old_cdata = oldest->cdata;
+	struct font_extra* old_extra = oldest->extra;
 	font_cache_forget(oldest);
 	ht_erase(&fonts_backed, &old_id);
 	glDeleteTextures(1, &old_tex);
 	free(old_cdata);
+	font_extra_free(old_extra);
+}
+
+static void* font_file(enum font_type type) {
+	switch(type) {
+		case FONT_FIXEDSYS: return font_data_fixedsys;
+		case FONT_SMALLFNT: return font_data_smallfnt;
+		case FONT_FANTASY:  return font_data_fantasy;
+		default: return NULL;
+	}
 }
 
 static struct font_backed_data* font_find(float h) {
@@ -201,13 +438,8 @@ static struct font_backed_data* font_find(float h) {
 		return f_cached;
 	}
 
-	void* file;
-	switch(font_current_type) {
-		case FONT_FIXEDSYS: file = font_data_fixedsys; break;
-		case FONT_SMALLFNT: file = font_data_smallfnt; break;
-		case FONT_FANTASY:  file = font_data_fantasy; break;
-		default: return NULL;
-	}
+	void* file = font_file(font_current_type);
+	if(!file) return NULL;
 
 	int total = 0;
 	for(int i = 0; i < FONT_RANGE_COUNT; i++) total += font_ranges[i].count;
@@ -215,6 +447,7 @@ static struct font_backed_data* font_find(float h) {
 	struct font_backed_data f;
 	f.id = id;
 	f.total_chars = total;
+	f.extra = NULL;
 	f.cdata = malloc(total * sizeof(stbtt_packedchar));
 	CHECK_ALLOCATION_ERROR(f.cdata)
 
@@ -346,12 +579,33 @@ float font_length(float h, char* text) {
 		unsigned cp = font_utf8_next(&s);
 		if(cp == 0) break;
 		if(cp == '\n') { length = fmax(length, x); x = 0.0F; continue; }
-		int idx = font_glyph_index(font, cp);
-		if(idx < 0) idx = font_glyph_index(font, '?');
-		if(idx >= 0)
-			stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x, &y, &q, 1);
+		font_place(font, cp, &x, &y, &q);
 	}
 	return fmax(length, x) + h * 0.125F;
+}
+
+size_t font_fit(enum font_type type, float h, const char* text, float width) {
+	if(!font_data_fixedsys) return strcspn(text, "\n"); /* (before font_init) */
+	enum font_type before = font_current_type;
+	font_current_type = type;
+	struct font_backed_data* font = font_find(h);
+	font_current_type = before;
+	if(!font) return strcspn(text, "\n");
+
+	stbtt_aligned_quad q;
+	float x = 0.0F, y = 0.0F;
+	size_t space = 0;
+	const char* s = text;
+	for(;;) {
+		const char* at = s;
+		unsigned cp = font_utf8_next(&s);
+		if(cp == 0 || cp == '\n') return (size_t)(at - text);
+		if(cp <= 7) continue; /* (a colour of the chat) */
+		if(cp == ' ') space = (size_t)(at - text);
+		font_place(font, cp, &x, &y, &q);
+		if(x > width && cp != ' ' && at != text)
+			return space ? space : (size_t)(at - text);
+	}
 }
 
 bool font_remove_callback(void* key, void* value, void* user) {
@@ -359,6 +613,8 @@ bool font_remove_callback(void* key, void* value, void* user) {
 	glDeleteTextures(1, &f->texture_id);
 	free(f->cdata);
 	f->cdata = NULL;
+	font_extra_free(f->extra);
+	f->extra = NULL;
 	return true;
 }
 
@@ -371,7 +627,7 @@ void font_reset() {
 
 /* Draw a finished run of glyphs: the buffers hold `k` floats of
    vertices and the same number of coordinates. */
-static void font_draw_glyphs(struct font_backed_data* font, int k) {
+static void font_draw_glyphs(GLuint texture, int k) {
 	if(k == 0)
 		return;
 
@@ -389,7 +645,7 @@ static void font_draw_glyphs(struct font_backed_data* font, int k) {
 		glx_default_shader_set_texcoord_scale(1.0F);
 
 		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, font->texture_id);
+		glBindTexture(GL_TEXTURE_2D, texture);
 		/* Sampler state is set once in font_backed_load(). */
 		glEnable(GL_BLEND);
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -428,7 +684,7 @@ static void font_draw_glyphs(struct font_backed_data* font, int k) {
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 
 	glEnable(GL_TEXTURE_2D);
-	glBindTexture(GL_TEXTURE_2D, font->texture_id);
+	glBindTexture(GL_TEXTURE_2D, texture);
 	/* Sampler state is set once in font_backed_load(). */
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -457,6 +713,7 @@ static void font_draw_glyphs(struct font_backed_data* font, int k) {
 static void font_render_offsets(struct font_backed_data* font, float x, float y, float h,
                                 char* text, const float* offsets, int offset_count) {
 	size_t k = 0;
+	GLuint texture = font->texture_id;
 	float x2 = x;
 	float y2 = h * 0.75F;
 	const char* s = text;
@@ -465,12 +722,21 @@ static void font_render_offsets(struct font_backed_data* font, float x, float y,
 		if(cp == 0) break;
 		if(cp == '\n') { x2 = x; y2 += h; continue; }
 
-		int idx = font_glyph_index(font, cp);
-		if(idx < 0) idx = font_glyph_index(font, '?');
-		if(idx < 0) continue;
-
+		/* A full extra texture is begun anew: what was placed from it has to
+		   be drawn first. */
+		if(font->extra && font->extra->count == FONT_EXTRA_GLYPHS && texture == font->extra->texture_id
+		   && !font_extra_has(font->extra, cp)) {
+			font_draw_glyphs(texture, (int)k);
+			k = 0;
+		}
 		stbtt_aligned_quad q;
-		stbtt_GetPackedQuad(font->cdata, font->w, font->h, idx, &x2, &y2, &q, 1);
+		GLuint from = font_place(font, cp, &x2, &y2, &q);
+		if(!from) continue;
+		if(from != texture) {
+			font_draw_glyphs(texture, (int)k);
+			k = 0;
+			texture = from;
+		}
 
 		for(int o = 0; o < offset_count; ++o) {
 			/* The vertex/coord buffers hold FONT_BUFFER_FLOATS components and we write 12 per glyph.
@@ -479,7 +745,7 @@ static void font_render_offsets(struct font_backed_data* font, float x, float y,
 			   render thread (SEGV_ACCERR). What does fit is drawn, and the rest
 			   of the string follows in the next piece. */
 			if(k + 12 > FONT_BUFFER_FLOATS) {
-				font_draw_glyphs(font, (int)k);
+				font_draw_glyphs(texture, (int)k);
 				k = 0;
 			}
 			const float ox = offsets[o * 2];
@@ -516,7 +782,7 @@ static void font_render_offsets(struct font_backed_data* font, float x, float y,
 		}
 	}
 
-	font_draw_glyphs(font, (int)k);
+	font_draw_glyphs(texture, (int)k);
 }
 
 void font_render(float x, float y, float h, char* text) {

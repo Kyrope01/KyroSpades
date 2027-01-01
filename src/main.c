@@ -225,6 +225,7 @@ int chat_input_mode = CHAT_NO_INPUT;
 char chat[3][128][256] = {0}; // chat[0] is current input
                              // chat[2] is history
 unsigned int chat_color[3][128];
+unsigned char chat_continued[128];
 float chat_timer[3][128];
 unsigned int chat_history_pos;
 char         session_log_raw[SESSION_LOG_MAX][256];
@@ -240,6 +241,36 @@ static void chat_push_one(int channel, unsigned int color, const char* msg) {
         chat[channel][1][sizeof(chat[channel][1]) - 1] = 0;
         chat_color[channel][1] = color;
         chat_timer[channel][1] = window_time();
+}
+
+/* A line wider than the window takes as many rows as it needs, each in the
+   colour the one before it ended in. */
+static void chat_push_rows(int channel, unsigned int color, const char* msg) {
+        float scale = hud_game_scale();
+        float width = fmaxf(settings.window_width - 32.0F * scale, 64.0F);
+        if(channel != 0) {
+                chat_push_one(channel, color, msg);
+                return;
+        }
+        char code = 0;
+        bool going_on = false;
+        do {
+                size_t n = font_fit(FONT_FIXEDSYS, 16.0F * scale, msg, width);
+                char row[256];
+                size_t k = 0;
+                if(code) row[k++] = code;
+                for(size_t i = 0; i < n; i++) {
+                        if(msg[i] > 0 && msg[i] <= 7) code = msg[i];
+                        if(k < sizeof(row) - 1) row[k++] = msg[i];
+                }
+                row[k] = 0;
+                chat_push_one(channel, color, row);
+                memmove(&chat_continued[2], &chat_continued[1], sizeof(chat_continued[0]) * 126);
+                chat_continued[1] = going_on;
+                going_on = true;
+                msg += n;
+                while(*msg == ' ' || *msg == '\n') msg++;
+        } while(*msg);
 }
 
 void chat_add(int channel, unsigned int color, const char* msg) {
@@ -258,7 +289,7 @@ void chat_add(int channel, unsigned int color, const char* msg) {
                         if(n > (int)sizeof(buf) - 1) n = sizeof(buf) - 1;
                         memcpy(buf, msg + start, n);
                         buf[n] = 0;
-                        chat_push_one(channel, color, buf);
+                        chat_push_rows(channel, color, buf);
                         if(channel == 0) {
                                 log_info("%s", buf);
                                 if(session_log_count >= SESSION_LOG_MAX) {
@@ -294,7 +325,7 @@ void chat_add(int channel, unsigned int color, const char* msg) {
                 if(n > (int)sizeof(buf) - 1) n = sizeof(buf) - 1;
                 memcpy(buf, msg + start, n);
                 buf[n] = 0;
-                chat_push_one(channel, color, buf);
+                chat_push_rows(channel, color, buf);
                 if(channel == 0) {
                         log_info("%s", buf);
                         if(session_log_count >= SESSION_LOG_MAX) {

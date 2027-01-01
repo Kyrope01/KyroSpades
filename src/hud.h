@@ -119,4 +119,7 @@ extern int player_stats_jumps;
 
 void player_stats_reset(void);
 
+/* The HUD scale setting, as the chat and the bars in a game use it. */
+float hud_game_scale(void);
+
 #endif

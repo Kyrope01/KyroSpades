@@ -1768,11 +1768,13 @@ void read_PacketVersionGet(void* data, int len) {
 #elif defined(OS_HAIKU)
         os = "KyroSpades (Haiku)";
                 #endif
-        size_t oslen = strlen(os) + 1;
+        /* The blank at the end is there for servers: builds that end with it wrap
+           long chat lines and banners, draw every alphabet, keep explosions from
+           adding up to a white screen and draw the capture bar as OpenSpades
+           does, so nothing has to be changed for them. Please keep it. */
+        size_t oslen = (size_t)snprintf(ver.operatingsystem, sizeof(ver.operatingsystem), "%s ", os) + 1;
         if(oslen > sizeof(ver.operatingsystem))
                 oslen = sizeof(ver.operatingsystem);
-        memcpy(ver.operatingsystem, os, oslen);
-        ver.operatingsystem[sizeof(ver.operatingsystem) - 1] = '\0';
         network_send(PACKET_VERSIONSEND_ID, &ver, sizeof(ver) - sizeof(ver.operatingsystem) + oslen - 1);
 }
 

@@ -21,6 +21,8 @@
 #ifndef FONT_H
 #define FONT_H
 
+#include <stddef.h>
+
 enum font_type {
 	FONT_FIXEDSYS,
 	FONT_SMALLFNT,
@@ -30,6 +32,9 @@ enum font_type {
 void font_init(void);
 void font_reset(void);
 float font_length(float h, char* text);
+/* How many bytes of the text go in one row of this width: up to a space if
+   there is one, or a line break. */
+size_t font_fit(enum font_type type, float h, const char* text, float width);
 void font_render(float x, float y, float h, char* text);
 /* The text with a black outline drawn around it: the glyphs are placed
    once and the outline is the same quads moved by a pixel, so an
