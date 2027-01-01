@@ -1,0 +1,147 @@
+# Audit: src/camera.c
+- Lines/bytes: 889 lines, 32351 bytes. Role: owns global camera/free-aim/ADS state, dynamic+ADS FOV, look/recoil input mapping, hitscan/terrain voxel raycasts (Amanatides-Woo DDA), head-inside-block blackout rendering, and frustum extraction/culling tests. It delegates per-mode movement/rendering to cameracontroller.c. Overall risk: **Medium-Low** — no Critical/High found; the DDA and ADS/FOV code is unusually well guarded (finite/range/bounds checks, outside-map ray clipping), but exact voxel-boundary picks can return a cell behind the ray, non-finite/huge angles can hang or permanently poison state, and several API/GL-state contracts are implicit (incl. S11 extreme-magnitude ray directions).
+
+## Block-by-block coverage
+| Lines | Block/function | What it does | Verdict/finding IDs |
+|---|---|---|---|
+| 1-19 | License header | GPL/KyroSpades notice | OK |
+| 20-35 | Includes | math/string/float + project headers | OK |
+| 36-53 | Globals | mode, frustum, rot/crosshair/muzzle, pos/vel, size, speed, ADS progress | Sugg.1 |
+| 54-75 | `camera_smoothstep`, `camera_ads_step` | clamp+smoothstep; linear ADS step gated by `rmb_start` | S4 |
+| 76-104 | `camera_ads_update` | validates player/mode/dt, steps cam+scope ADS identically | S4, Sugg.5 |
+| 105-167 | `viewmodel_fov`, `camera_fov_scaled` | sprint/crouch dynamic FOV (exp. blend), ADS FOV interpolation | S8, Sugg.1 |
+| 168-192 | `camera_vector_from_angles`, angle delta/clamp, `camera_freeaim_reset` | yaw/pitch→vector; wrap-aware delta | F1, Sugg.3 |
+| 193-229 | `camera_freeaim_ads_active`, `camera_freeaim_update_muzzle` | ADS suspends free aim; muzzle easing + optional follow | F2 |
+| 230-261 | `camera_freeaim_recoil` | recoil to crosshair (free aim) or view, deadzone clamp | S10 |
+| 262-301 | `camera_look_delta` | free-aim deadzone look, spectator inertia, direct look | F1, S10 |
+| 302-325 | `camera_overflow_adjust` | pitch pole clamp, yaw wrap for view/crosshair/muzzle | F1 |
+| 326-351 | `camera_apply/update`, spectator-velocity wrapper | dispatch by mode; extern impl trampoline | Sugg.2 |
+| 352-384 | `camera_hit_range/fromplayer/hit` | range from render distance; per-player ray origin/dir | F6, S5, S9 |
+| 385-433 | `camera_hit_terrain`, `camera_block_hit` | DDA cell + AABB distance; block-only probe | S1, S3 |
+| 434-464 | `camera_hit_mask` | terrain hit, then all alive players' hitboxes | S1, Sugg.7 |
+| 465-473 | `camera_terrain_pick` | pick from camera pos along view/crosshair | OK |
+| 474-625 | `camera_terrain_pick_range` | slab-clip to map, voxel DDA, mode 0/1 results in static array | F3, F4, S3, S6, S11 |
+| 626-651 | `camera_terrain_pickEx`, `camera_local_eye`, `camera_terrain_pick_local` | range wrapper; local eye; eye-origin pick | S2 |
+| 652-753 | `camera_inside_block_render` | blackout cubes for solid voxels containing camera, GL state save/restore | F4, S7 |
+| 754-842 | `camera_ExtractFrustum` | Gribb-Hartmann planes from P·V·M, normalized | F5 |
+| 843-852 | `camera_PointInFrustum` | point vs 6 planes | F5 |
+| 853-889 | `camera_CubeInFrustum` | 8-corner AABB vs planes, returns 0/1/2 | F5 (NaN only) |
+
+## Confirmed bugs
+### [F1] Huge/non-finite yaw hangs in wrap loops; NaN pitch poisons state forever — Severity: Medium; Category: hang/robustness
+Location: 175-180, 303-325 (also reachable via 238-300).
+Evidence: `while(d > PI) d -= DOUBLEPI;` / `while(camera_rot_x > DOUBLEPI) camera_rot_x -= DOUBLEPI;`; pitch clamps are plain `<`/`>` comparisons.
+Why wrong: for `camera_rot_x = +Inf` (or crosshair/muzzle, or `a-b` in `camera_angle_delta`) the subtraction never reduces the value — infinite loop. For a large finite angle (1e9 rad from a corrupted sensitivity/mouse-warp delta) it iterates ~1.6e8 times. For NaN pitch, both clamp comparisons are false, so NaN survives `camera_overflow_adjust`, propagates through `camera_vector_from_angles` (NaN ray → all picks NULL) and the view matrix (black screen), with no self-recovery.
+Trigger: `camera_look_delta(INFINITY,0)`, `camera_freeaim_recoil(1e12F,0)`, or any NaN pitch delta; normal mouse/recoil values are small, but `mouse_sensitivity` is imported with unclamped `atof` (config.c:583; UI max INT_MAX at config.c:1133-1135), so a hand-edited inf/NaN/huge sensitivity reaches `camera_look_delta` via hud.c:4729-4733; otherwise this needs an input-device glitch or state corruption — but the file elsewhere (ADS/FOV/DDA) explicitly distrusts non-finite input.
+Effect: hard freeze (Inf/huge) or permanently broken view/aim until mode reset (NaN).
+Suggested fix: sanitize at entry of look/recoil/overflow: `if(!isfinite(x)) x = 0;` per angle, and wrap with `x = remainderf(x, DOUBLEPI); if(x < 0) x += DOUBLEPI;` (same in `camera_angle_delta`: `return remainderf(a-b, DOUBLEPI);`, preserving the (-PI,PI] convention closely enough — check the exact ±PI edge).
+
+### [F2] `camera_freeaim_update_muzzle` does not guard dt (unlike every other dt consumer in the file) — Severity: Low; Category: logic/NaN
+Location: 212-217.
+Evidence: `float a = dt / (tau + dt); if(a < 0.0F) a = 0.0F; if(a > 1.0F) a = 1.0F;`
+Why wrong: `dt = NaN` or `dt = +Inf` (Inf/Inf) ⇒ `a = NaN`, both clamps false, muzzle angles become NaN (then F1 applies). `dt = -tau` (−0.039) divides by zero ⇒ `a=+Inf` clamped to 1 (snap). Negative dt in (−tau,0) clamps to 0, dt < −tau gives a>1 clamped to 1 — so a backwards clock step either freezes or snaps the muzzle. Contrast the follow branch at 224 and ADS/FOV at 89/137, which all check `isfinite(dt)`.
+Trigger: one bad frame dt while free aim is on and not ADS. Main's `dt_float` is `fmax(frame_start-last,0)` (main.c:2919-2921), so negative/NaN dt via that source is unreachable; the remaining path is dt=+Inf (window_time overflow/non-finite) or another caller passing unguarded dt.
+Effect: muzzle NaN (visual aim/tracer origin garbage) or one-frame aim snap.
+Suggested fix: `float a = (isfinite(dt) && dt > 0.0F) ? dt/(tau+dt) : 0.0F;` and drop the clamps.
+
+### [F3] DDA checks the cell behind an exact voxel face; outward ray on a map face can hit the boundary cell — Severity: Medium; Category: gameplay/raycast edge
+Location: 547-562, 580-603, interacting with the slab clip at 508-545.
+Evidence: `int gx = (int)floorf(gx0);` then clamps `if(gx >= map_size_x) gx = map_size_x - 1;`, and the loop tests `map_isair(gx,gy,gz)` before stepping.
+Why wrong: (a) Origin exactly on a face moving in the negative direction, e.g. `gx0=5.0, dx=-1`: floor gives cell 5, which the ray only touches at the boundary point (for t>0 it is in cell 4). If cell 5 is solid and 4 is air, mode 1 returns cell 5 (behind the shooter) and mode 0 returns NULL instead of the placement cell. The positive-direction case is correct, so behaviour is direction-asymmetric at exact-integer coordinates — which occur in practice for eye height (`physics.eye.y + 1.0F` at 649, standing heights) and spectator/teleport positions. (b) Origin exactly on the map's high face pointing outward, e.g. `gx0=map_size_x, dx>0`: slab gives `enter=0, leave=0`, not rejected (`enter > leave` false), no nudge, clamp puts the start in the last cell, and if it is solid the pick returns it although the ray immediately leaves the map. Same at the low face pointing outward (cell 0 checked first).
+(c) Origin exactly on a face moving positive into solid cell 5: the pre-cell is initialised to 5 itself, so mode 1 `xb/yb/zb` (likewise origin-inside-solid generally) names the solid cell rather than air cell 4, and mode 0 returns NULL rather than placement cell 4.
+Trigger: dig/place/shoot with eye or camera coordinate exactly integer/on the map boundary, aiming across that face.
+Effect: intermittent wrong-block dig/place refusal, or a shot stopped by a block behind/at the face; `camera_hit_terrain` may mask some cases via the AABB distance, but direct `camera_terrain_pick*` callers get the wrong cell.
+Suggested fix: compute the initial cell as the cell entered for t>0: `gx = floorf(gx0) - ((gx0 == floorf(gx0) && dx < 0) ? 1 : 0)` per axis (keeping a separate pre-cell on the origin side for mode 0/placement), and reject `leave <= 0` when the origin is on/outside the boundary and moving outward — or generally require `enter < leave` unless the origin is strictly inside.
+
+### [F4] `camera_inside_block_render`: float→int cast of unchecked camera position is UB for NaN/huge values — Severity: Low; Category: UB/memory
+Location: 661-675; also 547-549 in the DDA under extreme origin/range.
+Evidence: `int cx = (int)floorf(camera_x);` … `int vx = cx + dx;`
+Why wrong: casting NaN/Inf or |x| ≥ 2^31 to `int` is undefined behaviour in C; on saturating targets `cx` can become `INT_MAX` and `cx+1` then signed-overflows (also UB), The DDA cast at 547 is bounded by the slab clip for ordinary origins, but not unconditionally: with a huge finite origin (e.g. 1e30) and huge finite maxdist, `origin+dir*enter` suffers catastrophic float cancellation and can land far outside the map before `(int)floorf(...)`, the same UB. No finiteness/range check exists here.
+Trigger: spectator/demo/teleport setting camera far outside the map or NaN (see F1 poisoning); DDA variant needs a huge origin plus huge range passed to `camera_hit*`/`camera_terrain_pickEx`. In-map play cannot reach either.
+Effect: practically benign on x86 (INT_MIN, bounds check skips), UB in principle.
+Suggested fix: early-out `if(!isfinite(camera_x)||!isfinite(camera_y)||!isfinite(camera_z)) return;` and clamp cell coords to `[-2, map_size+1]` before the neighbour loops (camera outside that range cannot be inside a voxel anyway).
+
+### [F5] Frustum extraction divides by plane length unchecked; `camera_PointInFrustum(NaN)` returns "inside" — Severity: Low; Category: logic/degenerate input
+Location: 772-841 (six copies), 844-852.
+Evidence: `t = sqrt(...); frustum[0][0] /= t;` with no `t` check; point test `if(... <= 0) return 0; return 1;`
+Why wrong: a degenerate MVP (zero-height viewport aspect, FOV at a pole, NaN matrix from F1) gives t=0/NaN ⇒ Inf/NaN planes. `camera_CubeInFrustum` then culls everything (all `>0` false, c=0) — black world until the matrix recovers — while `camera_PointInFrustum` with NaN coordinates (or NaN planes) falls through every `<=0` test and returns 1, the opposite convention. PointInFrustum has no caller outside the header (verified), limiting impact.
+Trigger: window minimized to 0 height, corrupt projection, NaN camera.
+Effect: one-frame-or-persistent total cull; inconsistent NaN semantics.
+Suggested fix: if `!(t > 0) || !isfinite(t)` substitute a permissive plane (e.g. `{0,0,0,1}`) so a bad matrix draws everything rather than nothing; make the point test `if(!(dist > 0)) return 0;` to match the cube test.
+
+### [F6] `camera_hit_range` trusts `settings.render_distance` completely — Severity: Low; Category: robustness
+Location: 353-356.
+Evidence: `float rd = settings.render_distance + 2.0F; return sqrtf(rd*rd + map_size_y*map_size_y);`
+Why wrong: NaN render distance ⇒ NaN range ⇒ `camera_terrain_pick_range` rejects `maxdist` (493) and every pick/shot silently misses. Negative render distance with |rd| large gives a large positive range (squaring hides the sign). Huge values overflow `rd*rd` to Inf, which the DDA also rejects as non-finite — so *increasing* the setting past ~1.8e19 disables hitscan entirely instead of clamping. No `render_distance` config import was found in config.c/main.c (defaults 128, main.c:2498/2572); main.c:1147-1148 temporarily substitutes `spectator_fog_distance` in spectator mode, whose import clamp was not verified, so the reachable writer is that substitution/other code, not a hand-edited `render_distance` key.
+Trigger: corrupt/huge `spectator_fog_distance` while spectating (unverified import), or any future/other writer of `settings.render_distance`; not a directly hand-edited render_distance config key as originally stated.
+Effect: shots/picks all fail, or range far beyond drawn world.
+Suggested fix: `float rd = isfinite(settings.render_distance) ? fmaxf(settings.render_distance, 0.0F) : 128.0F; rd = fminf(rd, 4096.0F) + 2.0F;` using `hypotf(rd, map_size_y)`.
+
+## Suspected issues / needs runtime test
+### [S1] No `d >= 0` check on block/player hit distance — Severity: Medium (suspected); Category: gameplay
+Location: 409, 453. Evidence: `if(aabb_intersection_ray(...) && d <= range)` and `d <= range && d < hit->distance`. aabb.h promises world-unit distance and rejects zero/non-finite/inverted inputs, but the consulted snippet does not state the origin-inside-box convention; tavianator-style tests often return negative entry distance from inside. If so, a ray starting inside a block (head in voxel) or inside a player hitbox reports a negative-distance hit that beats every real hit (`d < hit->distance`), and callers that check `distance < 0` (pie_menu.c:90 does) would discard a shot other callers accept. Test: place eye inside a solid voxel and inside a teammate hitbox, fire each weapon/spade, log `hit.type/distance`. Fix if confirmed: require `d >= 0.0F` in both places (or clamp inside-distance to 0 deliberately).
+
+### [S2] `camera_local_eye`/`camera_terrain_pick_local` use sentinel/stale local player unchecked — Severity: Low (suspected); Category: wrong-origin pick (not OOB)
+Location: 631-651. Every sibling function guards the ID (88, 119, 197, 359); these two do not. Cross-file check disproves OOB: `local_player_id` is `unsigned char` init 0 (player.c:277) and `PLAYER_ID_SERVER=255`, `PLAYERS_MAX=256` with a storage slot for the sentinel (player.h:31-34; network.c:564), so every value 0-255 indexes inside `players[]` (possibly the dummy server player, whose eye is stale/zero — a wrong-origin pick rather than a crash). No OOB risk remains from a server-supplied ID ≥ PLAYERS_MAX assignment (network.c:578), since the field is unsigned char; the remaining issue is semantic wrong-origin only. Test: set local ID to the server sentinel, call pick-local (HUD distance readout hud.c:3946, block pick player.c:378). Fix: guard and return eye=(camera_x,camera_y,camera_z) / NULL.
+
+### [S3] DDA result in a single static array — Severity: Low (suspected); Category: API/threading
+Location: 489, 589-602. `static int ret[6];` is returned by pointer; any second pick overwrites a retained result, and concurrent picks (e.g. an audio/occlusion probe on a worker thread vs main-thread `camera_hit_terrain` reading pos[0..5] at 403-417) race. Consulted callers copy/use immediately; threading of sound/flashlight probes was not verified. Also mode 0 zeroes ret[3..5], indistinguishable from valid cell (0,0,0). Test: grep/audit probe callers for threads; ASan/TSan run. Fix: caller-provided `int out[6]` or return a small struct by value.
+
+### [S4] ADS state semantics: animation-off bypasses `rmb_start` delay, scope≡cam, freeze during reload delay, mixed clocks — Severity: Low (suspected); Category: gameplay feel
+Location: 65-104. (a) With `ads_zoom_animation` off — the default (main.c:2612) — `camera_ads_step` returns 1 instantly, ignoring a future `rmb_start` pushed by reload/item-switch (player.c:619 `game_time()+0.8`, main.c:1425 `window_time()+0.5`), contradicting the comment at 60-64 that the delay is preserved; camera.h:82-85 instead documents "snaps otherwise", so intent is ambiguous. (b) `cam_linear`/`scope_linear` receive identical inputs and resets, so `camera_ads_progress == camera_ads_scope_progress` always; the two-variable distinction (zoom vs scope overlay, camera.h:86-87) is dead. (c) If already fully ADS and reload pushes `rmb_start` into the future, the active-but-before-start branch leaves the value unchanged — progress freezes at 1 for the whole delay rather than zooming out or restarting. (d) `rmb_start` is set from both `game_time()` and `window_time()` by different callers but compared only against `window_time()` (69); these diverge while a demo is paused (demo.c invariant), evaporating or extending the delay. Test: animation off, switch to rifle holding RMB — measure time to scope/zoom; reload while ADS holding RMB; repeat in paused demo. Fix per design decision: apply the `rmb_start` gate before the animation-off snap, use one clock, and either differentiate or merge scope/cam.
+
+### [S5] `camera_hit_fromplayer` free-aim/alive/mode checks weaker than sibling pick functions — Severity: Low (suspected); Category: gameplay
+Location: 358-379. Local branch uses crosshair whenever `settings.free_aim` is set — no `CAMERAMODE_FPS` check (contrast 468, 639) and no ADS-active check (contrast 196-202) — and neither branch checks `connected/alive`. A spade/HUD probe for the local player in spectator/bodyview, or in the frame before `camera_freeaim_update_muzzle` reseats the crosshair on ADS entry, can raycast along a stale crosshair from a dead/spectated eye. Crosshair-as-authoritative-aim itself is intentional (cameracontroller.c:461-462). Test: free aim on, offset crosshair, enter ADS/bodyview and spade-probe same frame. Fix: mirror the 468 condition plus `!camera_freeaim_ads_active()`.
+
+### [S6] DDA corner/edge tie-breaking visits grazed side cells; entry-cell `xb/yb/zb` = solid itself at map faces — Severity: Low (suspected); Category: gameplay feel
+Location: 609-621, 595-602. On exact tMax ties the order Z→Y→X steps through edge-adjacent cells the ray only touches at a corner/edge; if such a side cell is solid it blocks a diagonal shot/placement, and reversing the ray can visit different cells (direction-dependent asymmetry, common at 45° voxel diagonals). Separately, when the first cell entered from outside the map is solid (top block at build ceiling) -- or the origin starts inside solid, cf. F3(c) -- mode 1 reports the placement cell `ret[3..5]` as that same solid cell, and mode 0 returns NULL — placement on the ceiling face is impossible, which may be intended as the build cap but is indistinguishable from "starting inside solid". Test: diagonal shot through a corner gap both directions; place block on top-layer block from above. Fix if unwanted: step all tied axes simultaneously (true Amanatides-Woo supercover choice) and track a virtual pre-cell outside the map.
+
+### [S7] Inside-block render assumes depth test already enabled; tesselator creation failure unchecked — Severity: Low (suspected); Category: GL state
+Location: 665-668, 702-752. Cull/blend/texture/program/matrix/depth-func/depth-mask are carefully saved and restored, but `GL_DEPTH_TEST` enable is never saved, enabled, or restored — the comment at 686-688 ("geometry closer stays visible, depth-tested below") holds only if the caller left depth test on; if off, the black cube overdraws viewmodel/HUD drawn before it (caller main.c:1488 is late in the frame). Likewise if `tesselator_create` fails to allocate (`vertices` still NULL), `tesselator_clear/addf` are called anyway and creation is retried every frame; the tesselator implementation was not captured in cross-file checks, so its NULL tolerance is unverified. Test: force depth test off before the call; fault-inject allocation failure. Fix: save/enable/restore `GL_DEPTH_TEST`; bail if `!camera_inside_tess.vertices` after create.
+
+### [S8] Dynamic/ADS FOV feel: sprint FOV from key alone; ADS setting is not the effective FOV — Severity: Low (suspected); Category: gameplay feel
+Location: 123-161. Sprint offset (+20) depends only on the sprint key while alive in FPS — stationary, blocked, airborne, or sprint+crouch (net +10) all widen FOV, and the offset also inflates `normal_fov` during ADS zoom-out. The ADS target applies an extra 2× optical conversion (156): default `rifle_ads_fov=70` (main.c:2609) yields ≈38.6° effective, and the config minimum 5 yields ≈2.5°; if the settings UI labels this "ADS FOV" users cannot predict the result (UI label not verified). Config import does clamp camera FOV to [70, CAMERA_MAX_FOV] and ADS FOV to [5,70] (config.c:599,723-725), so degenerate FOV was not confirmed reachable; sprint +20 can still exceed CAMERA_MAX_FOV=130 (camera.h:33), reaching 150 at max camera FOV. Test: hold sprint against a wall; compare UI FOV values vs measured. Fix: gate sprint FOV on actual horizontal speed; clamp final FOV; document/rename ADS setting as pre-zoom base or drop the conversion.
+
+### [S9] `camera_hit_range` vertical span assumes shooter within map height — Severity: Low (suspected); Category: gameplay
+Location: 353-356; rationale camera.h:60-64. Range is the diagonal of (render_distance+2) × map_size_y, but a shooter above the ceiling (Babel heaven platform, explicitly supported by the DDA clip at 502-507) or below the map shooting across the full height needs more than map_size_y of vertical span, so a visible target at render distance can be just out of hitscan range. Test: heaven platform to ground target at horizontal render distance. Fix: add camera height outside [0,map_size_y] to the vertical term, or pad by a fixed margin.
+
+### [S10] Free-aim deadzone look never quite reaches the edge; recoil pins exactly — Severity: Low (suspected); Category: feel
+Location: 252-283. In `camera_look_delta` the `>= h` test runs after moving the crosshair and then moves the camera by the *full* delta, so on slow movement the offset trails just inside the deadzone edge instead of pinning at it; a fast flick preserves the pre-flick offset rather than saturating at the edge. Recoil (258-259) clamps exactly to the edge. The asymmetry may read as inconsistent aim weight. Test: slow pan to deadzone edge vs recoil burst to edge, compare crosshair offset. Fix: move camera only by the excess beyond the deadzone.
+
+### [S11] DDA normalisation fails for extreme-magnitude (but valid) ray directions -- Severity: Low (suspected); Category: raycast robustness
+Location: 491-500; remote-player ray enters at 365-368. Evidence: `float len = sqrtf(ray_x*ray_x + ray_y*ray_y + ray_z*ray_z); if(... || len < 1e-6F) return NULL;` then divides by `len`. A component of 1e20 squares to Inf, so `len=Inf` and the pick returns NULL; a uniformly scaled direction of 1e-7 is rejected by the absolute threshold. The direction is mathematically valid and aabb.h promises world-unit distance for non-unit directions, so terrain can miss while player/AABB tests still hit. Normal local callers pass unit vectors; reachability depends on remote `orientation` scaling / API callers, hence suspected. Test: `camera_hit_terrain` with ray (1e20,0,0) and (1e-7,0,0) at a wall. Fix: scale by the largest absolute component before computing length, and make the zero threshold relative to that scale.
+
+## Gameplay / physics / feel risks
+Cross-refs only: exact-face pick asymmetry F3 and corner-graze blocking S6 affect dig/place/shoot reliability at boundaries and diagonals; ADS timing S4 affects scope-in speed after switch/reload (default settings); FOV S8 affects motion feel and ADS predictability; deadzone trailing S10 and muzzle dt snap F2 affect free-aim feel; range shortfall S9 affects long shots from above the map. No dt/frame-rate dependence was found in the smoothing itself: ADS is linear-in-time with smoothstep, dynamic FOV uses `-expm1f(-5dt)`, muzzle/follow use tau-based factors — all frame-rate independent for valid dt. Pitch is clamped 0.005 rad inside both poles (EPSILON, common.h:156), so exact vertical aim is intentionally impossible.
+
+## Suggestions (not bugs)
+1. Initialize `viewmodel_fov = CAMERA_DEFAULT_FOV` (106) and frustum planes to a permissive default, so any read before the first `camera_fov_scaled`/`camera_ExtractFrustum` is sane; currently 0/zero (main.c order 1150-1153 before 1447-1452 makes this latent). Low effort.
+2. Add `default:` (assert/log) to `camera_apply/update` switches (327-345) so an invalid/new mode fails loudly instead of silently freezing view+input.
+3. Document or enforce pointer contracts: `camera_vector_from_angles`, `camera_local_eye`, `camera_hit*` dereference outputs unchecked; all consulted callers pass stack objects. A one-line header contract is enough.
+4. Clamp deadzone h/v to ≤ PI in-file (245-248, 268-271; config already caps at 45°) and normalize `camera_muzzle_rot_x` inside `camera_freeaim_update_muzzle` so the function is self-contained rather than relying on look/recoil to wrap it.
+5. Extract the duplicated render-FPV/local-ID + ADS-active logic (81-97, 113-116, 196-202) into one helper; call `window_time()` once per ADS update instead of once per step. Reduces drift between the copies (cf. S5).
+6. Replace the six copy-pasted frustum plane blocks (765-841) with a loop over plane coefficients using `sqrtf`; optionally use the p-vertex test in `camera_CubeInFrustum` instead of 48 corner evaluations per chunk. Behaviour-identical, less typo surface.
+7. In `camera_hit_mask`, skip the player loop when terrain already hit at distance 0 (nothing can beat it under `d < hit->distance` unless S1 negative distances exist). Minor hot-path saving on point-blank shots/probes.
+8. Give the inside-block tesselator an explicit ready flag instead of probing `vertices` every frame, and free it at shutdown for leak-checker cleanliness; static lifetime makes this cosmetic.
+
+## Cross-file checks
+- common.h:153-156 — PI/DOUBLEPI/EPSILON=0.005; camera.h:32 CAMERA_DEFAULT_FOV=70, 49-54 HitType layout (float x/y/z), 60-71 hit-range rationale + world-unit distance contract, 82-87 ADS progress semantics.
+- config.c:599,626-630,723-725 and main.c:2497-2572,2588-2612 — FOV/ADS/deadzone/follow-speed import clamps and defaults (camera 90, ADS 70, animation off); CAMERA_MAX_FOV=130 (camera.h:33); mouse_sensitivity imported unclamped atof (config.c:583, UI max INT_MAX 1133-1135); no render_distance import in config.c/main.c, defaults 128 (main.c:2498/2572), spectator substitution main.c:1147-1148.
+- main.c:1150-1155,1447-1452,1488 — ads_update before fov_scaled before viewmodel FOV; inside-block render late in frame.
+- cameracontroller.c:458-462 — crosshair is authoritative aim, muzzle is visual only (so hit tests using crosshair is intended, not a bug).
+- player.c:277,754-755,772-778 — local_player_id is unsigned char init 0; player_height 1.05/1.1; intersection choose inits dist=FLT_MAX. network.c:564,578 — server sentinel ID, unclamped assignment context. PLAYER_ID_SERVER=255, PLAYERS_MAX=256 (player.h:31-34); main dt_float=fmax(...,0) (main.c:2919-2921).
+- aabb.h:58-60 — ray distance world units, zero/non-finite/inverted rejected; origin-inside convention not stated (S1). aabb.c body beyond line 35 not consulted.
+- matrix.c:38-44 — `matrix_multiply(m,n)` computes n·m, so 760-762 correctly builds P·V·M for Gribb-Hartmann extraction.
+- map.c:50-52 — default map 512×64×512. hud.c:3946-3949,4427,5606; pie_menu.c:81-90; player.c:378,1183,1241; sound.c:521-522; tracer.c:100; weapon.c:404-406 — pick/hit callers pass stack hits, use results immediately, some rely on non-unit-direction world-unit distance.
+- rmb_start writers: cameracontroller.c:414-415, hud.c:4819,4895, main.c:1424-1425 (window_time), player.c:618-619 (game_time+0.8); demo.c:297-303 game/window clock invariant.
+- Not verified: tesselator_create/clear/draw NULL tolerance and GL state side effects; spectator_fog_distance import clamp; settings UI labels/ranges; threading of audio/flashlight probes.
+
+## Coverage statement
+Read all of src/camera.c lines 1-889 (single numbered dump, 32351 bytes); block table tiles 1-EOF contiguously. Cross-file verification was limited to the grep snippets listed above — no other file was read in full, and items marked "not captured/not verified" (aabb.c body beyond the header contract, tesselator internals, spectator_fog_distance import clamp, UI labels, probe threading) could not be confirmed within budget; findings depending on them are labelled suspected accordingly. No runtime testing was performed.
+
+## Verification pass 1
+- Source lines re-read: 889; findings checked: 16 (F1-F6, S1-S10); corrections: 10 -- (1) F1 trigger strengthened with unclamped mouse_sensitivity import; (2) F2 dt reachability narrowed (main dt_float fmax>=0; +Inf case added); (3) F3(c) positive-face/origin-inside pre-cell added; (4) F4 extended to DDA cast under huge origin+range, removing unconditional-safety claim; (5) F5 PointInFrustum no-caller verified; (6) F6 writer/trigger corrected (no render_distance config import in config.c/main.c; spectator_fog_distance substitution); (7) S2 OOB disproved and downgraded; (8) S6 origin-inside cross-ref to F3(c); (9) S8 CAMERA_MAX_FOV=130, sprint reaches 150; (10) cross-file/coverage stale not-captured items updated (PLAYER_ID_SERVER/PLAYERS_MAX, dt clamping, sensitivity/render-distance imports).
+- False positives removed/downgraded: S2 out-of-bounds claim (unsigned char id, PLAYER_ID_SERVER=255, PLAYERS_MAX=256 with sentinel slot) -- downgraded Medium to Low, retained only as wrong-origin/stale-eye semantic issue. No confirmed finding removed.
+- Missed findings added: S11 (DDA normalisation overflow/underflow for extreme-magnitude ray directions). F3(c)/F4-DDA are extensions of existing findings, counted under corrections.
+- Coverage fixes: none to ranges -- block table already tiles 1-889 contiguously; verdict IDs on the 474-625 row updated to include F4 and S11.
+- Promoted: none. Remaining unverified: aabb/player origin-inside distance convention (S1), tesselator NULL tolerance and GL side effects (S7), spectator_fog_distance import clamp (F6), ADS clock/UI-label intent (S4/S8), probe threading (S3), remote orientation scaling (S11).
