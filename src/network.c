@@ -834,6 +834,7 @@ void read_PacketMapStart(void* data, int len) {
         snowstorm_reset();
         vr_presence_ext_reset_map();
         player_outfit_ext_reset_map();
+        smoke_ext_reset_map();
         if(demo_is_seeking()) return;
         teamplay_reset_map();
         lighting_flashlight_reset();
@@ -1895,7 +1896,7 @@ void read_PacketExtInfo(void* data, int len) {
                 bool supports_smoke = false;
                 for(int k = 0; k < p->length; k++)
                         if(p->entries[k].id == SMOKE_EXT_ID
-                           && p->entries[k].version >= SMOKE_IMPLEMENTED_VERSION)
+                           && p->entries[k].version >= SMOKE_MINIMUM_VERSION)
                                 supports_smoke = settings.smoke_extension != 0;
                 smoke_ext_set_negotiated(supports_smoke);
                 struct PacketExtInfo reply;

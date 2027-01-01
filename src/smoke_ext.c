@@ -31,12 +31,14 @@
  * smoke_ext_turrets.c, smoke_ext_boss.c and main.c.
  */
 
+#include <math.h>
 #include <string.h>
 #include "player.h"
 #include "smoke_ext.h"
 #include "damagenumbers.h"
 
-static struct smoke smokes[SMOKE_MAX];
+static struct smoke smokes[SMOKE_SLOTS];
+static unsigned smoke_serial;
 static struct smoke_path paths[SMOKE_MAX];
 static struct smoke_turret turrets[SMOKE_MAX];
 static struct smoke_boss bosses[SMOKE_BOSS_MAX];
@@ -63,15 +65,25 @@ static struct smoke_store store;
    on this, so a renegotiation without a frame in between still starts
    its accumulators from zero. */
 static unsigned connection_generation = 0;
+static unsigned map_generation_count = 0;
 
 unsigned smoke_ext_generation(void) {
     return connection_generation;
 }
 
-void smoke_ext_reset_connection(void) {
-    connection_generation++;
+unsigned smoke_ext_map_generation(void) {
+    return map_generation_count;
+}
+
+void smoke_ext_reset_map(void) {
+    map_generation_count++;
     memset(smokes, 0, sizeof smokes);
     memset(paths, 0, sizeof paths);
+}
+
+void smoke_ext_reset_connection(void) {
+    connection_generation++;
+    smoke_ext_reset_map();
     memset(turrets, 0, sizeof turrets);
     memset(bosses, 0, sizeof bosses);
     memset(boss_live, 0, sizeof boss_live);
@@ -117,7 +129,19 @@ static float read_f32le(const uint8_t* p) {
     return out.value;
 }
 
-/* Sub 0. A resent id replaces the old smoke in place. */
+/* A free slot for a smoke nobody will name again. With none free, the one
+   that would have ended first gives way. */
+static int anonymous_slot(void) {
+    int soonest = SMOKE_MAX;
+    for(int i = SMOKE_MAX; i < SMOKE_SLOTS; ++i) {
+        if(!smokes[i].active) return i;
+        if(smokes[i].seconds_left < smokes[soonest].seconds_left) soonest = i;
+    }
+    return soonest;
+}
+
+/* Sub 0. A resent id replaces the old smoke in place; id 255 replaces
+   nothing. A blast is over at a stroke, so its id is not kept either. */
 static bool parse_smoke(const uint8_t* body, size_t len) {
     if(len != 23) return false;
     const uint8_t id = body[0];
@@ -137,7 +161,11 @@ static bool parse_smoke(const uint8_t* body, size_t len) {
     s.seconds_left = (float)read_u16le(body + 19) * 0.1f;
     s.fade_seconds = (float)body[21] * 0.1f;
     s.hiss = (body[22] & 1) != 0;
-    smokes[id] = s;
+    if(!isfinite(s.x) || !isfinite(s.y) || !isfinite(s.z)) return false;
+    if(++smoke_serial == 0) smoke_serial = 1;
+    s.serial = smoke_serial;
+    s.slot = id == SMOKE_ID_NONE || s.style == SMOKE_STYLE_BLAST ? anonymous_slot() : id;
+    smokes[s.slot] = s;
     return true;
 }
 
@@ -427,26 +455,26 @@ bool smoke_ext_receive(const uint8_t* data, size_t len) {
 
 void smoke_ext_update(float dt) {
     if(dt <= 0.0f) return;
-    for(int id = 0; id < SMOKE_MAX; ++id) {
-        if(!smokes[id].active) continue;
-        smokes[id].seconds_left -= dt;
-        if(smokes[id].seconds_left <= 0.0f)
-            memset(&smokes[id], 0, sizeof(struct smoke));
+    for(int i = 0; i < SMOKE_SLOTS; ++i) {
+        if(!smokes[i].active) continue;
+        smokes[i].seconds_left -= dt;
+        if(smokes[i].seconds_left <= 0.0f)
+            memset(&smokes[i], 0, sizeof(struct smoke));
     }
 }
 
 int smoke_ext_count(void) {
     int count = 0;
-    for(int id = 0; id < SMOKE_MAX; ++id)
-        if(smokes[id].active) count++;
+    for(int i = 0; i < SMOKE_SLOTS; ++i)
+        if(smokes[i].active) count++;
     return count;
 }
 
 const struct smoke* smoke_ext_get(int index) {
     int seen = 0;
-    for(int id = 0; id < SMOKE_MAX; ++id) {
-        if(!smokes[id].active) continue;
-        if(seen++ == index) return &smokes[id];
+    for(int i = 0; i < SMOKE_SLOTS; ++i) {
+        if(!smokes[i].active) continue;
+        if(seen++ == index) return &smokes[i];
     }
     return NULL;
 }

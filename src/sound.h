@@ -73,6 +73,7 @@ extern struct Sound_wav sound_land_water;
 extern struct Sound_wav sound_hurt_fall;
 
 extern struct Sound_wav sound_explode;
+extern struct Sound_wav sound_smoke_hiss;
 extern struct Sound_wav sound_explode_water;
 extern struct Sound_wav sound_grenade_bounce;
 extern struct Sound_wav sound_grenade_pin;

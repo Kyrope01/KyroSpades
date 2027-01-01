@@ -28,6 +28,7 @@
 #include "network.h"
 #include "daytime_weather.h"
 #include "teamplay.h"
+#include "smoke_ext.h"
 #include "edit_mode.h"
 #include "map.h"
 #include "player.h"
@@ -648,6 +649,7 @@ static int demo_reset_world(float time) {
     flashlight_glare_reset();
     vr_presence_ext_reset_map();
     player_outfit_ext_reset_map();
+    smoke_ext_reset_map();
     player_clear_corpses();
     bloodmarks_clear();
     damagenumbers_clear();
@@ -684,6 +686,7 @@ static void demo_fast_replay_to(int from_index, float target_time) {
         if (e->timestamp > target_time) break;
         if (e->timestamp > teamplay_cursor) {
             teamplay_tick(e->timestamp - teamplay_cursor);
+            smoke_ext_update(e->timestamp - teamplay_cursor);
             teamplay_cursor = e->timestamp;
         }
 
@@ -709,8 +712,10 @@ static void demo_fast_replay_to(int from_index, float target_time) {
         }
     }
 
-    if (target_time > teamplay_cursor)
+    if (target_time > teamplay_cursor) {
         teamplay_tick(target_time - teamplay_cursor);
+        smoke_ext_update(target_time - teamplay_cursor);
+    }
     demo_seeking = false;
     demo_muting  = false;
 }
@@ -752,12 +757,16 @@ void demo_playback_seek(float time) {
             if (e->timestamp > time) break;
             if (e->timestamp > teamplay_cursor) {
                 teamplay_tick(e->timestamp - teamplay_cursor);
+                smoke_ext_update(e->timestamp - teamplay_cursor);
                 teamplay_cursor = e->timestamp;
             }
             dispatch_packet(e);
             DemoPlaybackState.current_packet_index++;
         }
-        if (time > teamplay_cursor) teamplay_tick(time - teamplay_cursor);
+        if (time > teamplay_cursor) {
+            teamplay_tick(time - teamplay_cursor);
+            smoke_ext_update(time - teamplay_cursor);
+        }
         demo_muting = false;
     }
 

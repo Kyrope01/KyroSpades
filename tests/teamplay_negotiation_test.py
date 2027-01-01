@@ -33,6 +33,7 @@ stub = r'''
 #define VR_PRESENCE_EXT_ID 0x3A
 #define SMOKE_EXT_ID 0x3F
 #define SMOKE_IMPLEMENTED_VERSION 3
+#define SMOKE_MINIMUM_VERSION 1
 #define EDIT_MODE_EXT_ID 0x36
 #define EDIT_MODE_VERSION 1
 #pragma pack(push,1)

@@ -19,9 +19,17 @@
 /* The version this module implements and claims. The server sends the
    path sub from v2 and the turret subs from v3. */
 #define SMOKE_IMPLEMENTED_VERSION 3
+/* Smoke and Clear are the same in every version, and a server sends only
+   what its own version has: any of them will do. */
+#define SMOKE_MINIMUM_VERSION 1
 
 /* Ids are one byte, and 0 is a valid id on the wire. */
 #define SMOKE_MAX 256
+/* Id 255 names no smoke: any number of those are in the air at once. They
+   live in slots of their own, past the named ones. */
+#define SMOKE_ID_NONE 255
+#define SMOKE_ANONYMOUS_MAX 256
+#define SMOKE_SLOTS (SMOKE_MAX + SMOKE_ANONYMOUS_MAX)
 #define SMOKE_PATH_MAX 255
 
 #define SMOKE_SUB_SMOKE 0
@@ -55,6 +63,8 @@ struct smoke {
     float seconds_left; /* from duration, sent in tenths */
     float fade_seconds;
     bool hiss; /* flags bit 0 */
+    int slot;        /* where it is kept: 0 to SMOKE_SLOTS - 1 */
+    unsigned serial; /* a new one for every Smoke received, never 0 */
 };
 
 /* One path: the server's line of march as its turns. The first point is
@@ -86,6 +96,9 @@ struct smoke_turret {
 
 void smoke_ext_reset_connection(void);
 unsigned smoke_ext_generation(void); /* counts resets: renderers key per-connection state on it */
+/* Map Start: the smokes and the paths belong to the map that ended. */
+void smoke_ext_reset_map(void);
+unsigned smoke_ext_map_generation(void); /* counts those, and the connection resets */
 void smoke_ext_set_negotiated(bool enabled);
 bool smoke_ext_negotiated(void);
 

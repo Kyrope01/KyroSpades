@@ -173,6 +173,7 @@ struct Sound_wav sound_land_water;
 struct Sound_wav sound_hurt_fall;
 
 struct Sound_wav sound_explode;
+struct Sound_wav sound_smoke_hiss;
 struct Sound_wav sound_explode_water;
 struct Sound_wav sound_grenade_bounce;
 struct Sound_wav sound_grenade_pin;
@@ -1098,6 +1099,7 @@ void sound_init() {
         sound_load(&sound_land_water, "wav/player/waterland.wav", 0.1F, 32.0F);
 
         sound_load(&sound_explode, "wav/weapons/explode.wav", 0.1F, 53.0F);
+        sound_load(&sound_smoke_hiss, "wav/misc/smoke_hiss.wav", 0.1F, 32.0F);
         sound_load(&sound_explode_water, "wav/weapons/waterexplode.wav", 0.1F, 53.0F);
         sound_load(&sound_grenade_bounce, "wav/weapons/grenadebounce.wav", 0.1F, 48.0F);
         sound_load(&sound_grenade_pin, "wav/weapons/pin.wav", 0.1F, 48.0F);
